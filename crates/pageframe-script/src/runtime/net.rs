@@ -164,6 +164,24 @@ pub(super) fn fetch_start(
     }
 }
 
+pub(super) fn fetch_cancel(
+    _: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    if let Some(id) = args.first().and_then(JsValue::as_number)
+        && id.is_finite()
+        && id > 0.0
+    {
+        dom_ctx(context)?
+            .state
+            .borrow_mut()
+            .net
+            .cancel_request(id as u64);
+    }
+    Ok(JsValue::undefined())
+}
+
 pub(super) fn event_source_open(
     _: &JsValue,
     args: &[JsValue],

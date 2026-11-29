@@ -193,6 +193,7 @@ pub(super) fn register_globals(ctx: &DomCtx, context: &mut Context) {
     register_global_fn(context, "__pageframe_ipc_send", 3, crate::ipc::send);
 
     register_global_fn(context, "__pageframe_fetch_start", 4, net::fetch_start);
+    register_global_fn(context, "__pageframe_fetch_cancel", 1, net::fetch_cancel);
     register_global_fn(
         context,
         "__pageframe_event_source_open",

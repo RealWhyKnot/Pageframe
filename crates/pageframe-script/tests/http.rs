@@ -206,6 +206,41 @@ fn aborted_fetch_rejects_with_abort_error() {
     assert_eq!(pump_until(&mut doc, "#out"), "AbortError true");
 }
 
+#[test]
+fn aborted_fetch_closes_an_active_http_connection() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let (started, request) = std::sync::mpsc::sync_channel(1);
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut stream = BufReader::new(stream);
+        assert!(read_request(&mut stream).unwrap().starts_with("GET /slow "));
+        started.send(()).unwrap();
+        match stream.read(&mut [0]) {
+            Ok(0) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+            result => panic!("the aborted socket should close: {result:?}"),
+        }
+    });
+    let mut doc = page(
+        &base,
+        r#"<div id="out"></div><script>
+            globalThis.stopRequest = new AbortController();
+            fetch("/slow", { signal: stopRequest.signal }).catch((error) => {
+                document.getElementById("out").textContent = error.name;
+            });
+        </script>"#,
+        HttpClient::new(),
+    );
+    request.recv_timeout(Duration::from_secs(3)).unwrap();
+    doc.eval("stopRequest.abort()");
+    assert_eq!(pump_until(&mut doc, "#out"), "AbortError");
+    server.join().unwrap();
+}
+
 fn events_server(request: &Received) -> String {
     if request.header("accept") != "text/event-stream" {
         return reply("406 Not Acceptable", "", "");
@@ -288,4 +323,108 @@ fn a_post_survives_a_server_that_answers_after_one_read() {
         })
         .collect();
     assert_eq!(failures, Vec::<String>::new());
+}
+
+fn read_request(stream: &mut BufReader<std::net::TcpStream>) -> Option<String> {
+    let mut line = String::new();
+    if stream.read_line(&mut line).ok()? == 0 {
+        return None;
+    }
+    let mut request = line.clone();
+    loop {
+        line.clear();
+        if stream.read_line(&mut line).ok()? == 0 {
+            return None;
+        }
+        request.push_str(&line);
+        if line == "\r\n" {
+            return Some(request);
+        }
+    }
+}
+
+#[test]
+fn sequential_requests_reuse_a_socket_after_chunk_trailers_and_fixed_bodies() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut stream = BufReader::new(stream);
+        let responses = [
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n2;name=value\r\ncd\r\n0\r\nX-Trailer: yes\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nxyz",
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+        ];
+        for (index, response) in responses.iter().enumerate() {
+            let request = read_request(&mut stream).unwrap();
+            assert!(request.starts_with(&format!("GET /{index} ")));
+            assert!(request.contains("Connection: keep-alive\r\n"));
+            stream.get_mut().write_all(response.as_bytes()).unwrap();
+        }
+    });
+    let client = HttpClient::new().with_read_timeout(Duration::from_secs(3));
+    for (index, expected) in [b"abcd".as_slice(), b"xyz", b"ok"].iter().enumerate() {
+        let url = Url::parse(&format!("http://{address}/{index}")).unwrap();
+        let response = client.request(&HttpRequest::get(url)).unwrap();
+        assert_eq!(&response.body, expected);
+    }
+    server.join().unwrap();
+}
+
+#[test]
+fn a_closed_idle_socket_is_retried_once_on_a_fresh_connection() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (closed, closure) = std::sync::mpsc::channel();
+    let server = std::thread::spawn(move || {
+        for index in 0..2 {
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut stream = BufReader::new(stream);
+            assert!(
+                read_request(&mut stream)
+                    .unwrap()
+                    .starts_with(&format!("GET /{index} "))
+            );
+            stream
+                .get_mut()
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx")
+                .unwrap();
+            drop(stream);
+            if index == 0 {
+                closed.send(()).unwrap();
+            }
+        }
+    });
+    let client = HttpClient::new().with_read_timeout(Duration::from_secs(3));
+    for index in 0..2 {
+        let url = Url::parse(&format!("http://{address}/{index}")).unwrap();
+        assert_eq!(client.request(&HttpRequest::get(url)).unwrap().body, b"x");
+        if index == 0 {
+            closure.recv_timeout(Duration::from_secs(3)).unwrap();
+        }
+    }
+    server.join().unwrap();
+}
+
+#[test]
+fn concurrent_fetches_complete_through_the_worker_pool() {
+    let base = serve(|request| reply("200 OK", "", &request.path));
+    let client = HttpClient::new().with_read_timeout(Duration::from_secs(3));
+    let mut doc = page(&base, "<output id='result'></output>", client);
+    doc.eval(
+        r#"
+        Promise.all(Array.from({length: 60}, (_, id) =>
+            fetch('/' + id).then(response => response.text())
+        )).then(values => {
+            result.textContent = String(values.every((value, id) => value === '/' + id));
+        }, error => { result.textContent = String(error); });
+    "#,
+    );
+    assert_eq!(pump_until(&mut doc, "#result"), "true");
 }

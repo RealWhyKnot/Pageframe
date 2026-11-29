@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -11,6 +11,8 @@ use crate::http::{HttpClient, HttpRequest, TrackedSocket};
 
 const SKIP_LIMIT: u64 = 512 * 1024;
 const PREFIX_LEN: u64 = 4096;
+const PREFIX_CACHE: usize = 1024 * 1024;
+const READ_AHEAD: usize = 128 * 1024;
 
 pub(crate) trait ByteSource: Read + Send {
     fn read_until(&mut self, buf: &mut [u8], deadline: Instant) -> io::Result<usize> {
@@ -46,10 +48,10 @@ pub(crate) fn open(
 }
 
 struct FileSource {
-    file: File,
+    file: BufReader<File>,
     len: u64,
     position: u64,
-    seeked: bool,
+    file_position: u64,
 }
 
 impl FileSource {
@@ -72,22 +74,29 @@ impl FileSource {
             })?
             .len();
         Ok(Self {
-            file,
+            file: BufReader::with_capacity(READ_AHEAD, file),
             len,
             position: 0,
-            seeked: false,
+            file_position: 0,
         })
     }
 }
 
 impl Read for FileSource {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.seeked {
-            self.file.seek(SeekFrom::Start(self.position))?;
-            self.seeked = false;
+        if self.file_position != self.position {
+            if let Ok(offset) =
+                i64::try_from(i128::from(self.position) - i128::from(self.file_position))
+            {
+                self.file.seek_relative(offset)?;
+            } else {
+                self.file.seek(SeekFrom::Start(self.position))?;
+            }
+            self.file_position = self.position;
         }
         let read = self.file.read(buf)?;
         self.position += u64::try_from(read).unwrap_or(0);
+        self.file_position = self.position;
         Ok(read)
     }
 }
@@ -102,10 +111,7 @@ impl ByteSource for FileSource {
     }
 
     fn set_position(&mut self, position: u64) {
-        if position != self.position {
-            self.position = position;
-            self.seeked = true;
-        }
+        self.position = position;
     }
 
     fn content_type(&self) -> Option<&str> {
@@ -128,6 +134,8 @@ struct HttpSource {
     content_type: Option<String>,
     body: Option<Body>,
     prefix: Vec<u8>,
+    read_ahead: Vec<u8>,
+    cached: std::ops::Range<u64>,
 }
 
 fn read_prefix(reader: &mut dyn Read, len: u64) -> io::Result<Vec<u8>> {
@@ -228,6 +236,8 @@ impl HttpSource {
                 reader,
             }),
             prefix,
+            read_ahead: Vec::new(),
+            cached: 0..0,
         })
     }
 
@@ -277,26 +287,41 @@ impl HttpSource {
         let mut scratch = [0_u8; 16 * 1024];
         while body.at < position {
             let want = usize::try_from((position - body.at).min(16 * 1024)).unwrap_or(16 * 1024);
-            let read = body.reader.read(&mut scratch[..want])?;
-            if read == 0 {
+            if read_body(body, &mut self.prefix, &mut scratch[..want])? == 0 {
                 return Err(io::ErrorKind::UnexpectedEof.into());
             }
-            body.at += u64::try_from(read).unwrap_or(0);
         }
         Ok(())
     }
 }
 
+fn read_body(body: &mut Body, prefix: &mut Vec<u8>, buffer: &mut [u8]) -> io::Result<usize> {
+    let read = body.reader.read(buffer)?;
+    if usize::try_from(body.at).ok() == Some(prefix.len()) && prefix.len() < PREFIX_CACHE {
+        prefix.extend_from_slice(&buffer[..read.min(PREFIX_CACHE - prefix.len())]);
+    }
+    body.at += u64::try_from(read).unwrap_or(0);
+    Ok(read)
+}
+
 impl Read for HttpSource {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.socket.is_closed() {
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
         if self.position >= self.len || buf.is_empty() {
             return Ok(0);
         }
-        if let Some(cached) = usize::try_from(self.position)
-            .ok()
-            .and_then(|start| self.prefix.get(start..))
-            .filter(|cached| !cached.is_empty())
-        {
+        let cached = if self.cached.contains(&self.position) {
+            let start = usize::try_from(self.position - self.cached.start).unwrap_or(0);
+            let end = usize::try_from(self.cached.end - self.cached.start).unwrap_or(0);
+            self.read_ahead.get(start..end)
+        } else {
+            usize::try_from(self.position)
+                .ok()
+                .and_then(|start| self.prefix.get(start..))
+        };
+        if let Some(cached) = cached.filter(|bytes| !bytes.is_empty()) {
             let count = cached.len().min(buf.len());
             buf[..count].copy_from_slice(&cached[..count]);
             self.position += u64::try_from(count).unwrap_or(0);
@@ -320,14 +345,22 @@ impl Read for HttpSource {
             let Some(body) = self.body.as_mut() else {
                 continue;
             };
-            let want = usize::try_from(self.len - self.position)
-                .unwrap_or(usize::MAX)
-                .min(buf.len());
-            let read = body.reader.read(&mut buf[..want])?;
+            let remaining = usize::try_from(self.len - self.position).unwrap_or(usize::MAX);
+            let read = if buf.len() >= READ_AHEAD {
+                let want = remaining.min(buf.len());
+                read_body(body, &mut self.prefix, &mut buf[..want])?
+            } else {
+                self.read_ahead.resize(READ_AHEAD, 0);
+                self.cached = 0..0;
+                let want = remaining.min(READ_AHEAD);
+                let read = read_body(body, &mut self.prefix, &mut self.read_ahead[..want])?;
+                self.cached = self.position..body.at;
+                let count = read.min(buf.len());
+                buf[..count].copy_from_slice(&self.read_ahead[..count]);
+                count
+            };
             if read > 0 {
-                let advanced = u64::try_from(read).unwrap_or(0);
-                body.at += advanced;
-                self.position += advanced;
+                self.position += u64::try_from(read).unwrap_or(0);
                 return Ok(read);
             }
         }
@@ -580,6 +613,66 @@ mod tests {
             error.kind(),
             std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
         ));
+    }
+
+    #[test]
+    fn newer_seek_interrupts_a_stalled_http_read() {
+        use std::sync::mpsc::channel;
+        use std::time::{Duration, Instant};
+
+        use crate::media::shared::Shared;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (release, hold) = channel::<()>();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut header = String::new();
+            loop {
+                header.clear();
+                if reader.read_line(&mut header).unwrap() == 0 || header == "\r\n" {
+                    break;
+                }
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4097\r\n\r\n")
+                .unwrap();
+            stream.write_all(&[0; 4096]).unwrap();
+            let _ = hold.recv_timeout(Duration::from_secs(5));
+        });
+        let url = Url::parse(&format!("http://{address}/clip.mp4")).unwrap();
+        let shared = Arc::new(Shared::new(Arc::default()));
+        let mut source = HttpSource::open(&url, HttpClient::new(), shared.socket()).unwrap();
+        source.set_position(4096);
+        let (entered, reading) = channel();
+        let (finished, result) = channel();
+        let current = Arc::clone(&shared);
+        let worker = thread::spawn(move || {
+            let _guard = current.begin_read(None).unwrap();
+            entered.send(()).unwrap();
+            let error = source
+                .read_until(&mut [0], Instant::now() + Duration::from_secs(5))
+                .unwrap_err();
+            finished.send(error.kind()).unwrap();
+        });
+        reading.recv_timeout(Duration::from_secs(2)).unwrap();
+        shared.timeline().seek(1.0, Some(1));
+        shared.cancel_read(1);
+        let error = result.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(matches!(
+            error,
+            std::io::ErrorKind::ConnectionAborted
+                | std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::BrokenPipe
+                | std::io::ErrorKind::UnexpectedEof
+        ));
+        drop(release);
+        worker.join().unwrap();
+        server.join().unwrap();
     }
 
     #[test]

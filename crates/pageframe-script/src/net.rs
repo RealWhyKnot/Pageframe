@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -7,6 +7,7 @@ use std::task::Waker;
 use pageframe_traits::shell::ShellProvider;
 
 use crate::http::{HttpClient, HttpRequest, HttpResponse, TrackedSocket};
+use crate::http_net::enqueue;
 
 pub(crate) enum NetEvent {
     Response {
@@ -60,7 +61,7 @@ pub(crate) struct NetQueue {
     receiver: Receiver<NetEvent>,
     pub(crate) waker: Arc<Mutex<Option<Waker>>>,
     next_id: u64,
-    in_flight: HashSet<u64>,
+    requests: HashMap<u64, TrackedSocket>,
     streams: HashMap<u64, Arc<TrackedSocket>>,
 }
 
@@ -72,7 +73,7 @@ impl Default for NetQueue {
             receiver,
             waker: Arc::new(Mutex::new(None)),
             next_id: 0,
-            in_flight: HashSet::new(),
+            requests: HashMap::new(),
             streams: HashMap::new(),
         }
     }
@@ -80,6 +81,9 @@ impl Default for NetQueue {
 
 impl Drop for NetQueue {
     fn drop(&mut self) {
+        for (_, request) in self.requests.drain() {
+            request.close();
+        }
         for (_, stream) in self.streams.drain() {
             stream.close();
         }
@@ -101,7 +105,7 @@ impl NetQueue {
     }
 
     pub(crate) fn in_flight(&self) -> usize {
-        self.in_flight.len()
+        self.requests.len()
     }
 
     pub(crate) fn drain(&mut self) -> Vec<NetEvent> {
@@ -109,10 +113,7 @@ impl NetQueue {
         events
             .into_iter()
             .filter(|event| match event {
-                NetEvent::Response { id, .. } => {
-                    self.in_flight.remove(id);
-                    true
-                }
+                NetEvent::Response { id, .. } => self.requests.remove(id).is_some(),
                 NetEvent::StreamOpen { id }
                 | NetEvent::StreamMessage { id, .. }
                 | NetEvent::StreamRetry { id, .. } => self.streams.contains_key(id),
@@ -128,21 +129,35 @@ impl NetQueue {
         shell: Option<Arc<dyn ShellProvider>>,
     ) -> u64 {
         let id = self.allocate();
-        self.in_flight.insert(id);
+        let socket = TrackedSocket::default();
+        self.requests.insert(id, socket.clone());
         let notifier = self.notifier(shell);
-        let spawned = std::thread::Builder::new()
-            .name("pageframe-script-fetch".to_string())
-            .spawn(move || {
-                let result = client.request(&request).map_err(|error| error.to_string());
-                notifier.send(NetEvent::Response { id, result });
-            });
-        if let Err(error) = spawned {
-            let _ = self.sender.send(NetEvent::Response {
+        let worker = notifier.clone();
+        let queued = enqueue(move || {
+            if socket.is_closed() {
+                return;
+            }
+            let result = client
+                .request_tracked(&request, Some(&socket))
+                .map_err(|error| error.to_string());
+            if socket.is_closed() {
+                return;
+            }
+            worker.send(NetEvent::Response { id, result });
+        });
+        if let Err(error) = queued {
+            notifier.send(NetEvent::Response {
                 id,
                 result: Err(error.to_string()),
             });
         }
         id
+    }
+
+    pub(crate) fn cancel_request(&mut self, id: u64) {
+        if let Some(socket) = self.requests.remove(&id) {
+            socket.close();
+        }
     }
 
     pub(crate) fn open_stream(

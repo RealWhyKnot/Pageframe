@@ -5,13 +5,16 @@ use num_traits::ToPrimitive;
 use url::Url;
 use windows::Win32::Foundation::{E_ABORT, E_FAIL};
 use windows::Win32::Media::MediaFoundation::{
-    IMFMediaSource, IMFSample, IMFSourceReader, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_OBJECT_INVALID,
-    MF_PD_DURATION, MF_RESOLUTION_CONTENT_DOES_NOT_HAVE_TO_MATCH_EXTENSION_OR_MIME_TYPE,
-    MF_RESOLUTION_MEDIASOURCE, MF_RESOLUTION_READ, MF_SOURCE_READER_ALL_STREAMS,
-    MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MF_SOURCE_READER_MEDIASOURCE,
-    MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED, MF_SOURCE_READERF_ENDOFSTREAM,
-    MF_SOURCE_READERF_ERROR, MFCreateAttributes, MFCreateMFByteStreamOnStream, MFCreateMediaType,
-    MFCreateSourceReaderFromMediaSource, MFCreateSourceResolver,
+    IMFAttributes, IMFMediaSource, IMFSample, IMFSourceReader, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
+    MF_OBJECT_INVALID, MF_PD_DURATION, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
+    MF_RESOLUTION_CONTENT_DOES_NOT_HAVE_TO_MATCH_EXTENSION_OR_MIME_TYPE, MF_RESOLUTION_MEDIASOURCE,
+    MF_RESOLUTION_READ, MF_SOURCE_READER_ALL_STREAMS, MF_SOURCE_READER_D3D_MANAGER,
+    MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,
+    MF_SOURCE_READER_FIRST_AUDIO_STREAM, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
+    MF_SOURCE_READER_MEDIASOURCE, MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED,
+    MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READERF_ERROR, MFCreateAttributes,
+    MFCreateMFByteStreamOnStream, MFCreateMediaType, MFCreateSourceReaderFromMediaSource,
+    MFCreateSourceResolver,
 };
 use windows::Win32::System::Com::StructuredStorage::{
     PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0, PropVariantClear,
@@ -20,8 +23,10 @@ use windows::Win32::System::Variant::{VT_I8, VT_UI8};
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows_core::{GUID, HSTRING, Interface};
 
+use super::hardware::device_manager;
 use super::{Failure, MEDIA_ERR_SRC_NOT_SUPPORTED, Shared, proceed, source, stream, unsupported};
 use crate::http::HttpClient;
+use crate::media::mp4::initial_video_offset;
 
 const TICKS: f64 = 10_000_000.0;
 
@@ -33,30 +38,44 @@ fn seconds(ticks: i64) -> f64 {
     ticks.to_f64().unwrap_or(0.0) / TICKS
 }
 
+fn reader_attributes(hardware: bool) -> windows_core::Result<IMFAttributes> {
+    unsafe {
+        let mut attributes = None;
+        MFCreateAttributes(&raw mut attributes, 3)?;
+        let attributes = attributes.ok_or_else(|| windows_core::Error::from(E_FAIL))?;
+        if hardware {
+            let manager = device_manager()?;
+            attributes.SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, &manager)?;
+            attributes.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
+            attributes.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
+        } else {
+            attributes.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)?;
+        }
+        Ok(attributes)
+    }
+}
+
 pub(super) fn open_reader(
     url: &Url,
     http: &HttpClient,
     shared: &Arc<Shared>,
-) -> Result<IMFSourceReader, Failure> {
+    hardware: &mut bool,
+    inspect_video: bool,
+) -> Result<(IMFSourceReader, Option<f64>), Failure> {
     let mut source = source::open(url, http, shared)?;
-    let hint = HSTRING::from(format!(
-        "media{}",
-        source::sniff_extension(source.as_mut(), url)
-    ));
+    let extension = source::sniff_extension(source.as_mut(), url);
+    let offset = if inspect_video && matches!(extension, ".mp4" | ".mov") {
+        initial_video_offset(source.as_mut())
+    } else {
+        None
+    };
+    let hint = HSTRING::from(format!("media{extension}"));
     proceed(shared)?;
     let stream = stream::SourceStream::wrap(source, Arc::clone(shared));
     let flags = MF_RESOLUTION_MEDIASOURCE.0
         | MF_RESOLUTION_CONTENT_DOES_NOT_HAVE_TO_MATCH_EXTENSION_OR_MIME_TYPE.0
         | MF_RESOLUTION_READ.0;
-    // SAFETY: every pointer passed below is a live local or COM object owned by this thread for the call.
     unsafe {
-        let mut attributes = None;
-        MFCreateAttributes(&raw mut attributes, 1).map_err(|error| unsupported(&error))?;
-        let attributes = attributes
-            .ok_or_else(|| Failure::new(MEDIA_ERR_SRC_NOT_SUPPORTED, "no reader attributes"))?;
-        attributes
-            .SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)
-            .map_err(|error| unsupported(&error))?;
         let bytes = MFCreateMFByteStreamOnStream(&stream).map_err(|error| unsupported(&error))?;
         let resolver = MFCreateSourceResolver().map_err(|error| unsupported(&error))?;
         let mut kind = MF_OBJECT_INVALID;
@@ -75,8 +94,32 @@ pub(super) fn open_reader(
             .ok_or_else(|| Failure::new(MEDIA_ERR_SRC_NOT_SUPPORTED, "no media source"))?
             .cast()
             .map_err(|error| unsupported(&error))?;
-        match MFCreateSourceReaderFromMediaSource(&media, &attributes) {
-            Ok(reader) => Ok(reader),
+        let attributes = match reader_attributes(*hardware) {
+            Err(error) if *hardware => {
+                tracing::debug!(%error, "D3D11 video decoding unavailable");
+                *hardware = false;
+                reader_attributes(false)
+            }
+            result => result,
+        };
+        let attributes = match attributes {
+            Ok(attributes) => attributes,
+            Err(error) => {
+                let _ = media.Shutdown();
+                return Err(unsupported(&error));
+            }
+        };
+        let reader = match MFCreateSourceReaderFromMediaSource(&media, &attributes) {
+            Err(error) if *hardware => {
+                tracing::debug!(%error, "D3D11 source reader unavailable");
+                *hardware = false;
+                reader_attributes(false)
+                    .and_then(|attributes| MFCreateSourceReaderFromMediaSource(&media, &attributes))
+            }
+            result => result,
+        };
+        match reader {
+            Ok(reader) => Ok((reader, offset)),
             Err(error) => {
                 if let Err(shutdown) = media.Shutdown() {
                     tracing::warn!(%shutdown, "Media source shutdown failed after reader creation failed");
@@ -93,10 +136,7 @@ pub(super) fn select(
     major: &GUID,
     subtype: &GUID,
 ) -> windows_core::Result<()> {
-    // SAFETY: the reader is a live IMFSourceReader and the GUID references outlive each call.
     unsafe {
-        reader.SetStreamSelection(stream_index(MF_SOURCE_READER_ALL_STREAMS.0), false)?;
-        reader.SetStreamSelection(stream_index(stream), true)?;
         let media_type = MFCreateMediaType()?;
         media_type.SetGUID(&MF_MT_MAJOR_TYPE, major)?;
         media_type.SetGUID(&MF_MT_SUBTYPE, subtype)?;
@@ -104,13 +144,28 @@ pub(super) fn select(
     }
 }
 
+pub(super) fn select_streams(
+    reader: &IMFSourceReader,
+    video: bool,
+    audio: bool,
+) -> windows_core::Result<()> {
+    unsafe {
+        reader.SetStreamSelection(stream_index(MF_SOURCE_READER_ALL_STREAMS.0), false)?;
+        if video {
+            reader.SetStreamSelection(stream_index(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0), true)?;
+        }
+        if audio {
+            reader.SetStreamSelection(stream_index(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0), true)?;
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn has_stream(reader: &IMFSourceReader, stream: i32) -> bool {
-    // SAFETY: the reader is a live IMFSourceReader owned by this thread.
     unsafe { reader.GetNativeMediaType(stream_index(stream), 0).is_ok() }
 }
 
 pub(super) fn duration(reader: &IMFSourceReader) -> f64 {
-    // SAFETY: the reader is live; the PROPVARIANT is read by its tag and cleared after use.
     unsafe {
         let Ok(mut value) = reader.GetPresentationAttribute(
             stream_index(MF_SOURCE_READER_MEDIASOURCE.0),
@@ -145,7 +200,6 @@ pub(super) fn set_position(reader: &IMFSourceReader, seconds: f64) -> windows_co
             }),
         },
     };
-    // SAFETY: `value` is a VT_I8 PROPVARIANT that lives across the call and owns no resources.
     unsafe { reader.SetCurrentPosition(&GUID::zeroed(), &raw const value) }
 }
 
@@ -162,6 +216,10 @@ impl Reader {
         Self(Some(reader))
     }
 
+    pub(super) fn retire(&mut self) {
+        self.0 = None;
+    }
+
     pub(super) fn is_retired(&self) -> bool {
         self.0.is_none()
     }
@@ -175,14 +233,13 @@ impl Reader {
         stream: i32,
         shared: &Shared,
     ) -> windows_core::Result<Sample> {
-        if shared.is_stopped() {
+        if shared.is_stopped() || shared.read_interrupted() {
             return Err(E_ABORT.into());
         }
         let reader = self.get()?;
         let mut flags = 0_u32;
         let mut time = 0_i64;
         let mut sample = None;
-        // SAFETY: the out pointers reference locals that live across the synchronous ReadSample call.
         let result = unsafe {
             reader.ReadSample(
                 stream_index(stream),

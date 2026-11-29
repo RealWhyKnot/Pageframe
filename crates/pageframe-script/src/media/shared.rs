@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Waker;
 use std::time::Instant;
 
+#[cfg(windows)]
 use crate::http::TrackedSocket;
 
 pub(crate) const MEDIA_ERR_ABORTED: u16 = 1;
@@ -145,6 +146,12 @@ impl Timeline {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ElementKind {
+    Audio,
+    Video,
+}
+
 pub(crate) enum Command {
     Play,
     Pause,
@@ -161,10 +168,31 @@ pub(crate) struct Shared {
     inbox: Mutex<Inbox>,
     gain: Mutex<f32>,
     stopped: AtomicBool,
-    sockets: Mutex<Vec<Arc<TrackedSocket>>>,
+    #[cfg(all(windows, test))]
+    pub(crate) decoded_audio: AtomicBool,
+    #[cfg(windows)]
+    reads: Mutex<Reads>,
     #[cfg(windows)]
     network: Mutex<Option<Failure>>,
     waker: Arc<Mutex<Option<Waker>>>,
+}
+
+#[cfg(windows)]
+#[derive(Default)]
+struct Reads {
+    socket: Option<Arc<TrackedSocket>>,
+    active: Option<Option<u64>>,
+    interrupted: bool,
+}
+
+#[cfg(windows)]
+pub(crate) struct Reading<'a>(&'a Shared);
+
+#[cfg(windows)]
+impl Drop for Reading<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.reads).active = None;
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -178,7 +206,10 @@ impl Shared {
             inbox: Mutex::new(Inbox::default()),
             gain: Mutex::new(1.0),
             stopped: AtomicBool::new(false),
-            sockets: Mutex::new(Vec::new()),
+            #[cfg(all(windows, test))]
+            decoded_audio: AtomicBool::new(false),
+            #[cfg(windows)]
+            reads: Mutex::default(),
             #[cfg(windows)]
             network: Mutex::new(None),
             waker,
@@ -190,6 +221,11 @@ impl Shared {
         if !self.is_stopped() {
             lock(&self.network).get_or_insert(failure);
         }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn has_network_error(&self) -> bool {
+        lock(&self.network).is_some()
     }
 
     #[cfg(windows)]
@@ -250,6 +286,10 @@ impl Shared {
         self.inbox().error.get_or_insert(failure);
     }
 
+    pub(crate) fn has_waker(&self) -> bool {
+        lock(&self.waker).is_some()
+    }
+
     pub(crate) fn notify(&self) {
         let waker = lock(&self.waker).clone();
         if let Some(waker) = waker {
@@ -258,14 +298,48 @@ impl Shared {
     }
 
     #[cfg(windows)]
+    pub(crate) fn begin_read(&self, serial: Option<u64>) -> Option<Reading<'_>> {
+        let mut reads = lock(&self.reads);
+        if self.is_stopped() || self.timeline().seek_serial != serial {
+            return None;
+        }
+        reads.active = Some(serial);
+        reads.interrupted = false;
+        Some(Reading(self))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn cancel_read(&self, serial: u64) {
+        let mut reads = lock(&self.reads);
+        if reads.active.is_some_and(|active| active != Some(serial)) {
+            reads.interrupted = true;
+            if let Some(socket) = &reads.socket {
+                socket.close();
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn read_interrupted(&self) -> bool {
+        lock(&self.reads).interrupted
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn source_closed(&self) -> bool {
+        lock(&self.reads)
+            .socket
+            .as_ref()
+            .is_some_and(|socket| socket.is_closed())
+    }
+
+    #[cfg(windows)]
     pub(crate) fn socket(&self) -> Arc<TrackedSocket> {
         let socket = Arc::new(TrackedSocket::default());
-        let mut sockets = lock(&self.sockets);
-        if self.is_stopped() {
+        let mut reads = lock(&self.reads);
+        if self.is_stopped() || reads.interrupted {
             socket.close();
-        } else {
-            sockets.push(Arc::clone(&socket));
         }
+        reads.socket = Some(Arc::clone(&socket));
         socket
     }
 
@@ -276,8 +350,8 @@ impl Shared {
 
     pub(crate) fn stop(&self) {
         self.stopped.store(true, Ordering::Release);
-        let sockets = std::mem::take(&mut *lock(&self.sockets));
-        for socket in sockets {
+        #[cfg(windows)]
+        if let Some(socket) = &lock(&self.reads).socket {
             socket.close();
         }
     }

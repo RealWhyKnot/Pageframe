@@ -1,16 +1,17 @@
-use std::io::{self, BufRead, BufReader, Read, Write};
+mod body;
+
+use std::io::{self, BufReader, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use url::Url;
 
+use self::body::{ConnectionPool, ResponseBody, read_head, tokens};
 use crate::cookies::CookieJar;
 use crate::fetch::{DefaultScriptFetcher, FetchError, ScriptFetcher};
 
 const MAX_REDIRECTS: usize = 20;
-const MAX_HEADER_BYTES: usize = 64 * 1024;
-const MAX_CHUNK_LINE_BYTES: usize = 4096;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const MEDIA_READ_TIMEOUT: Duration = Duration::from_secs(5);
@@ -48,7 +49,7 @@ impl Write for SharedStream {
 
 #[derive(Clone, Copy)]
 enum BodyWait<'a> {
-    Timed,
+    Timed(Option<&'a TrackedSocket>),
     Unbounded(Option<&'a TrackedSocket>),
     #[cfg(windows)]
     Media(&'a TrackedSocket),
@@ -72,6 +73,12 @@ impl TrackedSocket {
         }
         slot.stream = Arc::downgrade(stream);
         Ok(())
+    }
+
+    fn detach(&self) -> bool {
+        let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        slot.stream = Weak::new();
+        !slot.closed
     }
 
     pub(crate) fn close(&self) {
@@ -177,6 +184,7 @@ fn find_header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a st
 #[derive(Clone)]
 pub struct HttpClient {
     jar: Arc<Mutex<CookieJar>>,
+    pool: ConnectionPool,
     read_timeout: Duration,
     max_response_bytes: u64,
 }
@@ -185,6 +193,7 @@ impl Default for HttpClient {
     fn default() -> Self {
         Self {
             jar: Arc::default(),
+            pool: ConnectionPool::default(),
             read_timeout: READ_TIMEOUT,
             max_response_bytes: MAX_RESPONSE_BYTES,
         }
@@ -211,19 +220,21 @@ impl HttpClient {
     }
 
     pub fn request(&self, request: &HttpRequest) -> Result<HttpResponse, FetchError> {
-        let (mut response, body) = self.follow(request, BodyWait::Timed)?;
-        let skip_body =
-            request.method.eq_ignore_ascii_case("HEAD") || matches!(response.status, 204 | 304);
-        if skip_body {
+        self.request_tracked(request, None)
+    }
+
+    pub(crate) fn request_tracked(
+        &self,
+        request: &HttpRequest,
+        socket: Option<&TrackedSocket>,
+    ) -> Result<HttpResponse, FetchError> {
+        let (mut response, body) = self.follow(request, BodyWait::Timed(socket))?;
+        if body.is_empty() {
             return Ok(response);
         }
         let limit = self.max_response_bytes;
         let too_large = || FetchError::TooLarge(response.url.clone(), limit);
-        if response
-            .header("content-length")
-            .and_then(|value| value.trim().parse::<u64>().ok())
-            .is_some_and(|length| length > limit)
-        {
+        if body.content_length().is_some_and(|length| length > limit) {
             return Err(too_large());
         }
         let mut bytes = Vec::new();
@@ -241,7 +252,8 @@ impl HttpClient {
         &self,
         request: &HttpRequest,
     ) -> Result<(HttpResponse, Box<dyn Read + Send>), FetchError> {
-        self.follow(request, BodyWait::Unbounded(None))
+        let (response, body) = self.follow(request, BodyWait::Unbounded(None))?;
+        Ok((response, Box::new(body)))
     }
 
     pub(crate) fn open_tracked(
@@ -249,7 +261,8 @@ impl HttpClient {
         request: &HttpRequest,
         socket: &TrackedSocket,
     ) -> Result<(HttpResponse, Box<dyn Read + Send>), FetchError> {
-        self.follow(request, BodyWait::Unbounded(Some(socket)))
+        let (response, body) = self.follow(request, BodyWait::Unbounded(Some(socket)))?;
+        Ok((response, Box::new(body)))
     }
 
     #[cfg(windows)]
@@ -258,14 +271,15 @@ impl HttpClient {
         request: &HttpRequest,
         socket: &TrackedSocket,
     ) -> Result<(HttpResponse, Box<dyn Read + Send>), FetchError> {
-        self.follow(request, BodyWait::Media(socket))
+        let (response, body) = self.follow(request, BodyWait::Media(socket))?;
+        Ok((response, Box::new(body)))
     }
 
     fn follow(
         &self,
         request: &HttpRequest,
         wait: BodyWait<'_>,
-    ) -> Result<(HttpResponse, Box<dyn Read + Send>), FetchError> {
+    ) -> Result<(HttpResponse, ResponseBody), FetchError> {
         let mut current = request.clone();
         let mut redirected = false;
         for _ in 0..=MAX_REDIRECTS {
@@ -279,11 +293,6 @@ impl HttpClient {
                 .and_then(|location| current.url.join(location).ok());
             let Some(mut next) = location else {
                 response.redirected = redirected;
-                let bodyless = current.method.eq_ignore_ascii_case("HEAD")
-                    || matches!(response.status, 204 | 304);
-                if bodyless {
-                    return Ok((response, Box::new(std::io::empty())));
-                }
                 return Ok((response, body));
             };
             if next.fragment().is_none() {
@@ -322,7 +331,7 @@ impl HttpClient {
         &self,
         request: &HttpRequest,
         wait: BodyWait<'_>,
-    ) -> Result<(HttpResponse, Box<dyn Read + Send>), FetchError> {
+    ) -> Result<(HttpResponse, ResponseBody), FetchError> {
         let url = &request.url;
         match url.scheme() {
             "http" => {}
@@ -339,20 +348,56 @@ impl HttpClient {
             .host_str()
             .ok_or_else(|| FetchError::InvalidData(format!("{url} has no host")))?;
         let port = url.port_or_known_default().unwrap_or(80);
+        let keep_alive = matches!(wait, BodyWait::Timed(_))
+            && is_idempotent(&request.method)
+            && request.header("range").is_none()
+            && !tokens(&request.headers, "connection")
+                .any(|value| value.eq_ignore_ascii_case("close"))
+            && !tokens(&request.headers, "accept")
+                .any(|value| value.eq_ignore_ascii_case("text/event-stream"));
         let (socket, media_socket) = match wait {
-            BodyWait::Timed => (None, None),
+            BodyWait::Timed(socket) => (socket, None),
             BodyWait::Unbounded(socket) => (socket, None),
             #[cfg(windows)]
             BodyWait::Media(socket) => (Some(socket), Some(socket)),
         };
+        let mut message = request_head(request, self.cookie_header(url), keep_alive).into_bytes();
+        message.extend_from_slice(&request.body);
+        let exchange = |stream| {
+            if let Some(socket) = socket {
+                socket.track(&stream)?;
+            }
+            self.exchange(request, wait, stream, &message, keep_alive)
+        };
+        if keep_alive && let Some(stream) = self.pool.take(host, port) {
+            match exchange(stream) {
+                Err(FetchError::Io(error))
+                    if stale_connection(&error)
+                        && socket.is_none_or(|socket| !socket.is_closed()) => {}
+                result => return result,
+            }
+        }
         let stream = Arc::new(if let Some(socket) = media_socket {
             connect_media(host, port, socket).map_err(FetchError::Io)?
         } else {
             connect(host, port, socket)?
         });
-        if let Some(socket) = socket {
-            socket.track(&stream)?;
-        }
+        exchange(stream)
+    }
+
+    fn exchange(
+        &self,
+        request: &HttpRequest,
+        wait: BodyWait<'_>,
+        stream: Arc<TcpStream>,
+        message: &[u8],
+        keep_alive: bool,
+    ) -> Result<(HttpResponse, ResponseBody), FetchError> {
+        let media_socket: Option<&TrackedSocket> = match wait {
+            #[cfg(windows)]
+            BodyWait::Media(socket) => Some(socket),
+            _ => None,
+        };
         let read_timeout = if media_socket.is_some() {
             self.read_timeout.min(MEDIA_READ_TIMEOUT)
         } else {
@@ -362,18 +407,13 @@ impl HttpClient {
             .set_read_timeout(Some(read_timeout))
             .and_then(|()| stream.set_write_timeout(Some(self.read_timeout)))
             .map_err(FetchError::Io)?;
-        let mut message = request_head(request, self.cookie_header(url)).into_bytes();
-        message.extend_from_slice(&request.body);
         let mut stream = SharedStream {
             stream,
             media: media_socket.map(|socket| (socket.clone(), read_timeout)),
         };
-        stream
-            .write_all(&message)
-            .and_then(|()| stream.flush())
-            .map_err(FetchError::Io)?;
+        stream.write_all(message).map_err(FetchError::Io)?;
         let mut reader = BufReader::new(stream);
-        let (status, status_text, headers) = read_head(&mut reader)?;
+        let head = read_head(&mut reader)?;
         if matches!(wait, BodyWait::Unbounded(_)) {
             reader
                 .get_ref()
@@ -381,41 +421,59 @@ impl HttpClient {
                 .set_read_timeout(None)
                 .map_err(FetchError::Io)?;
         }
+        let pool = (keep_alive && head.persistent).then(|| self.pool.clone());
+        let tracked = match wait {
+            BodyWait::Timed(socket) => socket,
+            _ => None,
+        };
         let response = HttpResponse {
-            status,
-            status_text,
-            url: url.clone(),
+            status: head.status,
+            status_text: head.status_text,
+            url: request.url.clone(),
             redirected: false,
-            headers,
+            headers: head.headers,
             body: Vec::new(),
         };
-        let body: Box<dyn Read + Send> = if response
-            .header("transfer-encoding")
-            .is_some_and(|value| value.to_ascii_lowercase().contains("chunked"))
-        {
-            Box::new(ChunkedReader::new(reader))
-        } else if let Some(length) = response
-            .header("content-length")
-            .and_then(|value| value.trim().parse::<u64>().ok())
-        {
-            Box::new(LengthReader {
-                inner: reader,
-                length,
-                remaining: length,
-            })
-        } else {
-            Box::new(reader)
-        };
+        let body =
+            ResponseBody::new(reader, request, &response, pool, tracked).map_err(FetchError::Io)?;
         Ok((response, body))
     }
+}
+
+fn is_idempotent(method: &str) -> bool {
+    ["GET", "HEAD", "OPTIONS", "TRACE", "PUT", "DELETE"]
+        .iter()
+        .any(|name| method.eq_ignore_ascii_case(name))
+}
+
+fn stale_connection(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::UnexpectedEof
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::BrokenPipe
+    )
+}
+
+fn loopback_or_literal(host: &str, port: u16) -> Option<Vec<SocketAddr>> {
+    if let Ok(address) = host.parse::<IpAddr>() {
+        return Some(vec![SocketAddr::new(address, port)]);
+    }
+    host.eq_ignore_ascii_case("localhost").then(|| {
+        vec![
+            SocketAddr::from(([127, 0, 0, 1], port)),
+            SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port)),
+        ]
+    })
 }
 
 fn connect_media(host: &str, port: u16, socket: &TrackedSocket) -> io::Result<TcpStream> {
     let deadline = Instant::now() + socket.remaining(MEDIA_CONNECT_TIMEOUT)?;
     let wait = || socket.remaining(remaining(deadline)?);
     let host = host.trim_start_matches('[').trim_end_matches(']');
-    let addresses = if let Ok(address) = host.parse::<IpAddr>() {
-        vec![SocketAddr::new(address, port)]
+    let addresses = if let Some(addresses) = loopback_or_literal(host, port) {
+        addresses
     } else {
         let host = host.to_owned();
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
@@ -462,7 +520,13 @@ fn connect(host: &str, port: u16, socket: Option<&TrackedSocket>) -> Result<TcpS
     };
     check_open()?;
     let host = host.trim_start_matches('[').trim_end_matches(']');
-    let addresses = (host, port).to_socket_addrs().map_err(FetchError::Io)?;
+    let addresses = match loopback_or_literal(host, port) {
+        Some(addresses) => addresses,
+        None => (host, port)
+            .to_socket_addrs()
+            .map_err(FetchError::Io)?
+            .collect(),
+    };
     let mut last_error = None;
     for address in addresses {
         check_open()?;
@@ -496,7 +560,7 @@ fn push_header(head: &mut String, name: &str, value: &str) {
     head.push_str("\r\n");
 }
 
-fn request_head(request: &HttpRequest, cookies: Option<String>) -> String {
+fn request_head(request: &HttpRequest, cookies: Option<String>, keep_alive: bool) -> String {
     let url = &request.url;
     let mut target = url.path().to_string();
     if let Some(query) = url.query() {
@@ -512,7 +576,11 @@ fn request_head(request: &HttpRequest, cookies: Option<String>) -> String {
         request.method.to_ascii_uppercase()
     );
     push_header(&mut head, "Host", &host);
-    push_header(&mut head, "Connection", "close");
+    push_header(
+        &mut head,
+        "Connection",
+        if keep_alive { "keep-alive" } else { "close" },
+    );
     for (name, value) in &request.headers {
         let lower = name.to_ascii_lowercase();
         let reserved = matches!(
@@ -535,160 +603,6 @@ fn request_head(request: &HttpRequest, cookies: Option<String>) -> String {
     }
     head.push_str("\r\n");
     head
-}
-
-type ResponseHead = (u16, String, Vec<(String, String)>);
-
-fn read_line(
-    reader: &mut impl BufRead,
-    line: &mut String,
-    total: &mut usize,
-) -> Result<(), FetchError> {
-    line.clear();
-    let limit = MAX_HEADER_BYTES.saturating_sub(*total) + 1;
-    let read = (&mut *reader)
-        .take(u64::try_from(limit).unwrap_or(u64::MAX))
-        .read_line(line)
-        .map_err(FetchError::Io)?;
-    *total += read;
-    if read == 0 {
-        return Err(FetchError::InvalidData(
-            "connection closed while reading response headers".to_string(),
-        ));
-    }
-    if *total > MAX_HEADER_BYTES {
-        return Err(FetchError::InvalidData(format!(
-            "response headers are larger than {MAX_HEADER_BYTES} bytes"
-        )));
-    }
-    Ok(())
-}
-
-fn read_head(reader: &mut impl BufRead) -> Result<ResponseHead, FetchError> {
-    let mut total = 0;
-    let mut line = String::new();
-    loop {
-        loop {
-            read_line(reader, &mut line, &mut total)?;
-            if !line.trim().is_empty() {
-                break;
-            }
-        }
-        let status_line = line.trim_end().to_string();
-        let mut status_parts = status_line.splitn(3, ' ');
-        let version = status_parts.next().unwrap_or_default();
-        let status = status_parts
-            .next()
-            .and_then(|code| code.parse::<u16>().ok())
-            .filter(|_| version.starts_with("HTTP/"))
-            .ok_or_else(|| {
-                FetchError::InvalidData(format!("malformed status line {status_line:?}"))
-            })?;
-        let status_text = status_parts.next().unwrap_or_default().to_string();
-        let mut headers = Vec::new();
-        loop {
-            read_line(reader, &mut line, &mut total)?;
-            let trimmed = line.trim_end_matches(['\r', '\n']);
-            if trimmed.is_empty() {
-                break;
-            }
-            if let Some((name, value)) = trimmed.split_once(':') {
-                headers.push((name.trim().to_string(), value.trim().to_string()));
-            }
-        }
-        if !(100..200).contains(&status) {
-            return Ok((status, status_text, headers));
-        }
-    }
-}
-
-struct ChunkedReader<R> {
-    inner: R,
-    remaining: u64,
-    done: bool,
-}
-
-impl<R: BufRead> ChunkedReader<R> {
-    fn new(inner: R) -> Self {
-        Self {
-            inner,
-            remaining: 0,
-            done: false,
-        }
-    }
-
-    fn next_chunk(&mut self) -> std::io::Result<()> {
-        let mut line = String::new();
-        while line.trim().is_empty() {
-            line.clear();
-            let limit = u64::try_from(MAX_CHUNK_LINE_BYTES).unwrap_or(u64::MAX);
-            if (&mut self.inner).take(limit).read_line(&mut line)? == 0 {
-                return Err(truncated("the connection closed before the last chunk"));
-            }
-        }
-        let size = line.trim().split(';').next().unwrap_or_default().trim();
-        self.remaining = u64::from_str_radix(size, 16).map_err(|_| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("bad chunk size {size:?}"),
-            )
-        })?;
-        if self.remaining == 0 {
-            self.done = true;
-        }
-        Ok(())
-    }
-}
-
-impl<R: BufRead> Read for ChunkedReader<R> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        while !self.done && self.remaining == 0 {
-            self.next_chunk()?;
-        }
-        if self.done || buf.is_empty() {
-            return Ok(0);
-        }
-        let limit = buf
-            .len()
-            .min(usize::try_from(self.remaining).unwrap_or(usize::MAX));
-        let read = self.inner.read(&mut buf[..limit])?;
-        if read == 0 {
-            return Err(truncated("the connection closed in the middle of a chunk"));
-        }
-        self.remaining -= u64::try_from(read).unwrap_or(u64::MAX).min(self.remaining);
-        Ok(read)
-    }
-}
-
-fn truncated(message: &str) -> std::io::Error {
-    std::io::Error::new(std::io::ErrorKind::UnexpectedEof, message.to_string())
-}
-
-struct LengthReader<R> {
-    inner: R,
-    length: u64,
-    remaining: u64,
-}
-
-impl<R: Read> Read for LengthReader<R> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if self.remaining == 0 || buf.is_empty() {
-            return Ok(0);
-        }
-        let limit = buf
-            .len()
-            .min(usize::try_from(self.remaining).unwrap_or(usize::MAX));
-        let read = self.inner.read(&mut buf[..limit])?;
-        if read == 0 {
-            let received = self.length - self.remaining;
-            return Err(truncated(&format!(
-                "the connection closed after {received} of {} bytes",
-                self.length
-            )));
-        }
-        self.remaining -= u64::try_from(read).unwrap_or(u64::MAX).min(self.remaining);
-        Ok(read)
-    }
 }
 
 impl ScriptFetcher for HttpClient {

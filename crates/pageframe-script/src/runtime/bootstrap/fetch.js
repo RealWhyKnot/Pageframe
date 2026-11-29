@@ -237,6 +237,7 @@
                     if (settled) return;
                     settled = true;
                     __pageframe_net_forget(started);
+                    __pageframe_fetch_cancel(started);
                     reject(signal.reason);
                 };
                 if (signal) signal.addEventListener("abort", onAbort, { once: true });

@@ -1,3 +1,4 @@
+mod hardware;
 mod mixer;
 mod pixels;
 mod reader;
@@ -19,16 +20,21 @@ use windows::Win32::Media::MediaFoundation::{
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 
 use self::mixer::Track;
-use self::pixels::{VideoFormat, audio_frames, frame_pixels};
-use self::reader::{Reader, duration, has_stream, open_reader, select, set_position, stream_index};
+use self::pixels::{FrameBuffers, VideoFormat, audio_frames};
+use self::reader::{
+    Reader, duration, has_stream, open_reader, select, select_streams, set_position, stream_index,
+};
 use super::shared::{
-    Command, Failure, Frame, MEDIA_ERR_ABORTED, MEDIA_ERR_DECODE, MEDIA_ERR_SRC_NOT_SUPPORTED,
-    Metadata, Shared,
+    Command, ElementKind, Failure, Frame, MEDIA_ERR_ABORTED, MEDIA_ERR_DECODE,
+    MEDIA_ERR_SRC_NOT_SUPPORTED, Metadata, Shared,
 };
 use super::source;
 use crate::http::HttpClient;
 
 pub(crate) const SUPPORTED: bool = true;
+const SEEK_ROUNDING: f64 = 0.000_000_1;
+const SEEK_BIAS: f64 = 0.001;
+const AUDIO_PREROLL: f64 = 0.08;
 const AUDIO_AHEAD: f64 = 0.5;
 const AUDIO_BEHIND: f64 = 0.2;
 const IDLE_STEP: Duration = Duration::from_millis(20);
@@ -37,17 +43,23 @@ const MIN_STEP: Duration = Duration::from_millis(1);
 
 pub(crate) fn spawn(
     url: Url,
+    kind: ElementKind,
     http: HttpClient,
     commands: Receiver<Command>,
     shared: Arc<Shared>,
 ) -> std::io::Result<JoinHandle<()>> {
     std::thread::Builder::new()
         .name("pageframe-media".to_string())
-        .spawn(move || run(&url, &http, &commands, &shared))
+        .spawn(move || run(&url, kind, &http, &commands, &shared))
 }
 
-fn run(url: &Url, http: &HttpClient, commands: &Receiver<Command>, shared: &Arc<Shared>) {
-    // SAFETY: this worker thread initialises COM once and balances it with CoUninitialize before exiting.
+fn run(
+    url: &Url,
+    kind: ElementKind,
+    http: &HttpClient,
+    commands: &Receiver<Command>,
+    shared: &Arc<Shared>,
+) {
     if let Err(error) = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok() {
         shared.fail(Failure::new(
             MEDIA_ERR_SRC_NOT_SUPPORTED,
@@ -55,14 +67,13 @@ fn run(url: &Url, http: &HttpClient, commands: &Receiver<Command>, shared: &Arc<
         ));
         return;
     }
-    // SAFETY: a successful startup is balanced by shutdown on this thread after the session is dropped.
     if let Err(error) = unsafe { MFStartup(MF_VERSION, MFSTARTUP_LITE) } {
         shared.fail(Failure::new(
             MEDIA_ERR_SRC_NOT_SUPPORTED,
             format!("start Media Foundation: {error}"),
         ));
     } else {
-        match Session::open(url, http, shared) {
+        match Session::open(url, kind, http, shared) {
             Ok(mut session) => {
                 if session.prime(0.0, None, Prime::Initial).is_continue() {
                     let _ = session.run(commands);
@@ -73,12 +84,10 @@ fn run(url: &Url, http: &HttpClient, commands: &Receiver<Command>, shared: &Arc<
             }
             Err(_) => {}
         }
-        // SAFETY: balances the successful MFStartup above; the session and its readers were dropped already.
         if let Err(error) = unsafe { MFShutdown() } {
             tracing::warn!(%error, "Media Foundation shutdown failed");
         }
     }
-    // SAFETY: balances the successful CoInitializeEx above on the same thread.
     unsafe { CoUninitialize() };
 }
 
@@ -111,29 +120,30 @@ struct VideoSample {
 }
 
 impl VideoSample {
-    fn into_frame(self) -> windows_core::Result<Frame> {
-        let rgba = frame_pixels(&self.sample, &self.format)?;
+    fn into_frame(self, buffers: &mut FrameBuffers) -> windows_core::Result<Frame> {
+        let rgba = buffers.convert(&self.sample, &self.format)?;
         Ok(Frame {
             width: self.format.crop.2,
             height: self.format.crop.3,
-            rgba: Arc::new(rgba),
+            rgba,
             media_time: self.time,
         })
     }
 }
 
 struct Video {
-    reader: Reader,
     format: VideoFormat,
+    edit_offset: Option<f64>,
+    time_offset: f64,
     pending: Option<VideoSample>,
     last: f64,
     eos: bool,
 }
 
 impl Video {
-    fn open(reader: IMFSourceReader) -> Result<Self, Failure> {
+    fn open(reader: &IMFSourceReader, edit_offset: Option<f64>) -> Result<Self, Failure> {
         select(
-            &reader,
+            reader,
             MF_SOURCE_READER_FIRST_VIDEO_STREAM.0,
             &MFMediaType_Video,
             &MFVideoFormat_RGB32,
@@ -144,27 +154,37 @@ impl Video {
                 format!("configure RGB32 video output: {error}"),
             )
         })?;
-        let format = VideoFormat::read(&reader).map_err(|error| decode_error(&error))?;
+        let format = VideoFormat::read(reader).map_err(|error| decode_error(&error))?;
         Ok(Self {
-            reader: Reader::new(reader),
             format,
+            edit_offset,
+            time_offset: 0.0,
             pending: None,
             last: 0.0,
             eos: false,
         })
     }
 
-    fn next(&mut self, shared: &Shared, serial: Option<u64>) -> windows_core::Result<()> {
+    fn next(
+        &mut self,
+        reader: &mut Reader,
+        shared: &Shared,
+        serial: Option<u64>,
+    ) -> windows_core::Result<()> {
         self.pending = None;
         while !self.eos && shared.timeline().seek_serial == serial {
-            let sample = self
-                .reader
-                .read_sample(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0, shared)?;
+            let sample = reader.read_sample(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0, shared)?;
             self.eos = sample.end;
             if sample.changed {
-                self.format = VideoFormat::read(self.reader.get()?)?;
+                self.format = VideoFormat::read(reader.get()?)?;
             }
             if let Some((sample, time)) = sample.data {
+                if let Some(offset) = self.edit_offset.take()
+                    && (time - offset).abs() <= SEEK_ROUNDING
+                {
+                    self.time_offset = offset;
+                }
+                let time = (time - self.time_offset).max(0.0);
                 self.last = self.last.max(time);
                 self.pending = Some(VideoSample {
                     sample,
@@ -179,9 +199,9 @@ impl Video {
 }
 
 struct Audio {
-    reader: Reader,
     channels: usize,
     rate: f64,
+    frames: Vec<[f32; 2]>,
     track: Arc<Track>,
     eos: bool,
     attached: bool,
@@ -200,7 +220,6 @@ impl Audio {
 
     fn format(reader: &IMFSourceReader) -> windows_core::Result<(usize, f64)> {
         let stream = stream_index(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0);
-        // SAFETY: the reader and the media type it returns are live COM objects owned by this thread.
         unsafe {
             let media_type = reader.GetCurrentMediaType(stream)?;
             if media_type.GetGUID(&MF_MT_SUBTYPE)? != MFAudioFormat_Float {
@@ -215,55 +234,54 @@ impl Audio {
         }
     }
 
-    fn open(reader: IMFSourceReader, shared: &Arc<Shared>) -> windows_core::Result<Self> {
-        let (channels, rate) = Self::configure(&reader)?;
+    fn open(reader: &IMFSourceReader, shared: &Arc<Shared>) -> windows_core::Result<Self> {
+        let (channels, rate) = Self::configure(reader)?;
         Ok(Self {
-            reader: Reader::new(reader),
             channels,
             rate,
+            frames: Vec::new(),
             track: Track::new(Arc::clone(shared)),
             eos: false,
             attached: false,
         })
     }
 
-    fn fill(&mut self, now: f64, shared: &Shared, serial: Option<u64>) -> windows_core::Result<()> {
+    fn fill(
+        &mut self,
+        reader: &mut Reader,
+        now: f64,
+        ahead: f64,
+        shared: &Shared,
+        serial: Option<u64>,
+    ) -> windows_core::Result<()> {
         self.track.queue().trim_before(now - AUDIO_BEHIND);
         while !self.eos && shared.timeline().seek_serial == serial {
-            if self.track.queue().end_time() >= now + AUDIO_AHEAD {
+            if self.track.queue().end_time() >= now + ahead {
                 break;
             }
-            let sample = self
-                .reader
-                .read_sample(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0, shared)?;
+            let sample = reader.read_sample(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0, shared)?;
             self.eos = sample.end;
             if sample.changed {
-                (self.channels, self.rate) = Self::format(self.reader.get()?)?;
+                (self.channels, self.rate) = Self::format(reader.get()?)?;
             }
             if let Some((sample, time)) = sample.data {
-                let frames = audio_frames(&sample, self.channels)?;
+                audio_frames(&sample, self.channels, &mut self.frames)?;
+                #[cfg(test)]
+                if self
+                    .frames
+                    .iter()
+                    .flatten()
+                    .any(|sample| sample.abs() > 0.001)
+                {
+                    shared
+                        .decoded_audio
+                        .store(true, std::sync::atomic::Ordering::Release);
+                }
                 let mut queue = self.track.queue();
-                queue.push(time, self.rate, &frames);
+                queue.push(time, self.rate, &self.frames);
                 queue.trim_before(now - AUDIO_BEHIND);
             }
         }
-        Ok(())
-    }
-
-    fn prime(
-        &mut self,
-        to: f64,
-        serial: Option<u64>,
-        shared: &Shared,
-        reposition: bool,
-    ) -> windows_core::Result<()> {
-        if reposition {
-            set_position(self.reader.get()?, to)?;
-        }
-        self.eos = false;
-        self.track.queue().clear(to);
-        self.fill(to, shared, serial)?;
-        self.track.queue().trim_before(to);
         Ok(())
     }
 
@@ -290,17 +308,21 @@ impl Drop for Audio {
     }
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Prime {
     Initial,
     Seek,
     Loop,
+    Recovery,
 }
 
 struct Session<'a> {
     shared: &'a Arc<Shared>,
     url: &'a Url,
     http: &'a HttpClient,
+    hardware: bool,
+    reader: Reader,
+    buffers: FrameBuffers,
     video: Option<Video>,
     audio: Option<Audio>,
     duration: f64,
@@ -309,36 +331,67 @@ struct Session<'a> {
 }
 
 impl<'a> Session<'a> {
-    fn open(url: &'a Url, http: &'a HttpClient, shared: &'a Arc<Shared>) -> Result<Self, Failure> {
-        let first = open_reader(url, http, shared)?;
-        proceed(shared)?;
-        let duration = duration(&first);
-        let has_audio = has_stream(&first, MF_SOURCE_READER_FIRST_AUDIO_STREAM.0);
-        let has_video = has_stream(&first, MF_SOURCE_READER_FIRST_VIDEO_STREAM.0);
-        let (video, audio_reader) = if has_video {
-            let video = Video::open(first)?;
-            let audio_reader = if has_audio {
-                proceed(shared)?;
-                match open_reader(url, http, shared) {
-                    Ok(reader) => Some(reader),
-                    Err(failure) => {
-                        proceed(shared)?;
-                        let failure = shared.take_network().unwrap_or(failure);
-                        tracing::warn!(reason = %failure.message, "Media audio reader could not open");
-                        None
-                    }
+    fn open(
+        url: &'a Url,
+        kind: ElementKind,
+        http: &'a HttpClient,
+        shared: &'a Arc<Shared>,
+    ) -> Result<Self, Failure> {
+        let session = if kind == ElementKind::Video {
+            match Self::open_with_decoder(url, kind, http, shared, true) {
+                Err(failure)
+                    if failure.code == MEDIA_ERR_DECODE
+                        && !shared.is_stopped()
+                        && !shared.has_network_error() =>
+                {
+                    tracing::debug!(reason = %failure.message, "Using software video decoding");
+                    Self::open_with_decoder(url, kind, http, shared, false)?
                 }
-            } else {
-                None
-            };
-            (Some(video), audio_reader)
+                result => result?,
+            }
         } else {
-            (None, has_audio.then_some(first))
+            Self::open_with_decoder(url, kind, http, shared, false)?
         };
-        let audio = if let Some(reader) = audio_reader {
-            match Audio::open(reader, shared) {
+        let (width, height) = session
+            .video
+            .as_ref()
+            .map_or((0, 0), |video| (video.format.crop.2, video.format.crop.3));
+        let metadata = Metadata {
+            duration: session.duration,
+            width,
+            height,
+            has_audio: session.audio.is_some(),
+            has_video: session.video.is_some(),
+        };
+        shared.timeline().duration = session.duration;
+        shared.update(|inbox| inbox.metadata = Some(metadata));
+        proceed(shared)?;
+        Ok(session)
+    }
+
+    fn open_with_decoder(
+        url: &'a Url,
+        kind: ElementKind,
+        http: &'a HttpClient,
+        shared: &'a Arc<Shared>,
+        mut hardware: bool,
+    ) -> Result<Self, Failure> {
+        let (reader, edit_offset) =
+            open_reader(url, http, shared, &mut hardware, kind == ElementKind::Video)?;
+        proceed(shared)?;
+        let duration = duration(&reader);
+        select_streams(&reader, false, false).map_err(|error| unsupported(&error))?;
+        let video = if kind == ElementKind::Video
+            && has_stream(&reader, MF_SOURCE_READER_FIRST_VIDEO_STREAM.0)
+        {
+            Some(Video::open(&reader, edit_offset)?)
+        } else {
+            None
+        };
+        let audio = if has_stream(&reader, MF_SOURCE_READER_FIRST_AUDIO_STREAM.0) {
+            match Audio::open(&reader, shared) {
                 Ok(audio) => Some(audio),
-                Err(error) if has_video => {
+                Err(error) if video.is_some() => {
                     tracing::warn!(%error, "Media audio format could not open");
                     None
                 }
@@ -347,29 +400,21 @@ impl<'a> Session<'a> {
         } else {
             None
         };
+        select_streams(&reader, video.is_some(), audio.is_some())
+            .map_err(|error| unsupported(&error))?;
         if video.is_none() && audio.is_none() {
             return Err(Failure::new(
                 MEDIA_ERR_SRC_NOT_SUPPORTED,
                 "the media has no playable audio or video",
             ));
         }
-        let (width, height) = video
-            .as_ref()
-            .map_or((0, 0), |video| (video.format.crop.2, video.format.crop.3));
-        let metadata = Metadata {
-            duration,
-            width,
-            height,
-            has_audio: audio.is_some(),
-            has_video: video.is_some(),
-        };
-        shared.timeline().duration = duration;
-        shared.update(|inbox| inbox.metadata = Some(metadata));
-        proceed(shared)?;
         Ok(Self {
             shared,
             url,
             http,
+            hardware,
+            reader: Reader::new(reader),
+            buffers: FrameBuffers::default(),
             video,
             audio,
             duration,
@@ -378,32 +423,81 @@ impl<'a> Session<'a> {
         })
     }
 
-    fn restore_readers(&mut self) -> Result<(), Failure> {
-        if let Some(video) = self.video.as_mut()
-            && video.reader.is_retired()
-        {
-            *video = Video::open(open_reader(self.url, self.http, self.shared)?)?;
+    fn restore_reader(&mut self) -> Result<(), Failure> {
+        if !self.reader.is_retired() && !self.shared.source_closed() {
+            return Ok(());
         }
-        if let Some(audio) = self.audio.as_mut()
-            && audio.reader.is_retired()
-        {
-            let reader = open_reader(self.url, self.http, self.shared)?;
+        if let Some(video) = self.video.as_mut() {
+            video.pending = None;
+        }
+        self.reader.retire();
+        let (reader, edit_offset) = open_reader(
+            self.url,
+            self.http,
+            self.shared,
+            &mut self.hardware,
+            self.video.is_some(),
+        )?;
+        select_streams(&reader, false, false).map_err(|error| decode_error(&error))?;
+        if let Some(video) = self.video.as_mut() {
+            let offset = if video.time_offset > 0.0 {
+                None
+            } else {
+                edit_offset
+            };
+            let mut restored = Video::open(&reader, offset)?;
+            restored.time_offset = video.time_offset;
+            *video = restored;
+        }
+        if let Some(audio) = self.audio.as_mut() {
             (audio.channels, audio.rate) =
                 Audio::configure(&reader).map_err(|error| decode_error(&error))?;
-            audio.reader = Reader::new(reader);
         }
+        select_streams(&reader, self.video.is_some(), self.audio.is_some())
+            .map_err(|error| decode_error(&error))?;
+        self.reader = Reader::new(reader);
         Ok(())
     }
 
     fn prime(&mut self, to: f64, serial: Option<u64>, kind: Prime) -> ControlFlow<()> {
-        if self.shared.timeline().seek_serial != serial {
+        let Some(_reading) = self.shared.begin_read(serial) else {
             return ControlFlow::Continue(());
-        }
-        let result = self.restore_readers().and_then(|()| {
+        };
+        let result = self.read_prime(to, serial, kind);
+        let result = self.recover(result, to, serial, kind);
+        self.shared.finish_read(serial, result)
+    }
+
+    fn read_prime(&mut self, to: f64, serial: Option<u64>, kind: Prime) -> Result<(), Failure> {
+        self.restore_reader().and_then(|()| {
             self.prime_current(to, serial, kind)
                 .map_err(|error| decode_error(&error))
-        });
-        self.shared.finish_read(serial, result)
+        })
+    }
+
+    fn recover(
+        &mut self,
+        result: Result<(), Failure>,
+        to: f64,
+        serial: Option<u64>,
+        kind: Prime,
+    ) -> Result<(), Failure> {
+        if let Err(failure) = &result
+            && self.hardware
+            && failure.code == MEDIA_ERR_DECODE
+            && self.shared.timeline().seek_serial == serial
+            && !self.shared.is_stopped()
+            && !self.shared.has_network_error()
+        {
+            tracing::debug!(reason = %failure.message, "Retrying with software video decoding");
+            self.hardware = false;
+            if let Some(video) = self.video.as_mut() {
+                video.pending = None;
+            }
+            self.reader.retire();
+            return self.read_prime(to, serial, kind);
+        }
+        result
     }
 
     fn prime_current(
@@ -415,33 +509,70 @@ impl<'a> Session<'a> {
         if self.shared.timeline().seek_serial != serial {
             return Ok(());
         }
+        let reader = &mut self.reader;
+        let cutoff = to + SEEK_ROUNDING;
+        let mut exact = to;
+        let mut requested = to;
+        if kind != Prime::Initial {
+            if let Some(video) = self.video.as_mut() {
+                if video.edit_offset.is_some() {
+                    video.next(reader, self.shared, serial)?;
+                    if self.shared.timeline().seek_serial != serial {
+                        return Ok(());
+                    }
+                }
+                if to > 0.0 && to + SEEK_BIAS < self.duration {
+                    exact += video.time_offset;
+                    requested = exact + SEEK_BIAS;
+                }
+            }
+            set_position(reader.get()?, requested)?;
+        }
         let mut shown = None;
         if let Some(video) = self.video.as_mut() {
-            if kind != Prime::Initial {
-                video.pending = None;
-                set_position(video.reader.get()?, to)?;
-            }
             video.last = 0.0;
             video.eos = false;
-            video.next(self.shared, serial)?;
-            shown = video.pending.take();
-            video.next(self.shared, serial)?;
-            while video
-                .pending
-                .as_ref()
-                .is_some_and(|sample| sample.time <= to + 0.001)
+            video.next(reader, self.shared, serial)?;
+            if requested > exact
+                && video
+                    .pending
+                    .as_ref()
+                    .is_none_or(|sample| sample.time > cutoff)
+                && self.shared.timeline().seek_serial == serial
             {
-                shown = video.pending.take();
-                video.next(self.shared, serial)?;
+                video.pending = None;
+                set_position(reader.get()?, exact)?;
+                video.eos = false;
+                video.next(reader, self.shared, serial)?;
+            }
+            while let Some(sample) = video.pending.take() {
+                if shown.is_some() && sample.time > cutoff {
+                    video.pending = Some(sample);
+                    break;
+                }
+                let at_target = (sample.time - to).abs() <= SEEK_ROUNDING || sample.time > to;
+                shown = Some(sample);
+                if at_target {
+                    break;
+                }
+                video.next(reader, self.shared, serial)?;
             }
         }
         if self.shared.timeline().seek_serial != serial {
             return Ok(());
         }
         if let Some(audio) = self.audio.as_mut() {
-            audio.prime(to, serial, self.shared, kind != Prime::Initial)?;
+            audio.eos = false;
+            audio.track.queue().clear(to);
+            audio.fill(reader, to, AUDIO_PREROLL, self.shared, serial)?;
+            audio.track.queue().trim_before(to);
         }
-        let frame = shown.map(VideoSample::into_frame).transpose()?;
+        if self.shared.timeline().seek_serial != serial {
+            return Ok(());
+        }
+        let frame = shown
+            .map(|sample| sample.into_frame(&mut self.buffers))
+            .transpose()?;
         {
             let mut timeline = self.shared.timeline();
             if self.shared.is_stopped() || timeline.seek_serial != serial {
@@ -456,6 +587,7 @@ impl<'a> Session<'a> {
             self.loaded = true;
             match kind {
                 Prime::Initial => {}
+                Prime::Recovery => timeline.position = to,
                 Prime::Seek => inbox.seeked = serial,
                 Prime::Loop => inbox.looped = true,
             }
@@ -539,25 +671,41 @@ impl<'a> Session<'a> {
             }
             (timeline.now(), timeline.seek_serial)
         };
-        let result = self
-            .step_current(now, serial)
-            .map_err(|error| decode_error(&error));
-        self.shared.finish_read(serial, result)
+        {
+            let Some(_reading) = self.shared.begin_read(serial) else {
+                return ControlFlow::Continue(());
+            };
+            let result = self
+                .step_current(now, serial)
+                .map_err(|error| decode_error(&error));
+            let result = self.recover(result, now, serial, Prime::Recovery);
+            self.shared.finish_read(serial, result)?;
+        }
+        self.finish_step(now, serial)
     }
 
     fn step_current(&mut self, now: f64, serial: Option<u64>) -> windows_core::Result<()> {
+        if let Some(audio) = self.audio.as_mut() {
+            audio.fill(&mut self.reader, now, AUDIO_AHEAD, self.shared, serial)?;
+        }
         let mut due = None;
         if let Some(video) = self.video.as_mut() {
+            if video.pending.is_none() {
+                video.next(&mut self.reader, self.shared, serial)?;
+            }
             while video
                 .pending
                 .as_ref()
                 .is_some_and(|sample| sample.time <= now + 0.002)
             {
                 due = video.pending.take();
-                video.next(self.shared, serial)?;
+                video.next(&mut self.reader, self.shared, serial)?;
             }
         }
-        if let Some(frame) = due.map(VideoSample::into_frame).transpose()? {
+        if let Some(frame) = due
+            .map(|sample| sample.into_frame(&mut self.buffers))
+            .transpose()?
+        {
             let timeline = self.shared.timeline();
             if self.shared.is_stopped() || timeline.seek_serial != serial {
                 return Ok(());
@@ -570,27 +718,28 @@ impl<'a> Session<'a> {
             drop(timeline);
             self.shared.notify();
         }
-        if let Some(audio) = self.audio.as_mut() {
-            audio.fill(now, self.shared, serial)?;
-        }
-        if self.finished(now) {
-            let mut timeline = self.shared.timeline();
-            if !timeline.advancing() || timeline.seek_serial != serial {
-                return Ok(());
-            }
-            if self.looping {
-                timeline.seek(0.0, serial);
-                drop(timeline);
-                self.prime_current(0.0, serial, Prime::Loop)?;
-            } else {
-                timeline.finish(self.end_time());
-                self.shared.inbox().ended = true;
-                drop(timeline);
-                self.sync_audio();
-                self.shared.notify();
-            }
-        }
         Ok(())
+    }
+
+    fn finish_step(&mut self, now: f64, serial: Option<u64>) -> ControlFlow<()> {
+        if !self.finished(now) {
+            return ControlFlow::Continue(());
+        }
+        let mut timeline = self.shared.timeline();
+        if self.shared.is_stopped() || !timeline.advancing() || timeline.seek_serial != serial {
+            return ControlFlow::Continue(());
+        }
+        if self.looping {
+            timeline.seek(0.0, serial);
+            drop(timeline);
+            return self.prime(0.0, serial, Prime::Loop);
+        }
+        timeline.finish(self.end_time());
+        self.shared.inbox().ended = true;
+        drop(timeline);
+        self.sync_audio();
+        self.shared.notify();
+        ControlFlow::Continue(())
     }
 
     fn end_time(&self) -> f64 {

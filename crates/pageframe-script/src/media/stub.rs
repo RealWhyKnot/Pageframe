@@ -4,13 +4,14 @@ use std::thread::JoinHandle;
 
 use url::Url;
 
-use super::shared::{Command, Failure, MEDIA_ERR_SRC_NOT_SUPPORTED, Shared};
+use super::shared::{Command, ElementKind, Failure, MEDIA_ERR_SRC_NOT_SUPPORTED, Shared};
 use crate::http::HttpClient;
 
 pub(crate) const SUPPORTED: bool = false;
 
 pub(crate) fn spawn(
     _: Url,
+    _: ElementKind,
     http: HttpClient,
     commands: Receiver<Command>,
     shared: Arc<Shared>,

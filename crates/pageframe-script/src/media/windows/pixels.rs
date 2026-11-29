@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use windows::Win32::Media::MediaFoundation::{
     IMF2DBuffer2, IMFSample, IMFSourceReader, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE,
     MF_MT_MINIMUM_DISPLAY_APERTURE, MF_MT_SUBTYPE, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
@@ -18,7 +20,6 @@ pub(super) struct VideoFormat {
 impl VideoFormat {
     pub(super) fn read(reader: &IMFSourceReader) -> windows_core::Result<Self> {
         let stream = stream_index(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0);
-        // SAFETY: the reader and the media type it returns are live COM objects; the blob buffer is local.
         unsafe {
             let media_type = reader.GetCurrentMediaType(stream)?;
             if media_type.GetGUID(&MF_MT_SUBTYPE)? != MFVideoFormat_RGB32 {
@@ -76,7 +77,8 @@ fn convert_rows(
     first_row: usize,
     pitch: isize,
     format: &VideoFormat,
-) -> Option<Vec<u8>> {
+    rgba: &mut Vec<u8>,
+) -> Option<()> {
     let (x, y, width, height) = format.crop;
     let row_bytes = usize::try_from(width).ok()?.checked_mul(4)?;
     let left = usize::try_from(x).ok()?.checked_mul(4)?;
@@ -92,22 +94,68 @@ fn convert_rows(
     let last = row_at(y.checked_add(height.checked_sub(1)?)?)?;
     bytes.get(first.min(last)..first.max(last).checked_add(row_bytes)?)?;
     let size = row_bytes.checked_mul(usize::try_from(height).ok()?)?;
-    let mut rgba = Vec::new();
-    rgba.try_reserve_exact(size).ok()?;
-    for row in y..y.checked_add(height)? {
+    rgba.clear();
+    rgba.try_reserve(size).ok()?;
+    for (row, output) in (y..y.checked_add(height)?)
+        .zip(rgba.spare_capacity_mut()[..size].chunks_exact_mut(row_bytes))
+    {
         let start = row_at(row)?;
-        for pixel in bytes.get(start..start + row_bytes)?.as_chunks::<4>().0 {
-            rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
-        }
+        swizzle(bytes.get(start..start + row_bytes)?, output);
     }
-    Some(rgba)
+    unsafe { rgba.set_len(size) };
+    Some(())
 }
 
-pub(super) fn frame_pixels(
+fn swizzle(input: &[u8], output: &mut [std::mem::MaybeUninit<u8>]) {
+    for (source, target) in input
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(output.as_chunks_mut::<4>().0)
+    {
+        let bgra = u32::from_le_bytes(*source);
+        let rgba = 0xff00_0000
+            | (bgra & 0x0000_ff00)
+            | ((bgra & 0x00ff_0000) >> 16)
+            | ((bgra & 0x0000_00ff) << 16);
+        *target = rgba.to_le_bytes().map(std::mem::MaybeUninit::new);
+    }
+}
+
+#[derive(Default)]
+pub(super) struct FrameBuffers(Vec<Arc<Vec<u8>>>);
+
+impl FrameBuffers {
+    pub(super) fn convert(
+        &mut self,
+        sample: &IMFSample,
+        format: &VideoFormat,
+    ) -> windows_core::Result<Arc<Vec<u8>>> {
+        let mut reusable = Vec::new();
+        if let Some(index) = self
+            .0
+            .iter()
+            .position(|pixels| Arc::strong_count(pixels) == 1)
+        {
+            match Arc::try_unwrap(self.0.swap_remove(index)) {
+                Ok(pixels) => reusable = pixels,
+                Err(pixels) => self.0.push(pixels),
+            }
+        }
+        frame_pixels(sample, format, &mut reusable)?;
+        let pixels = Arc::new(reusable);
+        if self.0.len() < 3 {
+            self.0.push(Arc::clone(&pixels));
+        }
+        Ok(pixels)
+    }
+}
+
+fn frame_pixels(
     sample: &IMFSample,
     format: &VideoFormat,
-) -> windows_core::Result<Vec<u8>> {
-    // SAFETY: the returned buffer stays locked until after the bounded byte slice has been copied.
+    rgba: &mut Vec<u8>,
+) -> windows_core::Result<()> {
     unsafe {
         let buffer = if sample.GetBufferCount()? == 1 {
             sample.GetBufferByIndex(0)?
@@ -136,6 +184,7 @@ pub(super) fn frame_pixels(
                         first,
                         pitch as isize,
                         format,
+                        rgba,
                     )
                 })
             };
@@ -163,6 +212,7 @@ pub(super) fn frame_pixels(
                     first,
                     pitch,
                     format,
+                    rgba,
                 )
             })
         };
@@ -174,8 +224,9 @@ pub(super) fn frame_pixels(
 pub(super) fn audio_frames(
     sample: &IMFSample,
     channels: usize,
-) -> windows_core::Result<Vec<[f32; 2]>> {
-    // SAFETY: the buffer is locked while its `length` bytes are copied and unlocked afterwards.
+    frames: &mut Vec<[f32; 2]>,
+) -> windows_core::Result<()> {
+    frames.clear();
     unsafe {
         let buffer = sample.ConvertToContiguousBuffer()?;
         let mut data = std::ptr::null_mut();
@@ -188,26 +239,55 @@ pub(super) fn audio_frames(
         };
         if length == 0 {
             buffer.Unlock()?;
-            return Ok(Vec::new());
+            return Ok(());
         }
         if data.is_null() || length > isize::MAX.unsigned_abs() || length % frame_bytes != 0 {
             buffer.Unlock()?;
             return Err(invalid());
         }
         let bytes = std::slice::from_raw_parts(data.cast_const(), length);
-        let frames = bytes
-            .chunks_exact(frame_bytes)
-            .map(|frame| {
-                let left = f32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]);
-                let right = if channels >= 2 {
-                    f32::from_le_bytes([frame[4], frame[5], frame[6], frame[7]])
-                } else {
-                    left
-                };
-                [left, right]
-            })
-            .collect();
+        frames.extend(bytes.chunks_exact(frame_bytes).map(|frame| {
+            let left = f32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]);
+            let right = if channels >= 2 {
+                f32::from_le_bytes([frame[4], frame[5], frame[6], frame[7]])
+            } else {
+                left
+            };
+            [left, right]
+        }));
         buffer.Unlock()?;
-        Ok(frames)
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{VideoFormat, convert_rows};
+
+    #[test]
+    fn conversion_crops_padded_rows_in_either_direction() {
+        let bytes = [
+            1, 2, 3, 0, 4, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 0, 10, 11, 12, 0, 0, 0, 0, 0,
+        ];
+        let mut pixels = Vec::new();
+        let format = VideoFormat {
+            width: 2,
+            height: 2,
+            stride: 12,
+            crop: (1, 0, 1, 2),
+        };
+        assert_eq!(convert_rows(&bytes, 0, 12, &format, &mut pixels), Some(()));
+        assert_eq!(pixels, [6, 5, 4, 255, 12, 11, 10, 255]);
+        let storage = pixels.as_ptr();
+        assert_eq!(
+            convert_rows(&bytes, 12, -12, &format, &mut pixels),
+            Some(())
+        );
+        assert_eq!(pixels, [12, 11, 10, 255, 6, 5, 4, 255]);
+        assert_eq!(pixels.as_ptr(), storage);
+        assert_eq!(
+            convert_rows(&bytes[..15], 0, 12, &format, &mut pixels),
+            None
+        );
     }
 }

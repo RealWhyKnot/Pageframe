@@ -1,3 +1,5 @@
+#[cfg(windows)]
+mod mp4;
 mod shared;
 #[cfg(windows)]
 mod source;
@@ -24,15 +26,16 @@ use url::Url;
 use web_time::{Duration, Instant};
 
 use self::shared::{
-    Command, Failure, Frame, MEDIA_ERR_ABORTED, MEDIA_ERR_SRC_NOT_SUPPORTED, Metadata, Shared,
+    Command, ElementKind, Failure, Frame, MEDIA_ERR_ABORTED, MEDIA_ERR_SRC_NOT_SUPPORTED, Metadata,
+    Shared,
 };
 use crate::dom::{dom_ctx, js_str, node_id_of_value, node_wrapper, to_rust_string};
 use crate::fetch::document_may_load;
 use crate::http::HttpClient;
 use crate::state::DomCtx;
 
-const PLAYING_POLL: Duration = Duration::from_millis(50);
-const LOADING_POLL: Duration = Duration::from_millis(100);
+const TIMEUPDATE_INTERVAL: Duration = Duration::from_millis(250);
+const MEDIA_FALLBACK: Duration = Duration::from_millis(10);
 
 struct Player {
     shared: Arc<Shared>,
@@ -41,10 +44,15 @@ struct Player {
 }
 
 impl Player {
-    fn open(url: Url, http: HttpClient, waker: Arc<Mutex<Option<Waker>>>) -> Self {
+    fn open(
+        url: Url,
+        kind: ElementKind,
+        http: HttpClient,
+        waker: Arc<Mutex<Option<Waker>>>,
+    ) -> Self {
         let shared = Arc::new(Shared::new(waker));
         let (commands, receiver) = channel();
-        let worker = match backend::spawn(url, http, receiver, Arc::clone(&shared)) {
+        let worker = match backend::spawn(url, kind, http, receiver, Arc::clone(&shared)) {
             Ok(worker) => Some(worker),
             Err(error) => {
                 shared.fail(Failure::new(
@@ -111,6 +119,7 @@ struct Entry {
     ready: bool,
     failed: bool,
     shown: Option<Weak<Vec<u8>>>,
+    next_timeupdate: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -149,31 +158,37 @@ impl MediaRegistry {
     }
 
     pub(crate) fn deadline(&self, now: Instant) -> Option<Instant> {
-        let mut deadline: Option<Instant> = None;
-        for entry in self.entries.values() {
-            if entry.failed {
-                continue;
-            }
-            let wait = if !entry.ready {
-                LOADING_POLL
-            } else if entry.player.shared.timeline().playing {
-                PLAYING_POLL
-            } else {
-                continue;
-            };
-            let at = now + wait;
-            deadline = Some(deadline.map_or(at, |current| current.min(at)));
-        }
-        deadline
+        self.entries
+            .values()
+            .filter(|entry| !entry.failed)
+            .filter_map(|entry| {
+                let shared = &entry.player.shared;
+                let timeline = shared.timeline();
+                if !shared.has_waker() && (!entry.ready || !timeline.ready || timeline.playing) {
+                    return Some(now + MEDIA_FALLBACK);
+                }
+                if timeline.advancing() {
+                    return Some(entry.next_timeupdate.unwrap_or(now));
+                }
+                None
+            })
+            .min()
+    }
+}
+
+fn element_kind(doc: &BaseDocument, node_id: NodeId) -> Option<ElementKind> {
+    let element = doc.get_node(node_id)?.element_data()?;
+    if element.name.local == local_name!("audio") {
+        Some(ElementKind::Audio)
+    } else if element.name.local == local_name!("video") {
+        Some(ElementKind::Video)
+    } else {
+        None
     }
 }
 
 pub(crate) fn is_media(doc: &BaseDocument, node_id: NodeId) -> bool {
-    doc.get_node(node_id)
-        .and_then(|node| node.element_data())
-        .is_some_and(|element| {
-            element.name.local == local_name!("video") || element.name.local == local_name!("audio")
-        })
+    element_kind(doc, node_id).is_some()
 }
 
 pub(crate) fn note_attribute(ctx: &DomCtx, node_id: NodeId, name: &str) {
@@ -262,6 +277,9 @@ fn open(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValu
     let Some(node_id) = node_arg(args) else {
         return Ok(JsValue::from(false));
     };
+    let Some(kind) = element_kind(&ctx.doc.borrow(), node_id) else {
+        return Ok(JsValue::from(false));
+    };
     let raw = match args.get(1) {
         Some(value) => to_rust_string(value, context)?,
         None => String::new(),
@@ -296,7 +314,7 @@ fn open(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValu
             .as_ref()
             .and_then(|fetcher| fetcher.borrow().http_client())
             .unwrap_or_default();
-        Player::open(url, http, waker)
+        Player::open(url, kind, http, waker)
     } else {
         Player::refuse(&url, waker)
     };
@@ -308,6 +326,7 @@ fn open(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValu
             ready: false,
             failed: false,
             shown: None,
+            next_timeupdate: None,
         },
     );
     Ok(JsValue::from(true))
@@ -369,7 +388,12 @@ fn control(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsV
             inbox.ended = false;
             inbox.looped = false;
             #[cfg(windows)]
-            entry.player.send(Command::Seek(target, serial));
+            {
+                drop(inbox);
+                drop(timeline);
+                shared.cancel_read(serial);
+                entry.player.send(Command::Seek(target, serial));
+            }
             return Ok(count(serial));
         }
         "rate" => {
@@ -499,7 +523,7 @@ struct Update {
     ended: bool,
     error: Option<Failure>,
     detached: bool,
-    playing: bool,
+    timeupdate: bool,
     time: f64,
 }
 
@@ -513,7 +537,7 @@ impl Update {
             && !self.ended
             && self.error.is_none()
             && !self.detached
-            && !self.playing
+            && !self.timeupdate
     }
 }
 
@@ -524,6 +548,7 @@ fn collect(ctx: &DomCtx) -> (Vec<Update>, bool) {
     {
         let doc = ctx.doc.borrow();
         let mut state = ctx.state.borrow_mut();
+        let now = state.clock.now();
         for (&node_id, entry) in &mut state.media.entries {
             let alive = is_media(&doc, node_id);
             let connected = alive
@@ -550,6 +575,16 @@ fn collect(ctx: &DomCtx) -> (Vec<Update>, bool) {
             if inbox.error.is_some() {
                 entry.failed = true;
             }
+            let timeupdate = if playing && !entry.failed && !detached {
+                let due = entry.next_timeupdate.is_none_or(|next| now >= next);
+                if due || inbox.seeked.is_some() || inbox.looped {
+                    entry.next_timeupdate = Some(now + TIMEUPDATE_INTERVAL);
+                }
+                due && inbox.seeked.is_none() && !inbox.looped
+            } else {
+                entry.next_timeupdate = None;
+                false
+            };
             let presented = inbox.presented;
             let frame = inbox.frame.take().map(|frame| {
                 let info = (frame.media_time, frame.width, frame.height, presented);
@@ -569,7 +604,7 @@ fn collect(ctx: &DomCtx) -> (Vec<Update>, bool) {
                 ended: inbox.ended,
                 error: inbox.error,
                 detached,
-                playing: playing && !detached,
+                timeupdate,
                 time,
             });
         }
@@ -664,7 +699,9 @@ fn update_object(update: Update, context: &mut Context) -> JsObject {
     if update.detached {
         set(&object, "detached", JsValue::from(true), context);
     }
-    set(&object, "playing", JsValue::from(update.playing), context);
+    if update.timeupdate {
+        set(&object, "timeupdate", JsValue::from(true), context);
+    }
     set(&object, "time", JsValue::from(update.time), context);
     object
 }
@@ -706,4 +743,107 @@ pub(crate) fn deliver(ctx: &DomCtx, context: &mut Context) -> (bool, bool) {
         }
     }
     (true, redraw)
+}
+
+#[cfg(all(windows, test))]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::Arc;
+    use std::sync::mpsc::{SyncSender, sync_channel};
+    use std::task::{Wake, Waker};
+    use std::time::{Duration, Instant};
+
+    use pageframe_dom::{BaseDocument, DocumentConfig};
+    use pageframe_html::DocumentHtmlParser;
+    use url::Url;
+
+    use super::{collect, scan};
+    use crate::fetch::DefaultScriptFetcher;
+    use crate::runtime::ScriptRuntime;
+
+    struct MediaWake(SyncSender<()>);
+
+    impl Wake for MediaWake {
+        fn wake(self: Arc<Self>) {
+            let _ = self.0.try_send(());
+        }
+    }
+
+    #[test]
+    fn audio_element_loads_mp4_and_plays_without_decoding_video() {
+        let base = Url::from_directory_path(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures"))
+            .unwrap();
+        let mut doc = BaseDocument::new(DocumentConfig {
+            base_url: Some(base.to_string()),
+            ..Default::default()
+        });
+        DocumentHtmlParser::parse_into_mutator(
+            &mut doc.mutate(),
+            "<audio id='clip' src='audio-video.mp4'></audio>",
+        );
+        let doc = Rc::new(RefCell::new(doc));
+        let mut runtime = ScriptRuntime::new(
+            Rc::clone(&doc),
+            Some(&base),
+            Rc::new(RefCell::new(Box::new(DefaultScriptFetcher))),
+        );
+        let (wake, wakes) = sync_channel(1);
+        *runtime.ctx.state.borrow().net.waker.lock().unwrap() =
+            Some(Waker::from(Arc::new(MediaWake(wake))));
+        let node = doc.borrow().query_selector("#clip").unwrap().unwrap();
+        scan(&runtime.ctx);
+        runtime.deliver_media();
+        let start = Instant::now();
+        let deadline = start + Duration::from_secs(2);
+        loop {
+            runtime.deliver_media();
+            let state = runtime.ctx.state.borrow();
+            let entry = state.media.entries.get(&node).unwrap();
+            assert!(!entry.failed);
+            if entry.ready {
+                assert_eq!(entry.player.shared.inbox().presented, 0);
+                assert!(
+                    entry
+                        .player
+                        .shared
+                        .decoded_audio
+                        .load(std::sync::atomic::Ordering::Acquire)
+                );
+                break;
+            }
+            drop(state);
+            wakes
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap();
+        }
+        assert_eq!(runtime.media_poll_deadline(), None);
+        runtime.eval("document.getElementById('clip').play()", "audio play");
+        let playing = Instant::now();
+        let deadline = playing + Duration::from_secs(3);
+        loop {
+            let (updates, redraw) = collect(&runtime.ctx);
+            assert!(!redraw);
+            assert!(
+                updates
+                    .iter()
+                    .all(|update| update.frame.is_none() && update.error.is_none())
+            );
+            let state = runtime.ctx.state.borrow();
+            let entry = state.media.entries.get(&node).unwrap();
+            assert_eq!(entry.player.shared.inbox().presented, 0);
+            if updates.iter().any(|update| update.ended) {
+                let timeline = entry.player.shared.timeline();
+                assert!((0.75..0.9).contains(&timeline.now()));
+                break;
+            }
+            drop(state);
+            let until = runtime
+                .media_poll_deadline()
+                .unwrap_or(deadline)
+                .min(deadline);
+            let _ = wakes.recv_timeout(until.saturating_duration_since(Instant::now()));
+            assert!(Instant::now() < deadline, "audio playback did not end");
+        }
+    }
 }

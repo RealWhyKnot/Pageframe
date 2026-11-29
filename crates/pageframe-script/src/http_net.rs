@@ -1,9 +1,57 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::io;
+use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use pageframe_traits::net::{Body, Bytes, NetHandler, NetProvider, Request};
 
 use crate::fetch::{FetchError, read_local_file};
 use crate::http::{HttpClient, HttpRequest};
+
+const WORKER_COUNT: usize = 16;
+const REQUEST_QUEUE: usize = 1024;
+type Job = Box<dyn FnOnce() + Send>;
+
+pub(crate) fn enqueue(job: impl FnOnce() + Send + 'static) -> io::Result<()> {
+    static WORKERS: OnceLock<io::Result<SyncSender<Job>>> = OnceLock::new();
+    let workers = WORKERS
+        .get_or_init(start_workers)
+        .as_ref()
+        .map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
+    workers
+        .try_send(Box::new(job))
+        .map_err(|error| match error {
+            TrySendError::Full(_) => io::Error::other("the HTTP request queue is full"),
+            TrySendError::Disconnected(_) => io::Error::other("HTTP workers stopped"),
+        })
+}
+
+fn start_workers() -> io::Result<SyncSender<Job>> {
+    let (sender, receiver) = sync_channel::<Job>(REQUEST_QUEUE);
+    let receiver = Arc::new(Mutex::new(receiver));
+    for index in 0..WORKER_COUNT {
+        let receiver = Arc::clone(&receiver);
+        let result = std::thread::Builder::new()
+            .name(format!("pageframe-http-{index}"))
+            .spawn(move || {
+                loop {
+                    let job = receiver
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .recv();
+                    let Ok(job) = job else { return };
+                    job();
+                }
+            });
+        if let Err(error) = result {
+            if index == 0 {
+                return Err(error);
+            }
+            tracing::warn!(%error, index, "Could not start another HTTP worker");
+            break;
+        }
+    }
+    Ok(sender)
+}
 
 fn local_bytes(url: &url::Url) -> Result<Vec<u8>, FetchError> {
     match url.scheme() {
@@ -70,29 +118,27 @@ impl NetProvider for HttpClient {
         let request = to_http_request(request);
         let slot: HandlerSlot = Arc::new(Mutex::new(Some(handler)));
         let worker_slot = Arc::clone(&slot);
-        let spawned = std::thread::Builder::new()
-            .name("pageframe-http".to_string())
-            .spawn(move || {
-                let Some(handler) = take_handler(&worker_slot) else {
-                    return;
-                };
-                match client.request(&request) {
-                    Ok(response) if (200..300).contains(&response.status) => {
-                        handler.bytes(response.url.to_string(), Bytes::from(response.body));
-                    }
-                    Ok(response) => handler.error(
-                        request.url.to_string(),
-                        FetchError::Status(response.status, response.url).to_string(),
-                    ),
-                    Err(error) => handler.error(request.url.to_string(), error.to_string()),
+        let queued = enqueue(move || {
+            let Some(handler) = take_handler(&worker_slot) else {
+                return;
+            };
+            match client.request(&request) {
+                Ok(response) if (200..300).contains(&response.status) => {
+                    handler.bytes(response.url.to_string(), Bytes::from(response.body));
                 }
-            });
-        if let Err(error) = spawned
+                Ok(response) => handler.error(
+                    request.url.to_string(),
+                    FetchError::Status(response.status, response.url).to_string(),
+                ),
+                Err(error) => handler.error(request.url.to_string(), error.to_string()),
+            }
+        });
+        if let Err(error) = queued
             && let Some(handler) = take_handler(&slot)
         {
             handler.error(
                 url.to_string(),
-                format!("could not start a thread to load {url}: {error}"),
+                format!("could not schedule a request to load {url}: {error}"),
             );
         }
     }

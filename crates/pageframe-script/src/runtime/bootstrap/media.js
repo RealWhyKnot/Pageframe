@@ -32,7 +32,6 @@
             const HAVE_CURRENT_DATA = 2;
             const HAVE_FUTURE_DATA = 3;
             const HAVE_ENOUGH_DATA = 4;
-            const TIMEUPDATE_INTERVAL = 250;
             const constants = {
                 NETWORK_EMPTY, NETWORK_IDLE, NETWORK_LOADING, NETWORK_NO_SOURCE,
                 HAVE_NOTHING, HAVE_METADATA, HAVE_CURRENT_DATA, HAVE_FUTURE_DATA, HAVE_ENOUGH_DATA,
@@ -114,7 +113,6 @@
                         height: 0,
                         presented: 0,
                         seekSerial: 0,
-                        lastTimeupdate: 0,
                         pendingPlays: [],
                         frameCallbacks: new Map(),
                         nextCallback: 0,
@@ -417,12 +415,10 @@
                 if (update.seeked !== undefined && update.seeked === state.seekSerial && state.seeking) {
                     state.seeking = false;
                     state.time = update.time;
-                    state.lastTimeupdate = performance.now();
                     fire(element, "timeupdate");
                     fire(element, "seeked");
                 }
                 if (update.looped) {
-                    state.lastTimeupdate = performance.now();
                     fire(element, "seeking");
                     fire(element, "timeupdate");
                     fire(element, "seeked");
@@ -444,13 +440,9 @@
                     fire(element, "ended");
                     return;
                 }
-                if (update.playing && !state.seeking) {
+                if (update.timeupdate && !state.seeking) {
                     state.time = update.time;
-                    const now = performance.now();
-                    if (now - state.lastTimeupdate >= TIMEUPDATE_INTERVAL) {
-                        state.lastTimeupdate = now;
-                        fire(element, "timeupdate");
-                    }
+                    fire(element, "timeupdate");
                 }
                 syncNative(element, state);
             };

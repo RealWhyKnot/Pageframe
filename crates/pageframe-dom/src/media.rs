@@ -26,9 +26,12 @@ pub fn present_frame(
     let same_size = element
         .raster_image_data()
         .is_some_and(|data| data.width == width && data.height == height);
-    element.special_data = SpecialElementData::Image(Box::new(ImageData::Raster(
-        RasterImageData::new(width, height, rgba),
-    )));
+    let frame = RasterImageData::new(width, height, rgba);
+    if let Some(image) = element.raster_image_data_mut() {
+        *image = frame;
+    } else {
+        element.special_data = SpecialElementData::Image(Box::new(ImageData::Raster(frame)));
+    }
     if !same_size {
         node.clear_layout_cache();
         node.insert_damage(ALL_DAMAGE);
