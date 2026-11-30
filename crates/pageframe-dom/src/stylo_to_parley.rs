@@ -563,12 +563,7 @@ pub(crate) fn style(
         .list
         .iter()
         .flat_map(|family| {
-            let substitutes = match family {
-                stylo::SingleFontFamily::FamilyName(name) => {
-                    crate::script_fallback::metric_compatible_families(name.name.as_str())
-                }
-                stylo::SingleFontFamily::Generic(_) => Vec::new(),
-            };
+            let substitutes = crate::script_fallback::metric_compatible_substitutes(family);
             std::iter::once(family_name(family, font_styles))
                 .chain(substitutes.into_iter().map(parley::FontFamilyName::named))
         })

@@ -1,4 +1,5 @@
 use parley::fontique::{Collection, FallbackKey, GenericFamily, Language, Script};
+use style::values::computed::font::SingleFontFamily;
 
 const JAPANESE: &[&str] = &[
     "Noto Sans JP",
@@ -248,7 +249,14 @@ const METRIC_COMPATIBLE_FAMILIES: &[&[&str]] = &[
     &["Cambria", "Caladea"],
 ];
 
-pub(crate) fn metric_compatible_families(name: &str) -> Vec<&'static str> {
+pub(crate) fn metric_compatible_substitutes(family: &SingleFontFamily) -> Vec<&'static str> {
+    match family {
+        SingleFontFamily::FamilyName(name) => metric_compatible_families(name.name.as_str()),
+        SingleFontFamily::Generic(_) => Vec::new(),
+    }
+}
+
+fn metric_compatible_families(name: &str) -> Vec<&'static str> {
     if !cfg!(target_os = "linux") {
         return Vec::new();
     }
