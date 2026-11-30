@@ -240,6 +240,30 @@ pub(crate) fn browser_generic_family(
     }
 }
 
+const METRIC_COMPATIBLE_FAMILIES: &[&[&str]] = &[
+    &["Arial", "Liberation Sans", "Arimo"],
+    &["Times New Roman", "Liberation Serif", "Tinos"],
+    &["Courier New", "Liberation Mono", "Cousine"],
+    &["Calibri", "Carlito"],
+    &["Cambria", "Caladea"],
+];
+
+pub(crate) fn metric_compatible_families(name: &str) -> Vec<&'static str> {
+    if !cfg!(target_os = "linux") {
+        return Vec::new();
+    }
+    METRIC_COMPATIBLE_FAMILIES
+        .iter()
+        .find(|group| group.iter().any(|family| family.eq_ignore_ascii_case(name)))
+        .map_or_else(Vec::new, |group| {
+            group
+                .iter()
+                .copied()
+                .filter(|family| !family.eq_ignore_ascii_case(name))
+                .collect()
+        })
+}
+
 pub(crate) fn prefer_browser_script_fallbacks(collection: &mut Collection) {
     if !cfg!(target_os = "windows") {
         return;
@@ -266,7 +290,24 @@ pub(crate) fn prefer_browser_script_fallbacks(collection: &mut Collection) {
 
 #[cfg(test)]
 mod tests {
-    use super::{LOCALE_SCRIPTS, OTHER_SCRIPT_SUBTAGS, locale_script};
+    use super::{LOCALE_SCRIPTS, OTHER_SCRIPT_SUBTAGS, locale_script, metric_compatible_families};
+
+    #[test]
+    fn linux_substitutes_metric_compatible_families_like_chrome() {
+        let linux = cfg!(target_os = "linux");
+        for (family, expected) in [
+            ("Arial", vec!["Liberation Sans", "Arimo"]),
+            ("arial", vec!["Liberation Sans", "Arimo"]),
+            ("Liberation Serif", vec!["Times New Roman", "Tinos"]),
+            ("Courier New", vec!["Liberation Mono", "Cousine"]),
+            ("Calibri", vec!["Carlito"]),
+            ("Helvetica", Vec::new()),
+            ("serif", Vec::new()),
+        ] {
+            let expected = if linux { expected } else { Vec::new() };
+            assert_eq!(metric_compatible_families(family), expected, "{family:?}");
+        }
+    }
 
     #[test]
     fn locale_tables_are_strictly_sorted() {

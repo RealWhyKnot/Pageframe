@@ -487,6 +487,40 @@ pub(crate) fn vertical_align(style: &stylo::ComputedValues) -> parley::VerticalA
     parley::VerticalAlign::new(alignment, shift)
 }
 
+fn family_name(
+    family: &stylo::SingleFontFamily,
+    font_styles: &stylo::Font,
+) -> parley::FontFamilyName<'static> {
+    match family {
+        stylo::SingleFontFamily::FamilyName(name) => {
+            let name = name.name.as_str();
+
+            #[cfg(target_vendor = "apple")]
+            if name == "-apple-system" {
+                return parley::FontFamilyName::Generic(parley::GenericFamily::SystemUi);
+            }
+            #[cfg(target_os = "macos")]
+            if name == "BlinkMacSystemFont" {
+                return parley::FontFamilyName::Generic(parley::GenericFamily::SystemUi);
+            }
+
+            parley::FontFamilyName::Named(Cow::Owned(name.to_string()))
+        }
+        stylo::SingleFontFamily::Generic(generic) => {
+            let family = generic_font_family(*generic);
+            crate::script_fallback::browser_generic_family(
+                family,
+                &font_styles._x_lang.0,
+                font_styles.font_family.is_initial,
+            )
+            .map_or(
+                parley::FontFamilyName::Generic(family),
+                parley::FontFamilyName::named,
+            )
+        }
+    }
+}
+
 pub(crate) fn style(
     span_id: NodeId,
     style: &stylo::ComputedValues,
@@ -528,40 +562,15 @@ pub(crate) fn style(
         .families
         .list
         .iter()
-        .map(|family| match family {
-            stylo::SingleFontFamily::FamilyName(name) => {
-                'ret: {
-                    let name = name.name.as_str();
-
-                    // Legacy web compatibility
-                    #[cfg(target_vendor = "apple")]
-                    if name == "-apple-system" {
-                        break 'ret parley::FontFamilyName::Generic(
-                            parley::GenericFamily::SystemUi,
-                        );
-                    }
-                    #[cfg(target_os = "macos")]
-                    if name == "BlinkMacSystemFont" {
-                        break 'ret parley::FontFamilyName::Generic(
-                            parley::GenericFamily::SystemUi,
-                        );
-                    }
-
-                    break 'ret parley::FontFamilyName::Named(Cow::Owned(name.to_string()));
+        .flat_map(|family| {
+            let substitutes = match family {
+                stylo::SingleFontFamily::FamilyName(name) => {
+                    crate::script_fallback::metric_compatible_families(name.name.as_str())
                 }
-            }
-            stylo::SingleFontFamily::Generic(generic) => {
-                let family = generic_font_family(*generic);
-                crate::script_fallback::browser_generic_family(
-                    family,
-                    &font_styles._x_lang.0,
-                    font_styles.font_family.is_initial,
-                )
-                .map_or(
-                    parley::FontFamilyName::Generic(family),
-                    parley::FontFamilyName::named,
-                )
-            }
+                stylo::SingleFontFamily::Generic(_) => Vec::new(),
+            };
+            std::iter::once(family_name(family, font_styles))
+                .chain(substitutes.into_iter().map(parley::FontFamilyName::named))
         })
         .collect();
 

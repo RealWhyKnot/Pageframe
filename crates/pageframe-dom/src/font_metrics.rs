@@ -6,6 +6,7 @@ use parley::{FontContext, FontVariation};
 use skrifa::MetadataProvider as _;
 use skrifa::charmap::Charmap;
 use style::properties::style_structs::Font as FontStyles;
+use style::values::computed::font::SingleFontFamily;
 use style::{
     device::servo::FontMetricsProvider,
     font_metrics::FontMetrics,
@@ -20,11 +21,22 @@ fn query_for_font_styles<'a>(
     use parley::fontique::Attributes;
 
     let mut query = font_ctx.collection.query(&mut font_ctx.source_cache);
-    let families = font_styles.font_family.families.iter().map(|family| {
-        stylo_to_parley::query_font_family(
+    let families = font_styles.font_family.families.iter().flat_map(|family| {
+        let substitutes = match family {
+            SingleFontFamily::FamilyName(name) => {
+                crate::script_fallback::metric_compatible_families(name.name.as_str())
+            }
+            SingleFontFamily::Generic(_) => Vec::new(),
+        };
+        std::iter::once(stylo_to_parley::query_font_family(
             family,
             &font_styles._x_lang.0,
             font_styles.font_family.is_initial,
+        ))
+        .chain(
+            substitutes
+                .into_iter()
+                .map(parley::fontique::QueryFamily::Named),
         )
     });
     query.set_families(families);
