@@ -8,6 +8,7 @@ pub(super) type Pixels = Vec<Span>;
 #[derive(Clone, Copy)]
 pub(super) struct Span {
     pub(super) row: f64,
+    pub(super) rows: f64,
     pub(super) start: f64,
     pub(super) end: f64,
 }
@@ -58,7 +59,9 @@ pub(super) fn fill_pixels(
     let mut merged: Vec<Span> = Vec::with_capacity(spans.len());
     for span in spans {
         match merged.last_mut() {
-            Some(last) if last.row == span.row && span.start <= last.end => {
+            Some(last)
+                if last.row == span.row && last.rows == span.rows && span.start <= last.end =>
+            {
                 last.end = last.end.max(span.end);
             }
             _ => merged.push(span),
@@ -74,9 +77,14 @@ pub(super) fn fill_pixels(
     for span in merged {
         match rects.last_mut() {
             Some(last) if last.x0 == span.start && last.x1 == span.end && last.y1 == span.row => {
-                last.y1 = span.row + 1.0;
+                last.y1 = span.row + span.rows;
             }
-            _ => rects.push(Rect::new(span.start, span.row, span.end, span.row + 1.0)),
+            _ => rects.push(Rect::new(
+                span.start,
+                span.row,
+                span.end,
+                span.row + span.rows,
+            )),
         }
     }
     for rect in rects {

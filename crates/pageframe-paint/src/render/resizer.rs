@@ -107,7 +107,12 @@ fn segment_pixels(start: Point, end: Point, width: f64, out: &mut Pixels) {
         let start = (min_x + 0.5).floor();
         let end = (max_x + 0.5).floor();
         if crossings >= 2 && end > start {
-            out.push(Span { row, start, end });
+            out.push(Span {
+                row,
+                rows: 1.0,
+                start,
+                end,
+            });
         }
         row += 1.0;
     }

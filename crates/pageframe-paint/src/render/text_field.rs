@@ -101,32 +101,7 @@ impl ElementCx<'_, '_> {
         }
 
         let (transform, rect, axes) = frame_space(self.transform, self.frame.border_box);
-        let width = axes * width;
-        let half = width / 2.0;
-        let radius = axes * radius;
-        let centre = rect.inset(-Insets::uniform_xy(half.x, half.y));
-        let inner = rect.inset(-Insets::uniform_xy(width.x, width.y));
-        let outer_radius = radius + half;
-        let inner_radius = Vec2::new((radius.x - half.x).max(0.0), (radius.y - half.y).max(0.0));
-        let mut fill = Pixels::new();
-        let mut stroke = Pixels::new();
-        let mut row = rect.y0.floor();
-        while row < rect.y1.ceil() {
-            let y = row + 0.5;
-            if let Some((start, end)) = rrect_columns(centre, radius, y) {
-                fill.push(Span { row, start, end });
-            }
-            if let Some((start, end)) = rrect_columns(rect, outer_radius, y) {
-                match rrect_columns(inner, inner_radius, y) {
-                    Some((hole_start, hole_end)) => {
-                        push_span(&mut stroke, row, start, hole_start.max(start));
-                        push_span(&mut stroke, row, hole_end.min(end), end);
-                    }
-                    None => push_span(&mut stroke, row, start, end),
-                }
-            }
-            row += 1.0;
-        }
+        let (fill, stroke) = frame_spans(rect, axes * width, axes * radius);
         fill_pixels(scene, transform, &fill, background);
         fill_pixels(scene, transform, &stroke, border);
     }
@@ -233,6 +208,53 @@ fn frame_space(transform: Affine, rect: Rect) -> (Affine, Rect, Vec2) {
     (Affine::IDENTITY, snapped, Vec2::new(a, d))
 }
 
+fn frame_spans(rect: Rect, width: Vec2, radius: Vec2) -> (Pixels, Pixels) {
+    let half = width / 2.0;
+    let centre = rect.inset(-Insets::uniform_xy(half.x, half.y));
+    let inner = rect.inset(-Insets::uniform_xy(width.x, width.y));
+    let outer_radius = radius + half;
+    let inner_radius = Vec2::new((radius.x - half.x).max(0.0), (radius.y - half.y).max(0.0));
+    let first = rect.y0.floor();
+    let last = rect.y1.ceil();
+    let edge = (width.y + outer_radius.y).ceil() + 1.0;
+    let straight = first + edge..last - edge;
+    let mut fill = Pixels::new();
+    let mut stroke = Pixels::new();
+    let mut row = first;
+    while row < last {
+        let rows = if straight.contains(&row) {
+            straight.end - row
+        } else {
+            1.0
+        };
+        let y = row + 0.5;
+        let push = |out: &mut Pixels, start: f64, end: f64| {
+            if end > start {
+                out.push(Span {
+                    row,
+                    rows,
+                    start,
+                    end,
+                });
+            }
+        };
+        if let Some((start, end)) = rrect_columns(centre, radius, y) {
+            push(&mut fill, start, end);
+        }
+        if let Some((start, end)) = rrect_columns(rect, outer_radius, y) {
+            match rrect_columns(inner, inner_radius, y) {
+                Some((hole_start, hole_end)) => {
+                    push(&mut stroke, start, hole_start.max(start));
+                    push(&mut stroke, hole_end.min(end), end);
+                }
+                None => push(&mut stroke, start, end),
+            }
+        }
+        row += rows;
+    }
+    (fill, stroke)
+}
+
 fn rrect_columns(rect: Rect, radius: Vec2, y: f64) -> Option<(f64, f64)> {
     if rect.width() <= 0.0 || rect.height() <= 0.0 || y < rect.y0 || y >= rect.y1 {
         return None;
@@ -257,12 +279,6 @@ fn rrect_columns(rect: Rect, radius: Vec2, y: f64) -> Option<(f64, f64)> {
     let start = (rect.x0 + dx - 0.5).ceil();
     let end = (rect.x1 - dx - 0.5).ceil();
     (end > start).then_some((start, end))
-}
-
-fn push_span(out: &mut Pixels, row: f64, start: f64, end: f64) {
-    if end > start {
-        out.push(Span { row, start, end });
-    }
 }
 
 pub(super) fn caret_rect(
@@ -296,4 +312,91 @@ pub(super) fn caret_rect(
         snap(cursor.x0 + scale, origin.x),
         snap(bottom, origin.y),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn expand(spans: &[Span]) -> Vec<(f64, f64, f64)> {
+        let mut rows = Vec::new();
+        for span in spans {
+            let mut row = span.row;
+            while row < span.row + span.rows {
+                rows.push((row, span.start, span.end));
+                row += 1.0;
+            }
+        }
+        rows
+    }
+
+    #[test]
+    fn tall_frames_paint_the_straight_middle_as_one_span() {
+        let rect = Rect::new(0.0, 0.0, 200.0, 1_000_000.0);
+        let (fill, stroke) = frame_spans(rect, Vec2::new(1.0, 1.0), Vec2::new(2.0, 2.0));
+        assert!(
+            fill.len() + stroke.len() < 64,
+            "{} spans",
+            fill.len() + stroke.len()
+        );
+        assert!(fill.iter().any(|span| span.rows > 999_000.0));
+    }
+
+    fn row_by_row(rect: Rect, width: Vec2, radius: Vec2) -> Vec<(f64, f64, f64)> {
+        let half = width / 2.0;
+        let centre = rect.inset(-Insets::uniform_xy(half.x, half.y));
+        let inner = rect.inset(-Insets::uniform_xy(width.x, width.y));
+        let outer_radius = radius + half;
+        let inner_radius = Vec2::new((radius.x - half.x).max(0.0), (radius.y - half.y).max(0.0));
+        let mut rows = Vec::new();
+        let mut row = rect.y0.floor();
+        while row < rect.y1.ceil() {
+            let y = row + 0.5;
+            if let Some((start, end)) = rrect_columns(centre, radius, y) {
+                rows.push((row, start, end));
+            }
+            if let Some((start, end)) = rrect_columns(rect, outer_radius, y) {
+                match rrect_columns(inner, inner_radius, y) {
+                    Some((hole_start, hole_end)) => {
+                        rows.push((row, start, hole_start.max(start)));
+                        rows.push((row, hole_end.min(end), end));
+                    }
+                    None => rows.push((row, start, end)),
+                }
+            }
+            row += 1.0;
+        }
+        rows.retain(|(_, start, end)| end > start);
+        rows
+    }
+
+    fn sorted(mut rows: Vec<(f64, f64, f64)>) -> Vec<(f64, f64, f64)> {
+        rows.sort_by(|left, right| {
+            left.0
+                .total_cmp(&right.0)
+                .then(left.1.total_cmp(&right.1))
+                .then(left.2.total_cmp(&right.2))
+        });
+        rows
+    }
+
+    #[test]
+    fn merged_spans_cover_the_same_pixels_as_row_by_row_spans() {
+        for (rect, width, radius) in [
+            (Rect::new(10.0, 20.0, 70.0, 60.0), 1.0, 2.0),
+            (Rect::new(0.0, 0.0, 300.0, 18.0), 1.0, 2.0),
+            (Rect::new(4.0, 7.0, 90.0, 400.0), 3.0, 6.0),
+            (Rect::new(0.0, 0.0, 40.0, 4.0), 1.0, 2.0),
+        ] {
+            let (width, radius) = (Vec2::new(width, width), Vec2::new(radius, radius));
+            let (fill, stroke) = frame_spans(rect, width, radius);
+            let mut merged = expand(&fill);
+            merged.extend(expand(&stroke));
+            assert_eq!(
+                sorted(merged),
+                sorted(row_by_row(rect, width, radius)),
+                "{rect:?}"
+            );
+        }
+    }
 }
