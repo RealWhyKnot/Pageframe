@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+set -euo pipefail
+shopt -s inherit_errexit
+
+LOW_MEMORY_MB=2048
+SAMPLE_SECONDS=10
+SAMPLES_PER_REPORT=6
+
+die() {
+  printf '%s: %s\n' "${0##*/}" "$*" >&2
+  exit 2
+}
+
+print_last_started() {
+  printf 'Last tests started:\n'
+  grep -F 'Processing test file' "${log}" | tail -n 8 || true
+}
+
+report_resources() {
+  local pid=$1
+  local sample=0
+  local available disk peak progress now
+  while kill -0 "${pid}" 2>/dev/null; do
+    sleep "${SAMPLE_SECONDS}"
+    sample=$((sample + 1))
+    available=$(free -m | awk '/^Mem:/ { print $7 }')
+    if ((available >= LOW_MEMORY_MB && sample % SAMPLES_PER_REPORT != 0)); then
+      continue
+    fi
+    disk=$(df -m --output=avail . | awk 'NR == 2 { print $1 }')
+    peak=$(awk '/^VmHWM:/ { print int($2 / 1024) }' "/proc/${pid}/status" 2>/dev/null || true)
+    progress=$(grep -E '^\[[0-9]+/[0-9]+\]' "${results}" | tail -n 1 || true)
+    now=$(date -u +%T)
+    printf '%s memory available %s MB, disk free %s MB, runner peak %s MB, %s\n' \
+      "${now}" "${available}" "${disk}" "${peak:-?}" "${progress:-starting}"
+    if ((available < LOW_MEMORY_MB)); then
+      print_last_started
+    fi
+  done
+}
+
+[[ $# -eq 3 ]] || die "usage: run-wpt-shard RUNNER INDEX/COUNT OUTPUT_DIR"
+runner=$1
+shard=$2
+output=$3
+mkdir -p "${output}"
+log="${output}/runner.log"
+results="${output}/results.txt"
+: >"${log}"
+: >"${results}"
+
+export RUST_LOG=error,wpt::test_runners=debug
+"${runner}" --no-pngs "--shard=${shard}" css svg >"${results}" 2>"${log}" &
+pid=$!
+report_resources "${pid}" &
+sampler=$!
+status=0
+wait "${pid}" || status=$?
+kill "${sampler}" 2>/dev/null || true
+
+awk '/^Done in/ { found = 1 } found' "${results}"
+errors=$(grep -c ' ERROR ' "${log}" || true)
+printf '\nRunner log: %s error lines, by source:\n' "${errors}"
+awk '$2 == "ERROR" { sub(/\]$/, "", $3); count[$3]++ } END { for (source in count) printf "%8d %s\n", count[source], source }' \
+  "${log}" | sort -rn | head -n 10
+
+if ((status != 0)); then
+  printf 'WPT runner exited with status %s\n' "${status}" >&2
+  print_last_started >&2
+  tail -n 40 "${log}" >&2
+  exit 1
+fi

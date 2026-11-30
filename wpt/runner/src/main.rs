@@ -43,9 +43,11 @@ mod test_runners;
 mod net_provider;
 mod panic_backtrace;
 mod report;
+mod shard;
 mod test_variants;
 
 use net_provider::WptNetProvider;
+use shard::Shard;
 use test_variants::{Test, expand_test, split_test_url};
 
 /// Create a unix timestamp of the current time using the standard library
@@ -478,11 +480,20 @@ fn main() {
             "WPT_DIR does not exist. This should be set to a local copy of https://github.com/web-platform-tests/wpt."
         );
     }
-    let suites = env::args()
-        .skip(1)
+    let args: Vec<String> = env::args().skip(1).collect();
+    let shard = Shard::from_args(&args).unwrap_or_else(|message| {
+        error!("{message}");
+        std::process::exit(2);
+    });
+    let suites = args
+        .iter()
         .filter(|arg| !arg.starts_with('-'))
+        .cloned()
         .collect();
-    let test_paths = collect_tests(&wpt_dir, suites);
+    let mut test_paths = collect_tests(&wpt_dir, suites);
+    if let Some(shard) = shard {
+        test_paths = shard.select(test_paths);
+    }
     let count = test_paths.len();
 
     // `--list` prints the selected test URLs without running them
