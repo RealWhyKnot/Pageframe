@@ -232,7 +232,7 @@ fn filter_path(p: &Path) -> bool {
 
     let is_blocked = BLOCKED_TESTS
         .iter()
-        .any(|suffix| path_str.ends_with(suffix));
+        .any(|suffix| p.ends_with(Path::new(suffix)));
 
     let is_dir = p.is_dir();
 
@@ -860,6 +860,23 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blocked_tests_match_native_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let suite = dir
+            .path()
+            .join("css")
+            .join("css-masking")
+            .join("clip-path-svg-content");
+        fs::create_dir_all(&suite).unwrap();
+        let blocked = suite.join("clip-path-recursion-001.svg");
+        let allowed = suite.join("clip-path-recursion-002.svg");
+        fs::write(&blocked, "<svg></svg>").unwrap();
+        fs::write(&allowed, "<svg></svg>").unwrap();
+        assert!(!filter_path(&blocked));
+        assert!(filter_path(&allowed));
+    }
 
     #[test]
     fn discovers_variants_and_accepts_explicit_urls() {

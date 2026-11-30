@@ -5,6 +5,8 @@ css/css-animations/animation-play-state-005.tentative.html animation-events
 css/css-animations/animationevent-marker-pseudoelement.html animation-events
 css/css-animations/animationevent-pseudoelement.html animation-events
 css/css-animations/animationevent-types.html animation-events
+css/css-animations/inherited-animation-opacity.html virtual-clock-busy-wait
+css/css-animations/inherited-animation-transform.html virtual-clock-busy-wait
 css/css-animations/responsive/fill-forwards-viewport-units.html animation-events
 css/css-cascade/import-conditions.html dynamic-load-events
 css/css-cascade/layer-import.html dynamic-load-events

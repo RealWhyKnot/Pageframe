@@ -420,6 +420,7 @@ mod tests {
             "transition-events",
             "unbounded-job-execution",
             "unsupported-async-browser-behavior",
+            "virtual-clock-busy-wait",
         ];
 
         // Loading the map already rejects lines without a reason and duplicate paths
