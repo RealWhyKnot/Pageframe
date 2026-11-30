@@ -36,7 +36,7 @@ The `pre-push` hook runs the following checks on Windows, macOS and Linux.
 
 - `cargo fmt --check`
 - `cargo clippy --workspace --all-targets --locked -- -D warnings`
-- `cargo test --workspace --all-targets --locked`
+- `cargo test --workspace --all-targets --locked`, on Windows only, because the Chrome parity references were measured with Windows fonts
 - the style, shell, PowerShell, Prettier and Stylelint checks in `.github/lint`
 
 The lint checks need Node (`npm ci` runs on first use), PowerShell 7, `shellcheck`, `shfmt`, `typos`, `gitleaks`, `zizmor` and `cargo-deny` on your `PATH`.

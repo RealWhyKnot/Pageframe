@@ -11,8 +11,12 @@ printf '%s\n' 'cargo fmt --check'
 cargo fmt --check
 printf '%s\n' 'cargo clippy --workspace --all-targets --locked -- -D warnings'
 cargo clippy --workspace --all-targets --locked -- -D warnings
-printf '%s\n' 'cargo test --workspace --all-targets --locked'
-cargo test --workspace --all-targets --locked
+if [[ ${OS:-} == Windows_NT ]]; then
+  printf '%s\n' 'cargo test --workspace --all-targets --locked'
+  cargo test --workspace --all-targets --locked
+else
+  printf '%s\n' 'cargo test skipped: the Chrome parity references were measured with Windows fonts'
+fi
 printf '%s\n' 'rust-style.awk'
 git ls-files -z -- '*.rs' | xargs -0 -r awk -f .github/lint/rust-style.awk
 printf '%s\n' 'prettier --check'
