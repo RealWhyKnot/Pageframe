@@ -60,3 +60,11 @@ Preact
   Copyright (c) 2015-present Jason Miller. MIT.
   crates/pageframe-script/tests/preact_app/vendor holds an unmodified copy of
   Preact 10.29.4, used only by tests. Its license is in that folder.
+
+Liberation Sans
+  https://github.com/liberationfonts/liberation-fonts
+  Copyright (c) 2010 Google Corporation, Copyright (c) 2012 Red Hat, Inc.
+  SIL Open Font License 1.1, Reserved Font Name "Liberation".
+  crates/pageframe/tests/fixtures/fonts holds an unmodified copy of
+  LiberationSans-Regular.ttf 2.1.5, used only by tests. Its license is in that
+  folder.

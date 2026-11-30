@@ -1,6 +1,6 @@
 use anyrender::render_to_buffer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
-use pageframe_dom::{Document as _, DocumentConfig};
+use pageframe_dom::{Document as _, DocumentConfig, build_single_font_ctx};
 use pageframe_paint::paint_scene;
 use pageframe_script::ScriptDocument;
 use pageframe_traits::shell::{ColorScheme, Viewport};
@@ -177,7 +177,7 @@ ctx.beginPath();
 ctx.arc(170, 75, 10, 0, Math.PI * 2);
 ctx.fill();
 ctx.fillStyle = "#e0e0e0";
-ctx.font = "11px 'Segoe UI', system-ui, sans-serif";
+ctx.font = "11px 'Liberation Sans'";
 ctx.textBaseline = "top";
 ctx.fillText("16.7 ms", 6, 4);
 ctx.textAlign = "right";
@@ -218,6 +218,9 @@ const CHROME_SAMPLES: [(usize, usize, [u8; 3], u8); 16] = [
 fn render(html: &str) -> Vec<u8> {
     let config = DocumentConfig {
         viewport: Some(Viewport::new(WIDTH, HEIGHT, 1.0, ColorScheme::Light)),
+        font_ctx: Some(build_single_font_ctx(include_bytes!(
+            "fixtures/fonts/LiberationSans-Regular.ttf"
+        ))),
         ..Default::default()
     };
     let mut doc = ScriptDocument::from_html(html, config).without_timer_thread();
@@ -268,10 +271,9 @@ fn canvas_text_inks_about_as_much_as_chrome() {
     let buffer = render(PAGE);
     let left = ink(&buffer, 0..60, 0..18);
     let right = ink(&buffer, 140..200, 0..18);
-    assert!((89..=121).contains(&left), "left ink {left}, chrome 105");
     assert!(
-        (101..=137).contains(&right),
-        "right ink {right}, chrome 119"
+        (106..=144).contains(&left) && (111..=149).contains(&right),
+        "left ink {left}, chrome 125; right ink {right}, chrome 130"
     );
 }
 

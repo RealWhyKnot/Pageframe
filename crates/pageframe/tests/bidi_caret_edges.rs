@@ -1,9 +1,12 @@
 use pageframe::{App, Page};
 use pageframe_test_harness::Harness;
 
+const FONT: &[u8] = include_bytes!("fixtures/fonts/LiberationSans-Regular.ttf");
+
 const PAGE: &str = r#"<!doctype html><html><head><meta charset="utf-8"><style>
+@font-face{font-family:"Liberation Sans";src:url(LiberationSans-Regular.ttf)}
 body{margin:0}
-p{margin:0;width:600px;height:40px;font:20px/40px Arial;white-space:nowrap}
+p{margin:0;width:600px;height:40px;font:20px/40px "Liberation Sans";white-space:nowrap}
 .e{unicode-bidi:embed}
 .i{unicode-bidi:isolate}
 </style></head><body>
@@ -45,7 +48,10 @@ fn caret_neighbours(
 
 #[test]
 fn carets_at_embedding_and_isolate_edges_land_in_the_base_run_like_chrome() {
-    let page = App::new((), PAGE).page(640, 200).expect("page loads");
+    let page = App::new((), PAGE)
+        .asset("LiberationSans-Regular.ttf", FONT)
+        .page(640, 200)
+        .expect("page loads");
     let mut harness = Harness::wrap(page);
     harness.pump();
     let cases = [
@@ -54,9 +60,9 @@ fn carets_at_embedding_and_isolate_edges_land_in_the_base_run_like_chrome() {
         (2, 39.0, Some(' '), Some('\u{5d0}')),
         (2, 69.0, Some(' '), Some('d')),
         (2, 100.0, Some('f'), Some(' ')),
-        (3, 504.0, Some('\u{5d5}'), Some(' ')),
+        (3, 500.0, Some('\u{5d5}'), Some(' ')),
         (3, 563.0, Some(' '), Some('a')),
-        (4, 504.0, Some('\u{5d5}'), Some(' ')),
+        (4, 500.0, Some('\u{5d5}'), Some(' ')),
         (4, 563.0, Some(' '), Some('a')),
     ];
     for (line, x, before, after) in cases {
