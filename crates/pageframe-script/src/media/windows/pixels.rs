@@ -20,6 +20,7 @@ pub(super) struct VideoFormat {
 impl VideoFormat {
     pub(super) fn read(reader: &IMFSourceReader) -> windows_core::Result<Self> {
         let stream = stream_index(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0);
+        // SAFETY: the reader and its media type are live; the blob buffer is local.
         unsafe {
             let media_type = reader.GetCurrentMediaType(stream)?;
             if media_type.GetGUID(&MF_MT_SUBTYPE)? != MFVideoFormat_RGB32 {
@@ -102,6 +103,7 @@ fn convert_rows(
         let start = row_at(row)?;
         swizzle(bytes.get(start..start + row_bytes)?, output);
     }
+    // SAFETY: the row loop above wrote every one of the `size` bytes via `swizzle`.
     unsafe { rgba.set_len(size) };
     Some(())
 }
@@ -156,6 +158,7 @@ fn frame_pixels(
     format: &VideoFormat,
     rgba: &mut Vec<u8>,
 ) -> windows_core::Result<()> {
+    // SAFETY: the buffer stays locked while a checked slice of `length` bytes is read.
     unsafe {
         let buffer = if sample.GetBufferCount()? == 1 {
             sample.GetBufferByIndex(0)?
@@ -227,6 +230,7 @@ pub(super) fn audio_frames(
     frames: &mut Vec<[f32; 2]>,
 ) -> windows_core::Result<()> {
     frames.clear();
+    // SAFETY: the buffer stays locked while its checked `length` bytes are read.
     unsafe {
         let buffer = sample.ConvertToContiguousBuffer()?;
         let mut data = std::ptr::null_mut();

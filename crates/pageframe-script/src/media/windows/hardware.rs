@@ -11,6 +11,7 @@ use windows_core::Interface;
 
 struct VideoDevice(ID3D11Device);
 
+// SAFETY: ID3D11Device is free-threaded and this one is multithread protected.
 unsafe impl Send for VideoDevice {}
 
 pub(super) fn device_manager() -> windows_core::Result<IMFDXGIDeviceManager> {
@@ -24,6 +25,7 @@ pub(super) fn device_manager() -> windows_core::Result<IMFDXGIDeviceManager> {
             .0
             .clone()
     };
+    // SAFETY: `device` is a live D3D11 device and both out pointers outlive the calls.
     unsafe {
         device.GetDeviceRemovedReason()?;
         let mut token = 0;
@@ -36,6 +38,7 @@ pub(super) fn device_manager() -> windows_core::Result<IMFDXGIDeviceManager> {
 }
 
 fn create_device() -> windows_core::Result<VideoDevice> {
+    // SAFETY: the out pointer outlives the call and every cast is on a live device.
     unsafe {
         let mut device = None;
         D3D11CreateDevice(

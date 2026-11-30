@@ -39,6 +39,7 @@ fn seconds(ticks: i64) -> f64 {
 }
 
 fn reader_attributes(hardware: bool) -> windows_core::Result<IMFAttributes> {
+    // SAFETY: the out pointer outlives the call and the attributes object is live.
     unsafe {
         let mut attributes = None;
         MFCreateAttributes(&raw mut attributes, 3)?;
@@ -75,6 +76,7 @@ pub(super) fn open_reader(
     let flags = MF_RESOLUTION_MEDIASOURCE.0
         | MF_RESOLUTION_CONTENT_DOES_NOT_HAVE_TO_MATCH_EXTENSION_OR_MIME_TYPE.0
         | MF_RESOLUTION_READ.0;
+    // SAFETY: `stream`, `hint` and the out pointers outlive each call on live objects.
     unsafe {
         let bytes = MFCreateMFByteStreamOnStream(&stream).map_err(|error| unsupported(&error))?;
         let resolver = MFCreateSourceResolver().map_err(|error| unsupported(&error))?;
@@ -136,6 +138,7 @@ pub(super) fn select(
     major: &GUID,
     subtype: &GUID,
 ) -> windows_core::Result<()> {
+    // SAFETY: the reader is live and the GUID references outlive each call.
     unsafe {
         let media_type = MFCreateMediaType()?;
         media_type.SetGUID(&MF_MT_MAJOR_TYPE, major)?;
@@ -149,6 +152,7 @@ pub(super) fn select_streams(
     video: bool,
     audio: bool,
 ) -> windows_core::Result<()> {
+    // SAFETY: the reader is a live IMFSourceReader owned by this thread.
     unsafe {
         reader.SetStreamSelection(stream_index(MF_SOURCE_READER_ALL_STREAMS.0), false)?;
         if video {
@@ -162,10 +166,12 @@ pub(super) fn select_streams(
 }
 
 pub(super) fn has_stream(reader: &IMFSourceReader, stream: i32) -> bool {
+    // SAFETY: the reader is a live IMFSourceReader owned by this thread.
     unsafe { reader.GetNativeMediaType(stream_index(stream), 0).is_ok() }
 }
 
 pub(super) fn duration(reader: &IMFSourceReader) -> f64 {
+    // SAFETY: the reader is live; the PROPVARIANT is read by its tag, then cleared.
     unsafe {
         let Ok(mut value) = reader.GetPresentationAttribute(
             stream_index(MF_SOURCE_READER_MEDIASOURCE.0),
@@ -200,6 +206,7 @@ pub(super) fn set_position(reader: &IMFSourceReader, seconds: f64) -> windows_co
             }),
         },
     };
+    // SAFETY: `value` is a VT_I8 PROPVARIANT that outlives the call and owns nothing.
     unsafe { reader.SetCurrentPosition(&GUID::zeroed(), &raw const value) }
 }
 
@@ -240,6 +247,7 @@ impl Reader {
         let mut flags = 0_u32;
         let mut time = 0_i64;
         let mut sample = None;
+        // SAFETY: the out pointers are locals that outlive the synchronous ReadSample call.
         let result = unsafe {
             reader.ReadSample(
                 stream_index(stream),

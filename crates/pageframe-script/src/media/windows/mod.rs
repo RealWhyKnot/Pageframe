@@ -60,6 +60,7 @@ fn run(
     commands: &Receiver<Command>,
     shared: &Arc<Shared>,
 ) {
+    // SAFETY: this thread initialises COM once and balances it with CoUninitialize.
     if let Err(error) = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok() {
         shared.fail(Failure::new(
             MEDIA_ERR_SRC_NOT_SUPPORTED,
@@ -67,6 +68,7 @@ fn run(
         ));
         return;
     }
+    // SAFETY: COM is initialised on this thread and MFShutdown below balances it.
     if let Err(error) = unsafe { MFStartup(MF_VERSION, MFSTARTUP_LITE) } {
         shared.fail(Failure::new(
             MEDIA_ERR_SRC_NOT_SUPPORTED,
@@ -84,10 +86,12 @@ fn run(
             }
             Err(_) => {}
         }
+        // SAFETY: balances MFStartup above; the session and its readers are dropped.
         if let Err(error) = unsafe { MFShutdown() } {
             tracing::warn!(%error, "Media Foundation shutdown failed");
         }
     }
+    // SAFETY: balances the successful CoInitializeEx above on the same thread.
     unsafe { CoUninitialize() };
 }
 
@@ -220,6 +224,7 @@ impl Audio {
 
     fn format(reader: &IMFSourceReader) -> windows_core::Result<(usize, f64)> {
         let stream = stream_index(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0);
+        // SAFETY: the reader and the media type it returns are live COM objects.
         unsafe {
             let media_type = reader.GetCurrentMediaType(stream)?;
             if media_type.GetGUID(&MF_MT_SUBTYPE)? != MFAudioFormat_Float {
