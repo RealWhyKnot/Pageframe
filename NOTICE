@@ -63,8 +63,11 @@ Preact
 
 Liberation Sans
   https://github.com/liberationfonts/liberation-fonts
-  Copyright (c) 2010 Google Corporation, Copyright (c) 2012 Red Hat, Inc.
-  SIL Open Font License 1.1, Reserved Font Name "Liberation".
+  Digitized data copyright (c) 2010 Google Corporation
+    with Reserved Font Arimo, Tinos and Cousine.
+  Copyright (c) 2012 Red Hat, Inc.
+    with Reserved Font Name Liberation.
+  SIL Open Font License 1.1.
   crates/pageframe/tests/fixtures/fonts holds an unmodified copy of
   LiberationSans-Regular.ttf 2.1.5, used only by tests. Its license is in that
   folder.
