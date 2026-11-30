@@ -26,7 +26,7 @@ pub(crate) struct TimerQueue {
 }
 
 impl TimerQueue {
-    pub fn add(
+    pub(crate) fn add(
         &mut self,
         now: Instant,
         delay: Duration,
@@ -46,18 +46,18 @@ impl TimerQueue {
         id
     }
 
-    pub fn remove(&mut self, id: u64) {
+    pub(crate) fn remove(&mut self, id: u64) {
         self.timers.retain(|timer| timer.id != id);
     }
 
     /// The deadline of the timer which is due soonest (if any)
-    pub fn next_deadline(&self) -> Option<Instant> {
+    pub(crate) fn next_deadline(&self) -> Option<Instant> {
         self.timers.iter().map(|timer| timer.deadline).min()
     }
 
     /// Remove and return all timers that are due at `now`, soonest first.
     /// Interval timers are rescheduled.
-    pub fn take_due(&mut self, now: Instant) -> Vec<Timer> {
+    pub(crate) fn take_due(&mut self, now: Instant) -> Vec<Timer> {
         let mut due: Vec<Timer> = Vec::new();
         let mut idx = 0;
         while idx < self.timers.len() {

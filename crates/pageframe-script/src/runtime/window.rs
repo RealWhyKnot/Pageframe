@@ -7,7 +7,7 @@ use super::ScriptRuntime;
 use crate::dom::{dom_ctx, node_wrapper};
 
 impl ScriptRuntime {
-    pub fn set_hidden(&mut self, hidden: bool) -> bool {
+    pub(crate) fn set_hidden(&mut self, hidden: bool) -> bool {
         let changed = self.ctx.doc.borrow_mut().set_page_hidden(hidden);
         if changed {
             crate::ipc::dispatch_document_event(self, "visibilitychange");
@@ -19,7 +19,7 @@ impl ScriptRuntime {
     /// properties of the global (`window`) object, without overriding existing
     /// globals. Should be called before evaluating scripts so that newly
     /// parsed/created ids are visible.
-    pub fn sync_named_element_globals(&mut self) {
+    pub(crate) fn sync_named_element_globals(&mut self) {
         use boa_engine::property::{PropertyDescriptor, PropertyKey};
 
         let ids: Vec<(String, NodeId)> = {
@@ -33,10 +33,9 @@ impl ScriptRuntime {
                 if let Some(id) = node
                     .element_data()
                     .and_then(|element| element.attr(pageframe_dom::local_name!("id")))
+                    && !id.is_empty()
                 {
-                    if !id.is_empty() {
-                        ids.push((id.to_string(), node_id));
-                    }
+                    ids.push((id.to_string(), node_id));
                 }
                 stack.extend(node.children.iter().rev().copied());
             }
@@ -74,7 +73,7 @@ pub(super) fn inner_width(_: &JsValue, _: &[JsValue], context: &mut Context) -> 
     let doc = ctx.doc.borrow();
     let viewport = doc.viewport();
     Ok(JsValue::from(
-        viewport.window_size.0 as f64 / viewport.scale() as f64,
+        f64::from(viewport.window_size.0) / f64::from(viewport.scale()),
     ))
 }
 
@@ -83,7 +82,7 @@ pub(super) fn inner_height(_: &JsValue, _: &[JsValue], context: &mut Context) ->
     let doc = ctx.doc.borrow();
     let viewport = doc.viewport();
     Ok(JsValue::from(
-        viewport.window_size.1 as f64 / viewport.scale() as f64,
+        f64::from(viewport.window_size.1) / f64::from(viewport.scale()),
     ))
 }
 
@@ -94,7 +93,7 @@ pub(super) fn device_pixel_ratio(
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let scale = ctx.doc.borrow().viewport().scale();
-    Ok(JsValue::from(scale as f64))
+    Ok(JsValue::from(f64::from(scale)))
 }
 
 // === Viewport scrolling ===

@@ -6,12 +6,19 @@ fn run(html: &str) -> (String, String, Vec<String>) {
     doc.execute_scripts();
     let errors = doc.take_js_errors();
     let inner = doc.inner();
-    let out = inner.query_selector("#out").unwrap().unwrap();
+    let out = inner
+        .query_selector("#out")
+        .expect("selector parses")
+        .expect("#out exists");
     let title = inner
         .find_title_node()
         .map(|node| node.text_content())
         .unwrap_or_default();
-    (inner.get_node(out).unwrap().text_content(), title, errors)
+    (
+        inner.get_node(out).expect("node exists").text_content(),
+        title,
+        errors,
+    )
 }
 
 #[test]

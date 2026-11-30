@@ -109,9 +109,8 @@ impl NetQueue {
     }
 
     pub(crate) fn drain(&mut self) -> Vec<NetEvent> {
-        let events: Vec<NetEvent> = self.receiver.try_iter().collect();
-        events
-            .into_iter()
+        self.receiver
+            .try_iter()
             .filter(|event| match event {
                 NetEvent::Response { id, .. } => self.requests.remove(id).is_some(),
                 NetEvent::StreamOpen { id }

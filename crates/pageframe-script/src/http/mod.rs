@@ -16,7 +16,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const MEDIA_READ_TIMEOUT: Duration = Duration::from_secs(5);
 const MEDIA_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-pub const MAX_RESPONSE_BYTES: u64 = 256 * 1024 * 1024;
+pub(crate) const MAX_RESPONSE_BYTES: u64 = 256 * 1024 * 1024;
 
 struct SharedStream {
     stream: Arc<TcpStream>,
@@ -72,6 +72,7 @@ impl TrackedSocket {
             return Err(FetchError::Io(std::io::ErrorKind::ConnectionAborted.into()));
         }
         slot.stream = Arc::downgrade(stream);
+        drop(slot);
         Ok(())
     }
 
@@ -105,11 +106,15 @@ impl TrackedSocket {
     }
 
     fn remaining(&self, timeout: Duration) -> io::Result<Duration> {
-        let slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if slot.closed {
+        let SocketSlot {
+            closed,
+            read_deadline,
+            ..
+        } = *self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if closed {
             return Err(io::ErrorKind::ConnectionAborted.into());
         }
-        if let Some(deadline) = slot.read_deadline {
+        if let Some(deadline) = read_deadline {
             return remaining(deadline).map(|remaining| remaining.min(timeout));
         }
         Ok(timeout)

@@ -8,12 +8,12 @@ use pageframe_script::{HttpClient, ScriptDocument};
 use url::Url;
 
 fn read_request(stream: &TcpStream) -> String {
-    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut reader = BufReader::new(stream.try_clone().expect("socket clones"));
     let mut first = String::new();
-    reader.read_line(&mut first).unwrap();
+    reader.read_line(&mut first).expect("request line reads");
     loop {
         let mut line = String::new();
-        reader.read_line(&mut line).unwrap();
+        reader.read_line(&mut line).expect("request line reads");
         if line.trim_end().is_empty() {
             break;
         }
@@ -22,8 +22,8 @@ fn read_request(stream: &TcpStream) -> String {
 }
 
 fn serve(closed: Sender<()>) -> Url {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
+    let listener = TcpListener::bind("127.0.0.1:0").expect("loopback bind");
+    let port = listener.local_addr().expect("bound address").port();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
@@ -53,7 +53,7 @@ fn serve(closed: Sender<()>) -> Url {
             });
         }
     });
-    Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap()
+    Url::parse(&format!("http://127.0.0.1:{port}/")).expect("loopback URL parses")
 }
 
 fn page(base: &Url, html: &str) -> ScriptDocument {
@@ -74,8 +74,11 @@ fn pump(doc: &mut ScriptDocument) -> String {
         doc.poll(None);
         let text = {
             let inner = doc.inner();
-            let id = inner.query_selector("#out").unwrap().unwrap();
-            inner.get_node(id).unwrap().text_content()
+            let id = inner
+                .query_selector("#out")
+                .expect("selector parses")
+                .expect("#out exists");
+            inner.get_node(id).expect("node exists").text_content()
         };
         if !text.is_empty() || Instant::now() > deadline {
             return text;

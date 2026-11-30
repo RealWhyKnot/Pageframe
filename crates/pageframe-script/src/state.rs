@@ -35,7 +35,7 @@ pub(crate) enum ReadyState {
 }
 
 impl ReadyState {
-    pub fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Loading => "loading",
             Self::Interactive => "interactive",
@@ -122,7 +122,7 @@ impl RuntimeState {
     /// [`ScriptDocument::take_js_errors`](crate::ScriptDocument::take_js_errors).
     /// Errors beyond [`MAX_STORED_ERRORS`] are dropped (with a marker) until the
     /// stored errors are drained.
-    pub fn record_error(&mut self, message: String) {
+    pub(crate) fn record_error(&mut self, message: String) {
         use std::cmp::Ordering;
         match self.uncaught_errors.len().cmp(&MAX_STORED_ERRORS) {
             Ordering::Less => self.uncaught_errors.push(message),
@@ -133,11 +133,11 @@ impl RuntimeState {
         }
     }
 
-    pub fn high_res_now(&self) -> f64 {
+    pub(crate) fn high_res_now(&self) -> f64 {
         self.high_res_time_at(self.clock.now())
     }
 
-    pub fn high_res_time_at(&self, now: web_time::Instant) -> f64 {
+    pub(crate) fn high_res_time_at(&self, now: web_time::Instant) -> f64 {
         let elapsed = self
             .time_origin
             .map(|origin| now.saturating_duration_since(origin))
@@ -145,13 +145,13 @@ impl RuntimeState {
         (elapsed.as_secs_f64() * 10_000.0).floor() / 10.0
     }
 
-    pub fn watch_image(&mut self, node_id: NodeId) {
+    pub(crate) fn watch_image(&mut self, node_id: NodeId) {
         if !self.watched_images.contains(&node_id) {
             self.watched_images.push(node_id);
         }
     }
 
-    pub fn random_bytes(&mut self, count: usize) -> Vec<u8> {
+    pub(crate) fn random_bytes(&mut self, count: usize) -> Vec<u8> {
         use std::hash::BuildHasher;
         let mut bytes = Vec::with_capacity(count + 8);
         while bytes.len() < count {
@@ -163,7 +163,7 @@ impl RuntimeState {
         bytes
     }
 
-    pub fn protos(&self) -> &DomProtos {
+    pub(crate) fn protos(&self) -> &DomProtos {
         self.protos
             .as_ref()
             .expect("DOM prototypes not initialised")
@@ -182,7 +182,7 @@ pub(crate) struct DomCtx {
 }
 
 impl DomCtx {
-    pub fn new(doc: Rc<RefCell<BaseDocument>>) -> Self {
+    pub(crate) fn new(doc: Rc<RefCell<BaseDocument>>) -> Self {
         Self {
             doc,
             state: Rc::new(RefCell::new(RuntimeState::default())),

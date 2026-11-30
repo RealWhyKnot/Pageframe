@@ -6,8 +6,9 @@ use url::Url;
 use web_time::{Duration, Instant};
 
 use super::ScriptRuntime;
+use crate::convert::{saturate, to_f32};
 use crate::dom::dispatch::dispatch_to_chain;
-use crate::dom::event::create_event;
+use crate::dom::event::{EventInit, create_event};
 use crate::dom::image::{ImageState, image_state};
 use crate::dom::{dom_ctx, js_str, node_wrapper, to_rust_string};
 use crate::state::DomCtx;
@@ -15,7 +16,7 @@ use crate::state::DomCtx;
 const IMAGE_POLL_INTERVAL: Duration = Duration::from_millis(16);
 
 impl ScriptRuntime {
-    pub fn image_poll_deadline(&self) -> Option<Instant> {
+    pub(crate) fn image_poll_deadline(&self) -> Option<Instant> {
         let state = self.ctx.state.borrow();
         if state.watched_images.is_empty() || state.clock.is_virtual() {
             return None;
@@ -23,7 +24,7 @@ impl ScriptRuntime {
         Some(state.clock.now() + IMAGE_POLL_INTERVAL)
     }
 
-    pub fn media_poll_deadline(&self) -> Option<Instant> {
+    pub(crate) fn media_poll_deadline(&self) -> Option<Instant> {
         let state = self.ctx.state.borrow();
         if state.clock.is_virtual() {
             return None;
@@ -31,7 +32,7 @@ impl ScriptRuntime {
         state.media.deadline(state.clock.now())
     }
 
-    pub fn deliver_media(&mut self) -> (bool, bool) {
+    pub(crate) fn deliver_media(&mut self) -> (bool, bool) {
         let ctx = self.ctx.clone();
         let (ran, redraw) = crate::media::deliver(&ctx, &mut self.context);
         if ran {
@@ -40,7 +41,7 @@ impl ScriptRuntime {
         (ran, redraw)
     }
 
-    pub fn deliver_image_events(&mut self) -> bool {
+    pub(crate) fn deliver_image_events(&mut self) -> bool {
         if self.ctx.state.borrow().watched_images.is_empty() {
             return false;
         }
@@ -71,7 +72,7 @@ impl ScriptRuntime {
         let ctx = self.ctx.clone();
         for (node_id, name) in settled {
             let target: JsValue = node_wrapper(&ctx, node_id, &mut self.context).into();
-            let event = create_event(&ctx, name, false, false, &target, &mut self.context);
+            let event = create_event(&ctx, name, EventInit::PLAIN, &target, &mut self.context);
             if let Some(state) = event.downcast_ref::<crate::dom::event::EventRef>() {
                 state.cancelable.set(false);
             }
@@ -83,7 +84,7 @@ impl ScriptRuntime {
         true
     }
 
-    pub fn deliver_media_changes(&mut self) -> bool {
+    pub(crate) fn deliver_media_changes(&mut self) -> bool {
         let snapshot = media_snapshot(&self.ctx);
         let previous = self.ctx.state.borrow_mut().media_snapshot.replace(snapshot);
         if previous.is_none_or(|previous| previous == snapshot) {
@@ -110,9 +111,9 @@ fn media_snapshot(ctx: &DomCtx) -> (u32, u32, u32, bool) {
     let viewport = doc.viewport();
     let scale = viewport.scale();
     (
-        (viewport.window_size.0 as f32 / scale) as u32,
-        (viewport.window_size.1 as f32 / scale) as u32,
-        (scale * 1000.0) as u32,
+        saturate(f64::from(to_f32(viewport.window_size.0) / scale)),
+        saturate(f64::from(to_f32(viewport.window_size.1) / scale)),
+        saturate(f64::from(scale * 1000.0)),
         viewport.color_scheme == ColorScheme::Dark,
     )
 }
@@ -124,9 +125,9 @@ pub(super) fn media_env(_: &JsValue, _: &[JsValue], context: &mut Context) -> Js
         let viewport = doc.viewport();
         let scale = viewport.scale();
         (
-            viewport.window_size.0 as f64 / scale as f64,
-            viewport.window_size.1 as f64 / scale as f64,
-            scale as f64,
+            f64::from(viewport.window_size.0) / f64::from(scale),
+            f64::from(viewport.window_size.1) / f64::from(scale),
+            f64::from(scale),
             viewport.color_scheme == ColorScheme::Dark,
         )
     };
@@ -219,7 +220,7 @@ pub(super) fn random_bytes(
     context: &mut Context,
 ) -> JsResult<JsValue> {
     let count = match args.first() {
-        Some(value) => value.to_length(context)?.min(65_536) as usize,
+        Some(value) => usize::try_from(value.to_length(context)?.min(65_536)).unwrap_or(65_536),
         None => 0,
     };
     let ctx = dom_ctx(context)?;

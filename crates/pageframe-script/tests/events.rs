@@ -8,8 +8,14 @@ fn run(html: &str) -> (String, Vec<String>) {
     doc.execute_scripts();
     let errors = doc.take_js_errors();
     let inner = doc.inner();
-    let id = inner.query_selector("#out").unwrap().unwrap();
-    (inner.get_node(id).unwrap().text_content(), errors)
+    let id = inner
+        .query_selector("#out")
+        .expect("selector parses")
+        .expect("#out exists");
+    (
+        inner.get_node(id).expect("node exists").text_content(),
+        errors,
+    )
 }
 
 #[test]

@@ -10,6 +10,7 @@ use super::{
     define_accessor, define_method, dom_ctx, node_or_null, node_wrapper, qual_name, qual_name_ns,
     this_node_id, to_rust_string,
 };
+use crate::convert::to_f32;
 
 /// `document.styleSheets`: the `StyleSheetList` (built by the JS bootstrap)
 /// of the document's author stylesheets
@@ -328,12 +329,12 @@ fn point_args(args: &[JsValue], context: &mut Context) -> JsResult<(f32, f32)> {
     let x = args
         .first()
         .unwrap_or(&JsValue::undefined())
-        .to_number(context)? as f32;
+        .to_number(context)?;
     let y = args
         .get(1)
         .unwrap_or(&JsValue::undefined())
-        .to_number(context)? as f32;
-    Ok((x, y))
+        .to_number(context)?;
+    Ok((to_f32(x), to_f32(y)))
 }
 
 fn element_from_point(

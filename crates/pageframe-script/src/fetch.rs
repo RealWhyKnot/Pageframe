@@ -96,7 +96,7 @@ impl ScriptFetcher for DefaultScriptFetcher {
             "file" => {
                 let path = url
                     .to_file_path()
-                    .map_err(|_| FetchError::InvalidData(format!("invalid file URL: {url}")))?;
+                    .map_err(|()| FetchError::InvalidData(format!("invalid file URL: {url}")))?;
                 let bytes = read_local_file(url, &path)?;
                 String::from_utf8(bytes).map_err(|err| FetchError::InvalidData(format!("{err:?}")))
             }

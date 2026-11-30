@@ -4,7 +4,7 @@ use pageframe_dom::CopyStyleGetters;
 use std::cell::Cell;
 
 use boa_engine::{
-    Context, Finalize, JsData, JsNativeError, JsResult, JsValue, Trace, object::JsObject,
+    Context, Finalize, JsData, JsError, JsNativeError, JsResult, JsValue, Trace, object::JsObject,
 };
 use icu_properties::{
     CodePointMapData,
@@ -64,14 +64,16 @@ pub(crate) fn get_selection(
     Ok(selection.into())
 }
 
+fn not_selection() -> JsError {
+    JsNativeError::typ()
+        .with_message("`this` is not a Selection")
+        .into()
+}
+
 fn selection_object(this: &JsValue) -> JsResult<JsObject> {
     this.as_object()
         .filter(|object| object.is::<Selection>())
-        .ok_or_else(|| {
-            JsNativeError::typ()
-                .with_message("`this` is not a Selection")
-                .into()
-        })
+        .ok_or_else(not_selection)
 }
 
 fn set_base_and_extent(
@@ -90,8 +92,14 @@ fn set_base_and_extent(
     let focus = node_id_of_value(&args[2])
         .ok_or_else(|| JsNativeError::typ().with_message("focusNode is not a Node"))?;
     let points = [
-        (anchor, args[1].to_u32(context)? as usize),
-        (focus, args[3].to_u32(context)? as usize),
+        (
+            anchor,
+            usize::try_from(args[1].to_u32(context)?).unwrap_or(usize::MAX),
+        ),
+        (
+            focus,
+            usize::try_from(args[3].to_u32(context)?).unwrap_or(usize::MAX),
+        ),
     ];
     let ctx = dom_ctx(context)?;
     let mut doc = ctx.doc.borrow_mut();
@@ -120,7 +128,9 @@ fn set_base_and_extent(
     }
     doc.resolve(0.0);
     apply_points(&mut doc, points);
-    let data = selection.downcast_ref::<Selection>().unwrap();
+    let data = selection
+        .downcast_ref::<Selection>()
+        .ok_or_else(not_selection)?;
     data.points.set(Some(points));
     data.rendered_range.set(range_endpoints(&doc));
     Ok(JsValue::undefined())
@@ -149,7 +159,9 @@ fn select_all_children(
 
 fn remove_all_ranges(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let object = selection_object(this)?;
-    let data = object.downcast_ref::<Selection>().unwrap();
+    let data = object
+        .downcast_ref::<Selection>()
+        .ok_or_else(not_selection)?;
     data.points.set(None);
     data.rendered_range.set(None);
     dom_ctx(context)?.doc.borrow_mut().clear_text_selection();
@@ -158,7 +170,9 @@ fn remove_all_ranges(this: &JsValue, _: &[JsValue], context: &mut Context) -> Js
 
 fn to_string(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let object = selection_object(this)?;
-    let data = object.downcast_ref::<Selection>().unwrap();
+    let data = object
+        .downcast_ref::<Selection>()
+        .ok_or_else(not_selection)?;
     let ctx = dom_ctx(context)?;
     let mut doc = ctx.doc.borrow_mut();
     // A pointer selection replaces a selection previously made by script.

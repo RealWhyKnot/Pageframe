@@ -163,11 +163,14 @@ impl MediaRegistry {
             .filter(|entry| !entry.failed)
             .filter_map(|entry| {
                 let shared = &entry.player.shared;
-                let timeline = shared.timeline();
-                if !shared.has_waker() && (!entry.ready || !timeline.ready || timeline.playing) {
+                let (ready, playing, advancing) = {
+                    let timeline = shared.timeline();
+                    (timeline.ready, timeline.playing, timeline.advancing())
+                };
+                if !shared.has_waker() && (!entry.ready || !ready || playing) {
                     return Some(now + MEDIA_FALLBACK);
                 }
-                if timeline.advancing() {
+                if advancing {
                     return Some(entry.next_timeupdate.unwrap_or(now));
                 }
                 None
@@ -833,8 +836,7 @@ mod tests {
             let entry = state.media.entries.get(&node).unwrap();
             assert_eq!(entry.player.shared.inbox().presented, 0);
             if updates.iter().any(|update| update.ended) {
-                let timeline = entry.player.shared.timeline();
-                assert!((0.75..0.9).contains(&timeline.now()));
+                assert!((0.75..0.9).contains(&entry.player.shared.timeline().now()));
                 break;
             }
             drop(state);

@@ -17,9 +17,9 @@ fn load_todomvc() -> ScriptDocument {
     let index_path = preact_example_dir()
         .join("index.html")
         .canonicalize()
-        .unwrap();
-    let html = std::fs::read_to_string(&index_path).unwrap();
-    let base_url = Url::from_file_path(&index_path).unwrap();
+        .expect("example app exists");
+    let html = std::fs::read_to_string(&index_path).expect("example app is readable");
+    let base_url = Url::from_file_path(&index_path).expect("canonical path is absolute");
 
     let mut doc = ScriptDocument::from_html(
         &html,
@@ -41,15 +41,23 @@ fn resolve(doc: &mut ScriptDocument) {
 }
 
 fn query(doc: &ScriptDocument, selector: &str) -> Option<NodeId> {
-    doc.inner().query_selector(selector).unwrap()
+    doc.inner()
+        .query_selector(selector)
+        .expect("selector parses")
 }
 
 fn query_all(doc: &ScriptDocument, selector: &str) -> Vec<NodeId> {
-    doc.inner().query_selector_all(selector).unwrap().to_vec()
+    doc.inner()
+        .query_selector_all(selector)
+        .expect("selector parses")
+        .to_vec()
 }
 
 fn text_of(doc: &ScriptDocument, node_id: NodeId) -> String {
-    doc.inner().get_node(node_id).unwrap().text_content()
+    doc.inner()
+        .get_node(node_id)
+        .expect("node exists")
+        .text_content()
 }
 
 fn enter_key() -> PageframeKeyEvent {
@@ -71,13 +79,13 @@ fn click(doc: &mut ScriptDocument, selector: &str) {
         let inner = doc.inner();
         let node_id = inner
             .query_selector(selector)
-            .unwrap()
+            .expect("selector parses")
             .unwrap_or_else(|| panic!("no node matching {selector}"));
         DomEvent::new(
             node_id,
             inner
                 .get_node(node_id)
-                .unwrap()
+                .expect("node exists")
                 .synthetic_click_event(Modifiers::empty()),
         )
     };
@@ -140,9 +148,10 @@ fn add_toggle_filter_and_clear_todos() {
     // Input should have been cleared by the app's keydown handler
     let input_id = query(&doc, ".new-todo").unwrap();
     let value = {
-        let inner = doc.inner();
-        let node = inner.get_node(input_id).unwrap();
-        node.element_data()
+        doc.inner()
+            .get_node(input_id)
+            .unwrap()
+            .element_data()
             .unwrap()
             .text_input_data()
             .unwrap()

@@ -12,6 +12,7 @@ use pageframe_dom::canvas::Canvas2D;
 use pageframe_dom::local_name;
 
 use super::{bitmap_size, bytes_value, canvas_of};
+use crate::convert::saturate;
 use crate::dom::{dom_ctx, node_id_of_value, to_rust_string};
 
 const DEFAULT_JPEG_QUALITY: f64 = 0.92;
@@ -44,9 +45,9 @@ impl Format {
 
 fn jpeg_quality(quality: Option<f64>) -> u8 {
     let quality = quality
-        .filter(|q| (0.0..=1.0).contains(q))
+        .filter(|quality| (0.0..=1.0).contains(quality))
         .unwrap_or(DEFAULT_JPEG_QUALITY);
-    (quality * 100.0).round().clamp(1.0, 100.0) as u8
+    saturate((quality * 100.0).round().clamp(1.0, 100.0))
 }
 
 pub(crate) fn encode(canvas: &Canvas2D, format: Format, quality: Option<f64>) -> Option<Vec<u8>> {
@@ -90,15 +91,17 @@ pub(crate) fn encode(canvas: &Canvas2D, format: Format, quality: Option<f64>) ->
 pub(crate) fn base64(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
-        let b = [
+        let group = u32::from_be_bytes([
+            0,
             chunk[0],
             chunk.get(1).copied().unwrap_or(0),
             chunk.get(2).copied().unwrap_or(0),
-        ];
-        let n = u32::from(b[0]) << 16 | u32::from(b[1]) << 8 | u32::from(b[2]);
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(char::from(BASE64[(n >> (18 - 6 * i) & 63) as usize]));
+        ]);
+        for digit in 0..4 {
+            if digit <= chunk.len() {
+                let index = (group >> (18 - 6 * digit)) & 63;
+                let index = usize::try_from(index).unwrap_or_default();
+                out.push(char::from(BASE64[index]));
             } else {
                 out.push('=');
             }

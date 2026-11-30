@@ -7,7 +7,7 @@ use pageframe_traits::events::{DomEvent, DomEventData, EventState};
 
 use super::ScriptRuntime;
 use crate::dom::dispatch::{dispatch_on_window, dispatch_to_chain};
-use crate::dom::event::{EventRef, create_event, create_event_for_dom_event};
+use crate::dom::event::{EventInit, EventRef, create_event, create_event_for_dom_event};
 use crate::dom::{dom_ctx, js_str, node_wrapper};
 use crate::state::{DomCtx, Listener};
 
@@ -62,7 +62,16 @@ fn dispatch_error_event(ctx: &DomCtx, context: &mut Context, error: &JsError) {
     }
 
     let global: JsValue = global_object.into();
-    let event_obj = create_event(ctx, "error", false, true, &global, context);
+    let event_obj = create_event(
+        ctx,
+        "error",
+        EventInit {
+            bubbles: false,
+            cancelable: true,
+        },
+        &global,
+        context,
+    );
     crate::dom::define_value(&event_obj, "currentTarget", global.clone(), context);
     let error_value = error
         .clone()
@@ -111,7 +120,7 @@ impl ScriptRuntime {
     /// `load` event handler, per the HTML spec (event handler attributes on
     /// `<body>` apply to the window). Handlers assigned to `window.onload` by
     /// scripts take precedence.
-    pub fn install_body_onload_attribute(&mut self) {
+    pub(crate) fn install_body_onload_attribute(&mut self) {
         let code: Option<String> = {
             let doc = self.ctx.doc.borrow();
             let mut stack = vec![doc.root_node().id];
@@ -120,13 +129,13 @@ impl ScriptRuntime {
                 let Some(node) = doc.get_node(node_id) else {
                     continue;
                 };
-                if let Some(element) = node.element_data() {
-                    if element.name.local == pageframe_dom::local_name!("body") {
-                        code = element
-                            .attr(pageframe_dom::local_name!("onload"))
-                            .map(str::to_string);
-                        break;
-                    }
+                if let Some(element) = node.element_data()
+                    && element.name.local == pageframe_dom::local_name!("body")
+                {
+                    code = element
+                        .attr(pageframe_dom::local_name!("onload"))
+                        .map(str::to_string);
+                    break;
                 }
                 stack.extend(node.children.iter().rev().copied());
             }
@@ -154,7 +163,7 @@ impl ScriptRuntime {
     /// the nodes in `chain` (which is ordered target-first).
     ///
     /// Returns `true` if any listener was invoked.
-    pub fn dispatch_dom_event(
+    pub(crate) fn dispatch_dom_event(
         &mut self,
         chain: &[NodeId],
         event: &DomEvent,
@@ -169,8 +178,10 @@ impl ScriptRuntime {
                 create_event_for_dom_event(
                     ctx,
                     &event.data,
-                    event.bubbles,
-                    event.cancelable,
+                    EventInit {
+                        bubbles: event.bubbles,
+                        cancelable: event.cancelable,
+                    },
                     target,
                     context,
                 )
@@ -189,7 +200,9 @@ impl ScriptRuntime {
                 chain,
                 "change",
                 true,
-                |ctx, target, context| create_event(ctx, "change", true, false, target, context),
+                |ctx, target, context| {
+                    create_event(ctx, "change", EventInit::BUBBLES, target, context)
+                },
                 &mut change_state,
             );
             if change_state.redraw_is_requested() {
@@ -201,14 +214,15 @@ impl ScriptRuntime {
             self.run_jobs("event microtasks");
         }
 
-        if matches!(event.data, DomEventData::Click(_)) && !event_state.is_cancelled() {
-            if let Some(href) = self.fragment_link(chain) {
-                crate::ipc::call_hook(
-                    self,
-                    "__pageframe_follow_fragment",
-                    &[JsString::from(href).into()],
-                );
-            }
+        if matches!(event.data, DomEventData::Click(_))
+            && !event_state.is_cancelled()
+            && let Some(href) = self.fragment_link(chain)
+        {
+            crate::ipc::call_hook(
+                self,
+                "__pageframe_follow_fragment",
+                &[JsString::from(href).into()],
+            );
         }
 
         any_called
@@ -333,14 +347,14 @@ impl ScriptRuntime {
     }
 
     /// Dispatch a simple event (e.g. `DOMContentLoaded`) targeting the document node
-    pub fn dispatch_document_event(&mut self, name: &str) -> bool {
+    pub(crate) fn dispatch_document_event(&mut self, name: &str) -> bool {
         let root_id = self.ctx.doc.borrow().root_node().id;
         let mut event_state = EventState::default();
         let ran = self.dispatch_event_inner(
             &[root_id],
             name,
             true,
-            |ctx, target, context| create_event(ctx, name, true, false, target, context),
+            |ctx, target, context| create_event(ctx, name, EventInit::BUBBLES, target, context),
             &mut event_state,
         );
         if ran {
@@ -350,11 +364,11 @@ impl ScriptRuntime {
     }
 
     /// Dispatch a simple event (e.g. `load`) targeting the window
-    pub fn dispatch_window_event(&mut self, name: &str) -> bool {
+    pub(crate) fn dispatch_window_event(&mut self, name: &str) -> bool {
         let ctx = self.ctx.clone();
         let context = &mut self.context;
         let global: JsValue = context.global_object().into();
-        let event_obj = create_event(&ctx, name, false, false, &global, context);
+        let event_obj = create_event(&ctx, name, EventInit::PLAIN, &global, context);
         let any_called = dispatch_on_window(&ctx, context, name, &event_obj);
         if any_called {
             self.run_jobs("event microtasks");

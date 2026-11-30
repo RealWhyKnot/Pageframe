@@ -138,10 +138,10 @@ fn paint_value(paint: &Paint, context: &mut Context) -> JsResult<JsValue> {
 
 fn paint_arg(args: &[JsValue], context: &mut Context) -> JsResult<Option<Paint>> {
     let value = args.first().cloned().unwrap_or_default();
-    if let Some(object) = value.as_object() {
-        if let Some(data) = object.downcast_ref::<GradientData>() {
-            return Ok(Some(Paint::Gradient(Rc::clone(&data.gradient))));
-        }
+    if let Some(object) = value.as_object()
+        && let Some(data) = object.downcast_ref::<GradientData>()
+    {
+        return Ok(Some(Paint::Gradient(Rc::clone(&data.gradient))));
     }
     let text = to_rust_string(&value, context)?;
     Ok(Rgba::parse(&text).map(Paint::Color))

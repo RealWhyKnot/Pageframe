@@ -16,6 +16,7 @@ use pageframe_dom::node::RasterImageData;
 
 use super::ops::{apply, arg, finite, index_size, nums, required};
 use super::{GradientData, bytes_value, canvas_of, gradient_object};
+use crate::convert::saturate;
 use crate::dom::{dom_ctx, dom_exception, node_id_of_value, to_rust_string};
 
 fn text_args(
@@ -114,7 +115,7 @@ pub(super) fn set_line_dash(
             .with_message("Failed to execute 'setLineDash' on 'CanvasRenderingContext2D': The provided value cannot be converted to a sequence.")
             .into());
     };
-    let array = JsArray::from_object(object.clone())?;
+    let array = JsArray::from_object(object)?;
     let mut segments = Vec::new();
     for i in 0..array.length(context)?.min(65_536) {
         segments.push(array.get(i, context)?.to_number(context)?);
@@ -129,8 +130,14 @@ pub(super) fn get_line_dash(
     _: &[JsValue],
     context: &mut Context,
 ) -> JsResult<JsValue> {
-    let dash = canvas_of(this)?.borrow().state().dash.clone();
-    let values: Vec<JsValue> = dash.iter().copied().map(JsValue::from).collect();
+    let values: Vec<JsValue> = canvas_of(this)?
+        .borrow()
+        .state()
+        .dash
+        .iter()
+        .copied()
+        .map(JsValue::from)
+        .collect();
     Ok(JsArray::from_iter(values, context).into())
 }
 
@@ -380,12 +387,14 @@ pub(super) fn read_pixels(
     context: &mut Context,
 ) -> JsResult<JsValue> {
     let canvas = canvas_of(&arg(args, 0))?;
-    let [x, y, w, h] = nums(&args[1.min(args.len())..], context)?;
-    let (w, h) = (w.max(0.0) as u32, h.max(0.0) as u32);
-    if u64::from(w) * u64::from(h) > MAX_AREA {
+    let [left, top, width, height] = nums(&args[1.min(args.len())..], context)?;
+    let (width, height) = (saturate::<u32>(width), saturate::<u32>(height));
+    if u64::from(width) * u64::from(height) > MAX_AREA {
         return Err(out_of_memory());
     }
-    let bytes = canvas.borrow().get_image_data(x as i64, y as i64, w, h);
+    let bytes = canvas
+        .borrow()
+        .get_image_data(saturate(left), saturate(top), width, height);
     Ok(bytes_value(&bytes, context))
 }
 
@@ -397,15 +406,32 @@ pub(super) fn write_pixels(
     let canvas = canvas_of(&arg(args, 0))?;
     let buffer = arg(args, 1)
         .as_object()
-        .and_then(|o| JsArrayBuffer::from_object(o.clone()).ok())
+        .and_then(|object| JsArrayBuffer::from_object(object).ok())
         .ok_or_else(|| JsNativeError::typ().with_message("expected ArrayBuffer"))?;
     let rest = &args[2.min(args.len())..];
-    let [w, h, dx, dy, x0, y0, dw, dh] = nums(rest, context)?;
-    let data = buffer.data().map(|d| d.to_vec()).unwrap_or_default();
-    let dirty = Rect::new(x0, y0, x0 + dw, y0 + dh);
-    let size = (w.max(0.0) as u32, h.max(0.0) as u32);
+    let [
+        width,
+        height,
+        left,
+        top,
+        dirty_x,
+        dirty_y,
+        dirty_width,
+        dirty_height,
+    ] = nums(rest, context)?;
+    let data = buffer
+        .data()
+        .map(|bytes| bytes.to_vec())
+        .unwrap_or_default();
+    let dirty = Rect::new(
+        dirty_x,
+        dirty_y,
+        dirty_x + dirty_width,
+        dirty_y + dirty_height,
+    );
+    let size = (saturate::<u32>(width), saturate::<u32>(height));
     canvas
         .borrow_mut()
-        .put_image_data(&data, size, (dx as i64, dy as i64), dirty);
+        .put_image_data(&data, size, (saturate(left), saturate(top)), dirty);
     Ok(JsValue::undefined())
 }

@@ -8,8 +8,14 @@ fn check(script: &str) {
     let mut doc = ScriptDocument::from_html(&html, DocumentConfig::default());
     doc.execute_scripts();
     let inner = doc.inner();
-    let id = inner.query_selector("#result").unwrap().unwrap();
-    assert_eq!(inner.get_node(id).unwrap().text_content(), "ok");
+    let id = inner
+        .query_selector("#result")
+        .expect("selector parses")
+        .expect("#result exists");
+    assert_eq!(
+        inner.get_node(id).expect("node exists").text_content(),
+        "ok"
+    );
 }
 
 #[test]

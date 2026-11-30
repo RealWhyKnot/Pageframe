@@ -32,20 +32,20 @@ impl Default for ScriptClock {
 
 impl ScriptClock {
     /// The current time according to this clock
-    pub fn now(&self) -> Instant {
+    pub(crate) fn now(&self) -> Instant {
         match *self.inner.borrow() {
             ClockMode::Real => Instant::now(),
             ClockMode::Virtual { now } => now,
         }
     }
 
-    pub fn is_virtual(&self) -> bool {
+    pub(crate) fn is_virtual(&self) -> bool {
         matches!(*self.inner.borrow(), ClockMode::Virtual { .. })
     }
 
     /// Switch to virtual mode. Time stops at the current instant and only
     /// advances via [`advance_to`](Self::advance_to).
-    pub fn make_virtual(&self) {
+    pub(crate) fn make_virtual(&self) {
         let mut mode = self.inner.borrow_mut();
         if matches!(*mode, ClockMode::Real) {
             *mode = ClockMode::Virtual {
@@ -56,7 +56,7 @@ impl ScriptClock {
 
     /// Advance a virtual clock to `deadline` (never backwards).
     /// Does nothing in real mode.
-    pub fn advance_to(&self, deadline: Instant) {
+    pub(crate) fn advance_to(&self, deadline: Instant) {
         if let ClockMode::Virtual { now } = &mut *self.inner.borrow_mut() {
             *now = (*now).max(deadline);
         }
@@ -74,12 +74,13 @@ pub(crate) struct BoaClockAdapter {
 }
 
 impl BoaClockAdapter {
-    pub fn new(clock: ScriptClock) -> Self {
+    pub(crate) fn new(clock: ScriptClock) -> Self {
         let base = clock.now();
         let base_system_millis = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or(Duration::ZERO)
-            .as_millis() as i64;
+            .as_millis();
+        let base_system_millis = i64::try_from(base_system_millis).unwrap_or(i64::MAX);
         Self {
             clock,
             base,
@@ -99,6 +100,7 @@ impl boa_engine::context::Clock for BoaClockAdapter {
     }
 
     fn system_time_millis(&self) -> i64 {
-        self.base_system_millis + self.elapsed().as_millis() as i64
+        let elapsed = i64::try_from(self.elapsed().as_millis()).unwrap_or(i64::MAX);
+        self.base_system_millis.saturating_add(elapsed)
     }
 }

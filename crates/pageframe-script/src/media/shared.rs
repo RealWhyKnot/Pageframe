@@ -305,6 +305,7 @@ impl Shared {
         }
         reads.active = Some(serial);
         reads.interrupted = false;
+        drop(reads);
         Some(Reading(self))
     }
 

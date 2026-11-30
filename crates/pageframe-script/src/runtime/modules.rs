@@ -95,7 +95,7 @@ impl ScriptRuntime {
     /// Evaluate an ES module script: parse it, load its imports (via the module
     /// loader), then link and evaluate it. Uncaught errors are logged (but not
     /// propagated), matching [`eval`](Self::eval).
-    pub fn eval_module(&mut self, code: &str, url: Option<&Url>) {
+    pub(crate) fn eval_module(&mut self, code: &str, url: Option<&Url>) {
         let description = url
             .map(Url::as_str)
             .unwrap_or("<inline module>")

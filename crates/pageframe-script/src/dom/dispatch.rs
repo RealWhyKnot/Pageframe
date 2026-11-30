@@ -38,10 +38,10 @@ fn with_fallback(
     name: &str,
     context: &mut Context,
 ) -> Vec<(JsObject, bool)> {
-    if !callbacks.iter().any(|(_, handler)| *handler) {
-        if let Some(handler) = own_data_handler(object, name, context) {
-            callbacks.push((handler, true));
-        }
+    if !callbacks.iter().any(|(_, handler)| *handler)
+        && let Some(handler) = own_data_handler(object, name, context)
+    {
+        callbacks.push((handler, true));
     }
     callbacks.retain(|(callback, _)| callback.is_callable());
     callbacks

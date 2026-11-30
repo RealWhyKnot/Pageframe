@@ -185,7 +185,7 @@ fn frame_pixels(
                     convert_rows(
                         std::slice::from_raw_parts(start, length),
                         first,
-                        pitch as isize,
+                        isize::try_from(pitch).ok()?,
                         format,
                         rgba,
                     )
@@ -197,19 +197,19 @@ fn frame_pixels(
         let mut data = std::ptr::null_mut();
         let mut length = 0_u32;
         buffer.Lock(&raw mut data, None, Some(&raw mut length))?;
-        let pitch = format.stride as isize;
+        let pitch = isize::try_from(format.stride).ok();
         let length = usize::try_from(length).unwrap_or(0);
         let pixels = if data.is_null() || length > isize::MAX.unsigned_abs() {
             None
         } else {
-            let first = if pitch < 0 {
-                pitch
-                    .unsigned_abs()
-                    .checked_mul(usize::try_from(format.height - 1).unwrap_or(0))
-            } else {
-                Some(0)
-            };
-            first.and_then(|first| {
+            pitch.and_then(|pitch| {
+                let first = if pitch < 0 {
+                    pitch
+                        .unsigned_abs()
+                        .checked_mul(usize::try_from(format.height - 1).unwrap_or(0))?
+                } else {
+                    0
+                };
                 convert_rows(
                     std::slice::from_raw_parts(data, length),
                     first,

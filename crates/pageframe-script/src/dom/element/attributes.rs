@@ -1,5 +1,6 @@
 //! Element attributes and reflected HTML attributes.
 
+use crate::convert::saturate;
 use crate::dom::{define_value, js_str, to_rust_string};
 use crate::dom::{dom_ctx, this_node_id};
 use crate::state::DomCtx;
@@ -284,14 +285,14 @@ pub(super) fn set_disabled(
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
     let disabled = args.first().map(JsValue::to_boolean).unwrap_or(false);
-    if let Some(tag) = element_local_name(&ctx, node_id) {
-        if is_stylesheet_owner_tag(&tag) {
-            ctx.doc
-                .borrow_mut()
-                .set_stylesheet_disabled(node_id, disabled);
-            if &*tag == "style" {
-                return Ok(JsValue::undefined());
-            }
+    if let Some(tag) = element_local_name(&ctx, node_id)
+        && is_stylesheet_owner_tag(&tag)
+    {
+        ctx.doc
+            .borrow_mut()
+            .set_stylesheet_disabled(node_id, disabled);
+        if &*tag == "style" {
+            return Ok(JsValue::undefined());
         }
     }
     if disabled {
@@ -350,14 +351,13 @@ fn dimension_attr_default(tag: &LocalName, attr: &str) -> Option<u32> {
 
 /// Parse a reflected `unsigned long` content attribute (HTML "rules for parsing
 /// non-negative integers"), falling back to `default` on a missing/invalid value
-fn parse_unsigned_long_attr(value: Option<String>, default: u32) -> u32 {
+fn parse_unsigned_long_attr(value: Option<&str>, default: u32) -> u32 {
     value
-        .as_deref()
         .map(str::trim)
         .and_then(|value| {
             let value = value.strip_prefix('+').unwrap_or(value);
             let digits: &str = value
-                .split(|c: char| !c.is_ascii_digit())
+                .split(|character: char| !character.is_ascii_digit())
                 .next()
                 .unwrap_or("");
             digits.parse::<u32>().ok()
@@ -375,7 +375,7 @@ fn dimension_getter(attr: &str, this: &JsValue, context: &mut Context) -> JsResu
     let Some(default) = dimension_attr_default(&tag, attr) else {
         return Ok(JsValue::undefined());
     };
-    let value = parse_unsigned_long_attr(read_attr(&ctx, node_id, attr), default);
+    let value = parse_unsigned_long_attr(read_attr(&ctx, node_id, attr).as_deref(), default);
     Ok(JsValue::from(value))
 }
 
@@ -409,7 +409,7 @@ fn dimension_setter(
         .unwrap_or(&JsValue::undefined())
         .to_number(context)?;
     let value = if number.is_finite() {
-        let value = number.trunc().rem_euclid(4294967296.0) as u32;
+        let value: u32 = saturate(number.trunc().rem_euclid(4294967296.0));
         if value > 2147483647 { default } else { value }
     } else {
         0

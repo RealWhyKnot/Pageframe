@@ -5,6 +5,7 @@ use boa_engine::{Context, JsResult, JsValue};
 use pageframe_dom::NodeId;
 
 use super::{define_accessor, define_method, dom_ctx, js_str, node_wrapper, this_node_id};
+use crate::convert::to_f64;
 
 mod attributes;
 mod form_controls;
@@ -476,7 +477,7 @@ pub(crate) fn child_element_count(
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
     let count = element_child_ids(&ctx.doc.borrow(), node_id).len();
-    Ok(JsValue::from(count as f64))
+    Ok(JsValue::from(to_f64(count)))
 }
 
 pub(crate) fn first_element_child(

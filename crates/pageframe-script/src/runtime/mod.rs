@@ -96,7 +96,7 @@ pub(crate) struct ScriptRuntime {
 }
 
 impl ScriptRuntime {
-    pub fn new(
+    pub(crate) fn new(
         doc: Rc<RefCell<BaseDocument>>,
         base_url: Option<&Url>,
         fetcher: Rc<RefCell<Box<dyn ScriptFetcher>>>,
@@ -116,7 +116,7 @@ impl ScriptRuntime {
         // (possibly virtual) time as timers
         let clock = ctx.state.borrow().clock.clone();
         let mut context = Context::builder()
-            .module_loader(module_loader.clone())
+            .module_loader(Rc::clone(&module_loader))
             .clock(Rc::new(crate::clock::BoaClockAdapter::new(clock)))
             .build()
             .expect("failed to build JS context");
@@ -168,7 +168,7 @@ impl ScriptRuntime {
 
     /// Evaluate a script, logging (but not propagating) any uncaught errors,
     /// then drain the microtask queue.
-    pub fn eval(&mut self, code: &str, description: &str) {
+    pub(crate) fn eval(&mut self, code: &str, description: &str) {
         self.eval_internal(code, description);
         self.run_jobs(description);
     }
@@ -180,14 +180,14 @@ impl ScriptRuntime {
     }
 
     /// Run pending promise jobs (microtasks)
-    pub fn run_jobs(&mut self, description: &str) {
+    pub(crate) fn run_jobs(&mut self, description: &str) {
         if let Err(error) = self.context.run_jobs() {
             report_js_error(&self.ctx, &mut self.context, description, &error);
         }
     }
 
     /// Set the value exposed as `document.readyState`
-    pub fn set_ready_state(&mut self, ready_state: ReadyState) {
+    pub(crate) fn set_ready_state(&mut self, ready_state: ReadyState) {
         self.ctx.state.borrow_mut().ready_state = ready_state;
     }
 }

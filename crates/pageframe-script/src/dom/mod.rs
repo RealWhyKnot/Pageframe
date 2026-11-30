@@ -435,10 +435,10 @@ pub(crate) fn collect_matching_descendants(
         let Some(node) = doc.get_node(node_id) else {
             continue;
         };
-        if let Some(element) = node.element_data() {
-            if filter(element) {
-                matches.push(node_id);
-            }
+        if let Some(element) = node.element_data()
+            && filter(element)
+        {
+            matches.push(node_id);
         }
         stack.extend(node.children.iter().rev().copied());
     }
@@ -475,12 +475,11 @@ pub(crate) fn dom_exception(
         .ok()
         .and_then(|value| value.as_object())
         .filter(|obj| obj.is_constructor());
-    if let Some(constructor) = constructor {
-        if let Ok(exception) =
+    if let Some(constructor) = constructor
+        && let Ok(exception) =
             constructor.construct(&[js_str(message), js_str(name)], None, context)
-        {
-            return boa_engine::JsError::from_opaque(exception.into());
-        }
+    {
+        return boa_engine::JsError::from_opaque(exception.into());
     }
     JsNativeError::typ()
         .with_message(format!("{name}: {message}"))
@@ -511,10 +510,10 @@ pub(crate) fn wrap_style_object(obj: JsObject, context: &mut Context) -> JsValue
         .ok()
         .and_then(|value| value.as_object())
         .filter(|obj| obj.is_callable());
-    if let Some(wrapper) = wrapper {
-        if let Ok(wrapped) = wrapper.call(&JsValue::undefined(), &[obj.clone().into()], context) {
-            return wrapped;
-        }
+    if let Some(wrapper) = wrapper
+        && let Ok(wrapped) = wrapper.call(&JsValue::undefined(), &[obj.clone().into()], context)
+    {
+        return wrapped;
     }
     obj.into()
 }

@@ -321,7 +321,7 @@ fn round_rect(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResu
     if value.is_undefined() {
         radii.push(Radii { x: 0.0, y: 0.0 });
     } else if let Some(array) = value.as_object().filter(|o| o.is_array()) {
-        let array = JsArray::from_object(array.clone())?;
+        let array = JsArray::from_object(array)?;
         for i in 0..array.length(context)?.min(5) {
             radii.push(radius(&array.get(i, context)?, context)?);
         }

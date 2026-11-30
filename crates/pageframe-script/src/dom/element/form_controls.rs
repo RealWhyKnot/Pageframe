@@ -1,6 +1,7 @@
 //! Form-control values, text-input selection, and focus.
 
 use super::attributes::{attr_getter, attr_setter, clear_attr, read_attr, store_attr, write_attr};
+use crate::convert::saturate;
 use crate::dom::{dom_ctx, this_node_id};
 use crate::dom::{js_str, to_rust_string};
 use boa_engine::{Context, JsResult, JsValue};
@@ -328,7 +329,7 @@ pub(super) fn get_selection_start(
     // The text editor is created during layout construction
     doc.resolve(0.0);
     Ok(match selection_utf16_range(&doc, node_id) {
-        Some((start, _)) => JsValue::from(start as u32),
+        Some((start, _)) => JsValue::from(u32::try_from(start).unwrap_or(u32::MAX)),
         None => JsValue::null(),
     })
 }
@@ -344,7 +345,7 @@ pub(super) fn get_selection_end(
     // The text editor is created during layout construction
     doc.resolve(0.0);
     Ok(match selection_utf16_range(&doc, node_id) {
-        Some((_, end)) => JsValue::from(end as u32),
+        Some((_, end)) => JsValue::from(u32::try_from(end).unwrap_or(u32::MAX)),
         None => JsValue::null(),
     })
 }
@@ -356,11 +357,11 @@ pub(super) fn set_selection_start(
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
-    let start = args
-        .first()
-        .unwrap_or(&JsValue::undefined())
-        .to_number(context)?
-        .max(0.0) as usize;
+    let start: usize = saturate(
+        args.first()
+            .unwrap_or(&JsValue::undefined())
+            .to_number(context)?,
+    );
     let mut doc = ctx.doc.borrow_mut();
     doc.resolve(0.0);
     if let Some((_, end)) = selection_utf16_range(&doc, node_id) {
@@ -376,11 +377,11 @@ pub(super) fn set_selection_end(
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
-    let end = args
-        .first()
-        .unwrap_or(&JsValue::undefined())
-        .to_number(context)?
-        .max(0.0) as usize;
+    let end: usize = saturate(
+        args.first()
+            .unwrap_or(&JsValue::undefined())
+            .to_number(context)?,
+    );
     let mut doc = ctx.doc.borrow_mut();
     doc.resolve(0.0);
     if let Some((start, _)) = selection_utf16_range(&doc, node_id) {
@@ -396,16 +397,16 @@ pub(super) fn set_selection_range(
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
-    let start = args
-        .first()
-        .unwrap_or(&JsValue::undefined())
-        .to_number(context)?
-        .max(0.0) as usize;
-    let end = args
-        .get(1)
-        .unwrap_or(&JsValue::undefined())
-        .to_number(context)?
-        .max(0.0) as usize;
+    let start: usize = saturate(
+        args.first()
+            .unwrap_or(&JsValue::undefined())
+            .to_number(context)?,
+    );
+    let end: usize = saturate(
+        args.get(1)
+            .unwrap_or(&JsValue::undefined())
+            .to_number(context)?,
+    );
     let mut doc = ctx.doc.borrow_mut();
     doc.resolve(0.0);
     set_selection_utf16_range(&mut doc, node_id, start, end);

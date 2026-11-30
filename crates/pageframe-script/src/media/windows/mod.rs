@@ -22,7 +22,8 @@ use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninit
 use self::mixer::Track;
 use self::pixels::{FrameBuffers, VideoFormat, audio_frames};
 use self::reader::{
-    Reader, duration, has_stream, open_reader, select, select_streams, set_position, stream_index,
+    Reader, Streams, duration, has_stream, open_reader, select, select_streams, set_position,
+    stream_index,
 };
 use super::shared::{
     Command, ElementKind, Failure, Frame, MEDIA_ERR_ABORTED, MEDIA_ERR_DECODE,
@@ -385,7 +386,7 @@ impl<'a> Session<'a> {
             open_reader(url, http, shared, &mut hardware, kind == ElementKind::Video)?;
         proceed(shared)?;
         let duration = duration(&reader);
-        select_streams(&reader, false, false).map_err(|error| unsupported(&error))?;
+        select_streams(&reader, Streams::default()).map_err(|error| unsupported(&error))?;
         let video = if kind == ElementKind::Video
             && has_stream(&reader, MF_SOURCE_READER_FIRST_VIDEO_STREAM.0)
         {
@@ -405,8 +406,11 @@ impl<'a> Session<'a> {
         } else {
             None
         };
-        select_streams(&reader, video.is_some(), audio.is_some())
-            .map_err(|error| unsupported(&error))?;
+        let streams = Streams {
+            video: video.is_some(),
+            audio: audio.is_some(),
+        };
+        select_streams(&reader, streams).map_err(|error| unsupported(&error))?;
         if video.is_none() && audio.is_none() {
             return Err(Failure::new(
                 MEDIA_ERR_SRC_NOT_SUPPORTED,
@@ -443,7 +447,7 @@ impl<'a> Session<'a> {
             &mut self.hardware,
             self.video.is_some(),
         )?;
-        select_streams(&reader, false, false).map_err(|error| decode_error(&error))?;
+        select_streams(&reader, Streams::default()).map_err(|error| decode_error(&error))?;
         if let Some(video) = self.video.as_mut() {
             let offset = if video.time_offset > 0.0 {
                 None
@@ -458,8 +462,11 @@ impl<'a> Session<'a> {
             (audio.channels, audio.rate) =
                 Audio::configure(&reader).map_err(|error| decode_error(&error))?;
         }
-        select_streams(&reader, self.video.is_some(), self.audio.is_some())
-            .map_err(|error| decode_error(&error))?;
+        let streams = Streams {
+            video: self.video.is_some(),
+            audio: self.audio.is_some(),
+        };
+        select_streams(&reader, streams).map_err(|error| decode_error(&error))?;
         self.reader = Reader::new(reader);
         Ok(())
     }
@@ -589,12 +596,22 @@ impl<'a> Session<'a> {
                 inbox.presented += 1;
             }
             inbox.ready |= !self.loaded;
+            let position = match kind {
+                Prime::Initial => None,
+                Prime::Recovery => Some(to),
+                Prime::Seek => {
+                    inbox.seeked = serial;
+                    None
+                }
+                Prime::Loop => {
+                    inbox.looped = true;
+                    None
+                }
+            };
+            drop(inbox);
             self.loaded = true;
-            match kind {
-                Prime::Initial => {}
-                Prime::Recovery => timeline.position = to,
-                Prime::Seek => inbox.seeked = serial,
-                Prime::Loop => inbox.looped = true,
+            if let Some(position) = position {
+                timeline.position = position;
             }
             timeline.resume();
         }
@@ -610,7 +627,7 @@ impl<'a> Session<'a> {
             }
             let received = match self.wait() {
                 Some(wait) => commands.recv_timeout(wait),
-                None => commands.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                None => commands.recv().map_err(RecvTimeoutError::from),
             };
             let first = match received {
                 Ok(command) => Some(command),

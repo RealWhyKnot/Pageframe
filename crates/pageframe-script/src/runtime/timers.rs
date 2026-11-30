@@ -5,12 +5,13 @@ use boa_engine::{Context, JsResult, JsValue};
 use web_time::{Duration, Instant};
 
 use super::{ScriptRuntime, events::report_js_error};
+use crate::convert::{saturate, to_f64};
 use crate::dom::dom_ctx;
 use crate::timers::TimerArgs;
 
 impl ScriptRuntime {
     /// The deadline of the soonest pending timer (if any)
-    pub fn next_timer_deadline(&self) -> Option<Instant> {
+    pub(crate) fn next_timer_deadline(&self) -> Option<Instant> {
         let timer = self.ctx.state.borrow().timers.next_deadline();
         [
             timer,
@@ -23,7 +24,7 @@ impl ScriptRuntime {
     }
 
     /// Run all timers that are currently due. Returns `true` if any JavaScript was run.
-    pub fn run_due_timers(&mut self) -> bool {
+    pub(crate) fn run_due_timers(&mut self) -> bool {
         let (due, timestamp) = {
             let mut state = self.ctx.state.borrow_mut();
             let now = state.clock.now();
@@ -92,7 +93,7 @@ pub(super) fn set_timeout(
     let id = state
         .timers
         .add(now, delay, None, callback, TimerArgs::Values(rest));
-    Ok(JsValue::from(id as f64))
+    Ok(JsValue::from(to_f64(id)))
 }
 
 pub(super) fn set_interval(
@@ -109,7 +110,7 @@ pub(super) fn set_interval(
     let id = state
         .timers
         .add(now, delay, Some(delay), callback, TimerArgs::Values(rest));
-    Ok(JsValue::from(id as f64))
+    Ok(JsValue::from(to_f64(id)))
 }
 
 pub(super) fn request_animation_frame(
@@ -134,7 +135,7 @@ pub(super) fn request_animation_frame(
         callback,
         TimerArgs::FrameTimestamp,
     );
-    Ok(JsValue::from(id as f64))
+    Ok(JsValue::from(to_f64(id)))
 }
 
 pub(super) fn clear_timer(
@@ -148,7 +149,7 @@ pub(super) fn clear_timer(
         None => return Ok(JsValue::undefined()),
     };
     if id.is_finite() && id >= 0.0 {
-        ctx.state.borrow_mut().timers.remove(id as u64);
+        ctx.state.borrow_mut().timers.remove(saturate(id));
     }
     Ok(JsValue::undefined())
 }

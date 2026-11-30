@@ -5,12 +5,13 @@ use std::cell::Cell;
 use boa_engine::object::JsObject;
 use boa_engine::value::JsValue;
 use boa_engine::{Context, Finalize, JsData, JsResult, Trace};
-use keyboard_types::Modifiers;
+use keyboard_types::{Location, Modifiers};
 use pageframe_traits::events::{
-    DomEventData, PageframeKeyEvent, PageframePointerEvent, PageframeWheelDelta,
+    DomEventData, MouseEventButton, PageframeKeyEvent, PageframePointerEvent, PageframeWheelDelta,
 };
 
 use super::{define_accessor, define_method, define_value, js_str, to_rust_string};
+use crate::convert::to_f64;
 use crate::state::DomCtx;
 
 /// Native data attached to JS `Event` objects. Tracks the flags set by
@@ -160,14 +161,11 @@ pub(crate) fn new_event(_: &JsValue, args: &[JsValue], context: &mut Context) ->
     let ctx = super::dom_ctx(context)?;
     let event_type = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
     let flag = |index: usize| args.get(index).is_some_and(JsValue::to_boolean);
-    let event = create_event(
-        &ctx,
-        &event_type,
-        flag(1),
-        flag(2),
-        &JsValue::null(),
-        context,
-    );
+    let init = EventInit {
+        bubbles: flag(1),
+        cancelable: flag(2),
+    };
+    let event = create_event(&ctx, &event_type, init, &JsValue::null(), context);
     if let Some(state) = event.downcast_ref::<EventRef>() {
         state.cancelable.set(flag(2));
     }
@@ -221,12 +219,27 @@ fn default_prevented(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult
     ))
 }
 
-/// Create a JS event object with the standard `Event` fields
+#[derive(Clone, Copy)]
+pub(crate) struct EventInit {
+    pub(crate) bubbles: bool,
+    pub(crate) cancelable: bool,
+}
+
+impl EventInit {
+    pub(crate) const BUBBLES: Self = Self {
+        bubbles: true,
+        cancelable: false,
+    };
+    pub(crate) const PLAIN: Self = Self {
+        bubbles: false,
+        cancelable: false,
+    };
+}
+
 pub(crate) fn create_event(
     ctx: &DomCtx,
     event_type: &str,
-    bubbles: bool,
-    cancelable: bool,
+    init: EventInit,
     target: &JsValue,
     context: &mut Context,
 ) -> JsObject {
@@ -238,8 +251,13 @@ pub(crate) fn create_event(
     define_value(&event, "target", target.clone(), context);
     define_value(&event, "srcElement", target.clone(), context);
     define_value(&event, "currentTarget", JsValue::null(), context);
-    define_value(&event, "bubbles", JsValue::from(bubbles), context);
-    define_value(&event, "cancelable", JsValue::from(cancelable), context);
+    define_value(&event, "bubbles", JsValue::from(init.bubbles), context);
+    define_value(
+        &event,
+        "cancelable",
+        JsValue::from(init.cancelable),
+        context,
+    );
     define_value(&event, "composed", JsValue::from(false), context);
     define_value(&event, "isTrusted", JsValue::from(true), context);
     define_value(&event, "eventPhase", JsValue::from(2), context);
@@ -279,44 +297,69 @@ fn add_pointer_fields(event: &JsObject, data: &PageframePointerEvent, context: &
     define_value(
         event,
         "clientX",
-        JsValue::from(data.client_x() as f64),
+        JsValue::from(f64::from(data.client_x())),
         context,
     );
     define_value(
         event,
         "clientY",
-        JsValue::from(data.client_y() as f64),
+        JsValue::from(f64::from(data.client_y())),
         context,
     );
-    define_value(event, "x", JsValue::from(data.client_x() as f64), context);
-    define_value(event, "y", JsValue::from(data.client_y() as f64), context);
-    define_value(event, "pageX", JsValue::from(data.page_x() as f64), context);
-    define_value(event, "pageY", JsValue::from(data.page_y() as f64), context);
+    define_value(
+        event,
+        "x",
+        JsValue::from(f64::from(data.client_x())),
+        context,
+    );
+    define_value(
+        event,
+        "y",
+        JsValue::from(f64::from(data.client_y())),
+        context,
+    );
+    define_value(
+        event,
+        "pageX",
+        JsValue::from(f64::from(data.page_x())),
+        context,
+    );
+    define_value(
+        event,
+        "pageY",
+        JsValue::from(f64::from(data.page_y())),
+        context,
+    );
     define_value(
         event,
         "screenX",
-        JsValue::from(data.screen_x() as f64),
+        JsValue::from(f64::from(data.screen_x())),
         context,
     );
     define_value(
         event,
         "screenY",
-        JsValue::from(data.screen_y() as f64),
+        JsValue::from(f64::from(data.screen_y())),
         context,
     );
     define_value(
         event,
         "offsetX",
-        JsValue::from(data.element_x() as f64),
+        JsValue::from(f64::from(data.element_x())),
         context,
     );
     define_value(
         event,
         "offsetY",
-        JsValue::from(data.element_y() as f64),
+        JsValue::from(f64::from(data.element_y())),
         context,
     );
-    define_value(event, "button", JsValue::from(data.button as u8), context);
+    define_value(
+        event,
+        "button",
+        JsValue::from(button_number(data.button)),
+        context,
+    );
     define_value(
         event,
         "buttons",
@@ -327,13 +370,32 @@ fn add_pointer_fields(event: &JsObject, data: &PageframePointerEvent, context: &
     add_modifiers(event, data.mods, context);
 }
 
+fn button_number(button: MouseEventButton) -> u8 {
+    match button {
+        MouseEventButton::Main => 0,
+        MouseEventButton::Auxiliary => 1,
+        MouseEventButton::Secondary => 2,
+        MouseEventButton::Fourth => 3,
+        MouseEventButton::Fifth => 4,
+    }
+}
+
+fn location_number(location: Location) -> u32 {
+    match location {
+        Location::Standard => 0,
+        Location::Left => 1,
+        Location::Right => 2,
+        Location::Numpad => 3,
+    }
+}
+
 fn add_key_fields(event: &JsObject, data: &PageframeKeyEvent, context: &mut Context) {
     define_value(event, "key", js_str(&data.key.to_string()), context);
     define_value(event, "code", js_str(&data.code.to_string()), context);
     define_value(
         event,
         "location",
-        JsValue::from(data.location as u32),
+        JsValue::from(location_number(data.location)),
         context,
     );
     define_value(
@@ -356,12 +418,11 @@ fn add_key_fields(event: &JsObject, data: &PageframeKeyEvent, context: &mut Cont
 pub(crate) fn create_event_for_dom_event(
     ctx: &DomCtx,
     data: &DomEventData,
-    bubbles: bool,
-    cancelable: bool,
+    init: EventInit,
     target: &JsValue,
     context: &mut Context,
 ) -> JsObject {
-    let event = create_event(ctx, data.name(), bubbles, cancelable, target, context);
+    let event = create_event(ctx, data.name(), init, target, context);
     adopt_interface(&event, interface_name(data), context);
     if let Some(pointer) = pointer_event_data(data) {
         add_pointer_identity(&event, pointer, context);
@@ -482,7 +543,7 @@ fn add_pointer_identity(event: &JsObject, data: &PageframePointerEvent, context:
     let (id, kind) = match data.id {
         PageframePointerId::Mouse => (1.0, "mouse"),
         PageframePointerId::Pen => (2.0, "pen"),
-        PageframePointerId::Finger(finger) => (finger as f64 + 3.0, "touch"),
+        PageframePointerId::Finger(finger) => (to_f64(finger) + 3.0, "touch"),
     };
     define_value(event, "pointerId", JsValue::from(id), context);
     define_value(event, "pointerType", js_str(kind), context);

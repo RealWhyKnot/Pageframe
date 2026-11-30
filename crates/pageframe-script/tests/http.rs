@@ -24,47 +24,47 @@ impl Received {
 }
 
 fn serve(handler: fn(&Received) -> String) -> Url {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
+    let listener = TcpListener::bind("127.0.0.1:0").expect("loopback bind");
+    let port = listener.local_addr().expect("bound address").port();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
             std::thread::spawn(move || {
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut reader = BufReader::new(stream.try_clone().expect("socket clones"));
                 let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
+                reader.read_line(&mut line).expect("request line reads");
                 let mut parts = line.split_whitespace();
                 let method = parts.next().unwrap_or("").to_string();
                 let path = parts.next().unwrap_or("").to_string();
                 let mut headers = Vec::new();
                 loop {
                     let mut header = String::new();
-                    reader.read_line(&mut header).unwrap();
+                    reader.read_line(&mut header).expect("header reads");
                     let header = header.trim_end();
                     if header.is_empty() {
                         break;
                     }
-                    let (name, value) = header.split_once(':').unwrap();
+                    let (name, value) = header.split_once(':').expect("header has a colon");
                     headers.push((name.trim().to_string(), value.trim().to_string()));
                 }
                 let length = headers
                     .iter()
                     .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-                    .map(|(_, value)| value.parse::<usize>().unwrap())
+                    .map(|(_, value)| value.parse::<usize>().expect("content length is a number"))
                     .unwrap_or(0);
                 let mut body = vec![0; length];
-                reader.read_exact(&mut body).unwrap();
+                reader.read_exact(&mut body).expect("body reads");
                 let received = Received {
                     method,
                     path,
                     headers,
-                    body: String::from_utf8(body).unwrap(),
+                    body: String::from_utf8(body).expect("body is UTF-8"),
                 };
                 let _ = stream.write_all(handler(&received).as_bytes());
             });
         }
     });
-    Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap()
+    Url::parse(&format!("http://127.0.0.1:{port}/")).expect("loopback URL parses")
 }
 
 fn reply(status: &str, extra: &str, body: &str) -> String {
@@ -88,8 +88,11 @@ fn page(base: &Url, html: &str, client: HttpClient) -> ScriptDocument {
 
 fn text_of(doc: &ScriptDocument, selector: &str) -> String {
     let inner = doc.inner();
-    let id = inner.query_selector(selector).unwrap().unwrap();
-    inner.get_node(id).unwrap().text_content()
+    let id = inner
+        .query_selector(selector)
+        .expect("selector parses")
+        .expect("element exists");
+    inner.get_node(id).expect("node exists").text_content()
 }
 
 fn pump_until(doc: &mut ScriptDocument, selector: &str) -> String {

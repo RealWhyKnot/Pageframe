@@ -6,6 +6,7 @@ use boa_engine::{Context, JsResult};
 use pageframe_dom::NodeId;
 
 use super::{define_accessor, define_method, dom_ctx, js_str, this_node_id, to_rust_string};
+use crate::convert::saturate;
 
 pub(crate) fn init_style_proto(proto: &JsObject, context: &mut Context) {
     define_accessor(
@@ -47,7 +48,7 @@ fn noop(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
 
 fn get_resolved_length(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     Ok(JsValue::from(
-        pageframe_dom::resolved_style_property_names().len() as u32,
+        u32::try_from(pageframe_dom::resolved_style_property_names().len()).unwrap_or(u32::MAX),
     ))
 }
 
@@ -57,11 +58,12 @@ fn get_resolved_item(_: &JsValue, args: &[JsValue], context: &mut Context) -> Js
         .unwrap_or(&JsValue::undefined())
         .to_number(context)?;
     let names = pageframe_dom::resolved_style_property_names();
-    let name = if index >= 0.0 && index < names.len() as f64 {
-        names[index as usize]
+    let name = if index >= 0.0 {
+        names.get(saturate::<usize>(index)).copied()
     } else {
-        ""
+        None
     };
+    let name = name.unwrap_or("");
     Ok(js_str(name))
 }
 

@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context as TaskContext, Waker};
 
 use pageframe_dom::{BaseDocument, DocGuard, DocGuardMut, Document, DocumentConfig, EventDriver};
@@ -348,29 +348,29 @@ impl ScriptDocument {
                 continue;
             };
 
-            if let Some(element) = node.element_data() {
-                if element.name.local == pageframe_dom::local_name!("script") {
-                    // Skip non-JavaScript script types (e.g. JSON data blocks)
-                    let script_type = element
-                        .attr(pageframe_dom::local_name!("type"))
-                        .unwrap_or("")
-                        .trim()
-                        .to_ascii_lowercase();
-                    let is_js = matches!(
-                        script_type.as_str(),
-                        "" | "text/javascript" | "application/javascript" | "module"
-                    );
-                    if is_js {
-                        scripts.push(PendingScript {
-                            src: element
-                                .attr(pageframe_dom::local_name!("src"))
-                                .map(str::to_string),
-                            inline_text: node.text_content(),
-                            is_module: script_type == "module",
-                        });
-                    }
-                    continue;
+            if let Some(element) = node.element_data()
+                && element.name.local == pageframe_dom::local_name!("script")
+            {
+                // Skip non-JavaScript script types (e.g. JSON data blocks)
+                let script_type = element
+                    .attr(pageframe_dom::local_name!("type"))
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                let is_js = matches!(
+                    script_type.as_str(),
+                    "" | "text/javascript" | "application/javascript" | "module"
+                );
+                if is_js {
+                    scripts.push(PendingScript {
+                        src: element
+                            .attr(pageframe_dom::local_name!("src"))
+                            .map(str::to_string),
+                        inline_text: node.text_content(),
+                        is_module: script_type == "module",
+                    });
                 }
+                continue;
             }
 
             stack.extend(node.children.iter().rev().copied());
@@ -395,13 +395,13 @@ impl ScriptDocument {
         };
 
         let sender = self.timer_thread.get_or_insert_with(|| {
-            let (tx, rx) = channel::<Instant>();
+            let (sender, deadlines) = channel::<Instant>();
             let waker = Arc::clone(&self.waker);
             std::thread::Builder::new()
                 .name("pageframe-script-timers".to_string())
-                .spawn(move || timer_thread_main(rx, waker))
+                .spawn(move || timer_thread_main(&deadlines, &waker))
                 .expect("failed to spawn timer thread");
-            tx
+            sender
         });
 
         // If the thread has exited (channel disconnected) drop the sender so a
@@ -413,30 +413,36 @@ impl ScriptDocument {
 }
 
 /// Background thread which wakes the event loop when JS timers are due
-fn timer_thread_main(rx: Receiver<Instant>, waker: Arc<Mutex<Option<Waker>>>) {
+fn wake(waker: &Mutex<Option<Waker>>) {
+    if let Some(waker) = waker
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+    {
+        waker.wake_by_ref();
+    }
+}
+
+fn timer_thread_main(deadlines: &Receiver<Instant>, waker: &Mutex<Option<Waker>>) {
     let mut deadline: Option<Instant> = None;
 
     loop {
         match deadline {
-            None => match rx.recv() {
+            None => match deadlines.recv() {
                 Ok(new_deadline) => deadline = Some(new_deadline),
                 Err(_) => return,
             },
             Some(current) => {
                 let now = Instant::now();
                 if current <= now {
-                    if let Some(waker) = waker.lock().unwrap().as_ref() {
-                        waker.wake_by_ref();
-                    }
+                    wake(waker);
                     deadline = None;
                     continue;
                 }
-                match rx.recv_timeout(current - now) {
+                match deadlines.recv_timeout(current - now) {
                     Ok(new_deadline) => deadline = Some(new_deadline.min(current)),
                     Err(RecvTimeoutError::Timeout) => {
-                        if let Some(waker) = waker.lock().unwrap().as_ref() {
-                            waker.wake_by_ref();
-                        }
+                        wake(waker);
                         deadline = None;
                     }
                     Err(RecvTimeoutError::Disconnected) => return,
@@ -476,7 +482,7 @@ impl Document for ScriptDocument {
     fn poll(&mut self, task_context: Option<TaskContext>) -> bool {
         // Store the waker so the timer thread can wake the event loop
         if let Some(cx) = &task_context {
-            let mut waker = self.waker.lock().unwrap();
+            let mut waker = self.waker.lock().unwrap_or_else(PoisonError::into_inner);
             let stale = waker
                 .as_ref()
                 .map(|old| !old.will_wake(cx.waker()))

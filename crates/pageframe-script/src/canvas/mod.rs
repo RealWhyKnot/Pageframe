@@ -17,6 +17,7 @@ use boa_engine::{
 use pageframe_dom::canvas::{Canvas2D, Gradient};
 use pageframe_dom::{NodeId, local_name};
 
+use crate::convert::saturate;
 use crate::dom::element::read_attr;
 use crate::dom::{define_method, dom_ctx, node_id_of_value, node_wrapper, to_rust_string};
 use crate::state::DomCtx;
@@ -233,14 +234,14 @@ fn get_context(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsRes
 
 fn size_args(args: &[JsValue], context: &mut Context) -> JsResult<(u32, u32)> {
     let mut size = [0u32; 2];
-    for (i, slot) in size.iter_mut().enumerate() {
-        let n = args
-            .get(i + 1)
+    for (index, slot) in size.iter_mut().enumerate() {
+        let number = args
+            .get(index + 1)
             .cloned()
             .unwrap_or_default()
             .to_number(context)?;
-        *slot = if n.is_finite() {
-            n.clamp(0.0, 4_294_967_295.0) as u32
+        *slot = if number.is_finite() {
+            saturate(number)
         } else {
             0
         };

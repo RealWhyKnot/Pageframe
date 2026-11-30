@@ -15,9 +15,9 @@ fn text_of_selector(doc: &ScriptDocument, selector: &str) -> String {
     let inner = doc.inner();
     let node_id = inner
         .query_selector(selector)
-        .unwrap()
+        .expect("selector parses")
         .unwrap_or_else(|| panic!("no node matching {selector}"));
-    inner.get_node(node_id).unwrap().text_content()
+    inner.get_node(node_id).expect("node exists").text_content()
 }
 
 #[test]
@@ -152,8 +152,7 @@ fn inner_html() {
         "#,
     );
     assert_eq!(text_of_selector(&doc, "#root .msg"), "new content");
-    let inner = doc.inner();
-    assert!(inner.query_selector("#root span").unwrap().is_none());
+    assert!(doc.inner().query_selector("#root span").unwrap().is_none());
 }
 
 #[test]
@@ -669,8 +668,9 @@ fn password_selection_offsets_count_the_real_value() {
         .unwrap()
         .text_input_data()
         .unwrap();
-    let shown = input.editor.raw_text();
+    let shown = input.editor.raw_text().to_string();
     let range = input.editor.raw_selection().text_range();
+    drop(inner);
     assert_eq!(shown[..range.start].chars().count(), 3);
     assert_eq!(shown[..range.end].chars().count(), 5);
 }
@@ -950,9 +950,9 @@ fn computed_style_used_values() {
 /// Write `files` into a fresh temporary directory, returning its path
 fn temp_dir_with_files(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("pageframe-script-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&dir).expect("temp dir is writable");
     for (file, contents) in files {
-        std::fs::write(dir.join(file), contents).unwrap();
+        std::fs::write(dir.join(file), contents).expect("temp file is writable");
     }
     dir
 }

@@ -1,5 +1,6 @@
 //! Layout-dependent element dimensions and bounding rectangles.
 
+use crate::convert::to_f32;
 use crate::dom::node_or_null;
 use crate::dom::{dom_ctx, this_node_id};
 use boa_engine::js_string;
@@ -22,7 +23,7 @@ fn layout_value(
     let mut doc = ctx.doc.borrow_mut();
     doc.resolve(0.0);
     let value = doc.get_node(node_id).map(f).unwrap_or(0.0);
-    Ok(JsValue::from(value as f64))
+    Ok(JsValue::from(f64::from(value)))
 }
 
 /// `offsetLeft`/`offsetTop`/`offsetWidth`/`offsetHeight`: the node's border box
@@ -93,14 +94,14 @@ fn client_size(
         let viewport = doc.viewport();
         let scale = viewport.scale();
         let size = (
-            viewport.window_size.0 as f32 / scale,
-            viewport.window_size.1 as f32 / scale,
+            to_f32(viewport.window_size.0) / scale,
+            to_f32(viewport.window_size.1) / scale,
         );
         viewport_axis(node, size)
     } else {
         axis(node)
     };
-    Ok(JsValue::from(value.round() as f64))
+    Ok(JsValue::from(f64::from(value.round())))
 }
 
 pub(super) fn client_width(

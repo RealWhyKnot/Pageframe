@@ -1,8 +1,11 @@
+use std::sync::Arc;
+
 use boa_engine::object::builtins::{JsArray, JsArrayBuffer};
 use boa_engine::{Context, JsNativeError, JsResult, JsString, JsValue};
 use url::Url;
 
 use super::{ScriptRuntime, events::report_js_error};
+use crate::convert::{saturate, to_f64};
 use crate::dom::dom_ctx;
 use crate::fetch::{FetchError, document_may_load};
 use crate::http::{HttpRequest, HttpResponse};
@@ -21,13 +24,13 @@ fn header_pairs(value: Option<&JsValue>, context: &mut Context) -> JsResult<Vec<
     let Some(object) = value.and_then(JsValue::as_object) else {
         return Ok(Vec::new());
     };
-    let list = JsArray::from_object(object.clone())?;
+    let list = JsArray::from_object(object)?;
     let mut pairs = Vec::new();
     for index in 0..list.length(context)? {
         let Some(pair) = list.get(index, context)?.as_object() else {
             continue;
         };
-        let pair = JsArray::from_object(pair.clone())?;
+        let pair = JsArray::from_object(pair)?;
         let name = pair
             .get(0, context)?
             .to_string(context)?
@@ -48,7 +51,10 @@ fn resolve(input: &str, context: &mut Context) -> JsResult<(Url, Option<Url>)> {
         Some(base) => base.join(input),
         None => Url::parse(input),
     }
-    .map_err(|_| JsNativeError::typ().with_message(format!("Failed to parse URL from {input}")))?;
+    .map_err(|error| {
+        tracing::debug!(%error, "fetch URL did not parse");
+        JsNativeError::typ().with_message(format!("Failed to parse URL from {input}"))
+    })?;
     if !document_may_load(base_url.as_ref(), &url) {
         return Err(JsNativeError::typ()
             .with_message(format!(
@@ -71,10 +77,10 @@ fn bytes_value(bytes: &[u8], context: &mut Context) -> JsValue {
 }
 
 fn body_arg(args: &[JsValue], index: usize, context: &mut Context) -> JsResult<Vec<u8>> {
-    if let Some(object) = args.get(index).and_then(JsValue::as_object) {
-        if let Ok(buffer) = JsArrayBuffer::from_object(object.clone()) {
-            return Ok(buffer.to_vec().unwrap_or_default());
-        }
+    if let Some(object) = args.get(index).and_then(JsValue::as_object)
+        && let Ok(buffer) = JsArrayBuffer::from_object(object)
+    {
+        return Ok(buffer.to_vec().unwrap_or_default());
     }
     Ok(string_arg(args, index, context)?.into_bytes())
 }
@@ -141,13 +147,13 @@ pub(super) fn fetch_start(
     request.body = body;
     let client = fetcher.borrow().http_client();
     if let Some(client) = client.filter(|_| url.scheme() == "http") {
-        let shell = Some(ctx.doc.borrow().shell_provider.clone());
+        let shell = Some(Arc::clone(&ctx.doc.borrow().shell_provider));
         let id = ctx
             .state
             .borrow_mut()
             .net
             .start_request(client, request, shell);
-        return Ok(JsValue::from(id as f64));
+        return Ok(JsValue::from(to_f64(id)));
     }
     let result = fetcher.borrow().request(&request);
     match result {
@@ -177,7 +183,7 @@ pub(super) fn fetch_cancel(
             .state
             .borrow_mut()
             .net
-            .cancel_request(id as u64);
+            .cancel_request(saturate(id));
     }
     Ok(JsValue::undefined())
 }
@@ -201,7 +207,7 @@ pub(super) fn event_source_open(
         .ok_or_else(|| {
             JsNativeError::typ().with_message(format!("EventSource can't load {url}"))
         })?;
-    let mut request = HttpRequest::get(url.clone());
+    let mut request = HttpRequest::get(url);
     request
         .headers
         .push(("Accept".to_string(), "text/event-stream".to_string()));
@@ -213,13 +219,13 @@ pub(super) fn event_source_open(
             .headers
             .push(("Last-Event-ID".to_string(), last_event_id));
     }
-    let shell = Some(ctx.doc.borrow().shell_provider.clone());
+    let shell = Some(Arc::clone(&ctx.doc.borrow().shell_provider));
     let id = ctx
         .state
         .borrow_mut()
         .net
         .open_stream(client, request, shell);
-    Ok(JsValue::from(id as f64))
+    Ok(JsValue::from(to_f64(id)))
 }
 
 pub(super) fn event_source_close(
@@ -236,17 +242,17 @@ pub(super) fn event_source_close(
             .state
             .borrow_mut()
             .net
-            .close_stream(id as u64);
+            .close_stream(saturate(id));
     }
     Ok(JsValue::undefined())
 }
 
 impl ScriptRuntime {
-    pub fn pending_network_requests(&self) -> usize {
+    pub(crate) fn pending_network_requests(&self) -> usize {
         self.ctx.state.borrow().net.in_flight()
     }
 
-    pub fn deliver_network(&mut self) -> bool {
+    pub(crate) fn deliver_network(&mut self) -> bool {
         let events = self.ctx.state.borrow_mut().net.drain();
         if events.is_empty() {
             return false;
@@ -280,36 +286,36 @@ impl ScriptRuntime {
         match event {
             NetEvent::Response { id, result } => match result {
                 Ok(response) => vec![
-                    JsValue::from(id as f64),
+                    JsValue::from(to_f64(id)),
                     text("response"),
                     response_value(&response, &mut self.context),
                 ],
-                Err(error) => vec![JsValue::from(id as f64), text("error"), text(&error)],
+                Err(error) => vec![JsValue::from(to_f64(id)), text("error"), text(&error)],
             },
-            NetEvent::StreamOpen { id } => vec![JsValue::from(id as f64), text("open")],
+            NetEvent::StreamOpen { id } => vec![JsValue::from(to_f64(id)), text("open")],
             NetEvent::StreamMessage {
                 id,
                 kind,
                 data,
                 last_event_id,
             } => vec![
-                JsValue::from(id as f64),
+                JsValue::from(to_f64(id)),
                 text("message"),
                 text(&kind),
                 text(&data),
                 text(&last_event_id),
             ],
             NetEvent::StreamRetry { id, millis } => vec![
-                JsValue::from(id as f64),
+                JsValue::from(to_f64(id)),
                 text("retry"),
-                JsValue::from(millis as f64),
+                JsValue::from(to_f64(millis)),
             ],
             NetEvent::StreamEnd {
                 id,
                 error,
                 reconnect,
             } => vec![
-                JsValue::from(id as f64),
+                JsValue::from(to_f64(id)),
                 text("end"),
                 text(&error),
                 JsValue::from(reconnect),

@@ -147,18 +147,23 @@ pub(super) fn select(
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct Streams {
+    pub(super) video: bool,
+    pub(super) audio: bool,
+}
+
 pub(super) fn select_streams(
     reader: &IMFSourceReader,
-    video: bool,
-    audio: bool,
+    streams: Streams,
 ) -> windows_core::Result<()> {
     // SAFETY: the reader is a live IMFSourceReader owned by this thread.
     unsafe {
         reader.SetStreamSelection(stream_index(MF_SOURCE_READER_ALL_STREAMS.0), false)?;
-        if video {
+        if streams.video {
             reader.SetStreamSelection(stream_index(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0), true)?;
         }
-        if audio {
+        if streams.audio {
             reader.SetStreamSelection(stream_index(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0), true)?;
         }
         Ok(())

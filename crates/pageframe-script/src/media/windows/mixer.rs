@@ -168,6 +168,7 @@ pub(super) fn attach(track: &Arc<Track>) {
         Ok(_) => mixer.running = true,
         Err(error) => {
             mixer.tracks.pop();
+            drop(mixer);
             tracing::warn!(%error, "Could not start media audio mixer");
         }
     }

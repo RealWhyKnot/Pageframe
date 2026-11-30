@@ -14,6 +14,7 @@ use boa_engine::{Context, JsNativeError, JsResult, JsString, js_string};
 use pageframe_dom::{CssRuleInfo, CssomError, NodeId};
 
 use super::{dom_ctx, dom_exception, js_str, node_id_of_value, node_wrapper, to_rust_string};
+use crate::convert::{saturate, to_f64};
 
 pub(crate) fn register(context: &mut Context) {
     let fns: &[(&str, usize, super::NativeFnPtr)] = &[
@@ -76,21 +77,17 @@ fn path_arg(args: &[JsValue], index: usize, context: &mut Context) -> JsResult<V
         return Ok(Vec::new());
     };
     let array = JsArray::from_object(obj)?;
-    let len = array.length(context)?;
-    let mut path = Vec::with_capacity(len as usize);
-    for i in 0..len {
-        let n = array.get(i, context)?.to_number(context)?;
-        path.push(n.max(0.0) as usize);
+    let length = array.length(context)?;
+    let mut path = Vec::with_capacity(usize::try_from(length).unwrap_or_default());
+    for position in 0..length {
+        let number = array.get(position, context)?.to_number(context)?;
+        path.push(saturate(number));
     }
     Ok(path)
 }
 
 fn index_arg(args: &[JsValue], index: usize, context: &mut Context) -> JsResult<usize> {
-    let n = arg(args, index).to_number(context)?;
-    if n.is_nan() {
-        return Ok(0);
-    }
-    Ok(n.max(0.0) as usize)
+    Ok(saturate(arg(args, index).to_number(context)?))
 }
 
 fn string_arg(args: &[JsValue], index: usize, context: &mut Context) -> JsResult<String> {
@@ -104,10 +101,10 @@ fn cssom_error(err: CssomError, context: &mut Context, what: &str) -> boa_engine
 fn owner_nodes(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let owners: Vec<NodeId> = ctx.doc.borrow().stylesheet_owner_nodes().collect();
-    let wrappers: Vec<JsValue> = owners
-        .into_iter()
-        .map(|node_id| node_wrapper(&ctx, node_id, context).into())
-        .collect();
+    let mut wrappers: Vec<JsValue> = Vec::new();
+    for node_id in owners {
+        wrappers.push(node_wrapper(&ctx, node_id, context).into());
+    }
     Ok(JsArray::from_iter(wrappers, context).into())
 }
 
@@ -122,7 +119,7 @@ fn node_has_stylesheet(_: &JsValue, args: &[JsValue], context: &mut Context) -> 
 fn stylesheet_generation(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let generation = ctx.doc.borrow().stylesheet_generation();
-    Ok(JsValue::from(generation as f64))
+    Ok(JsValue::from(to_f64(generation)))
 }
 
 fn sheet_disabled(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
@@ -149,12 +146,12 @@ fn rule_count(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<
     let path = path_arg(args, 1, context)?;
     let count = ctx.doc.borrow().stylesheet_rule_count(node_id, &path);
     Ok(match count {
-        Some(count) => JsValue::from(count as f64),
+        Some(count) => JsValue::from(to_f64(count)),
         None => JsValue::from(-1),
     })
 }
 
-fn rule_info_object(info: CssRuleInfo, context: &mut Context) -> JsValue {
+fn rule_info_object(info: &CssRuleInfo, context: &mut Context) -> JsValue {
     let mut attrs = ObjectInitializer::new(context);
     for (name, value) in &info.attributes {
         attrs.property(JsString::from(*name), js_str(value), Attribute::all());
@@ -197,7 +194,7 @@ fn rule_info(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<J
     let path = path_arg(args, 1, context)?;
     let info = ctx.doc.borrow().stylesheet_rule_info(node_id, &path);
     Ok(match info {
-        Some(info) => rule_info_object(info, context),
+        Some(info) => rule_info_object(&info, context),
         None => JsValue::null(),
     })
 }
@@ -213,7 +210,7 @@ fn insert_rule(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult
         .borrow_mut()
         .stylesheet_insert_rule(node_id, &path, &rule, index);
     match result {
-        Ok(index) => Ok(JsValue::from(index as f64)),
+        Ok(index) => Ok(JsValue::from(to_f64(index))),
         Err(err) => Err(cssom_error(
             err,
             context,

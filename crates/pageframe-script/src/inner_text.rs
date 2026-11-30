@@ -190,10 +190,10 @@ impl InnerTextCollector {
 
         let mut cached_brush: Option<(NodeId, bool)> = None;
         let mut include = |brush: &TextBrush| -> bool {
-            if let Some((id, included)) = cached_brush {
-                if id == brush.id {
-                    return included;
-                }
+            if let Some((id, included)) = cached_brush
+                && id == brush.id
+            {
+                return included;
             }
             let node = root.with(brush.id);
             let included = !is_generated_pseudo(node)

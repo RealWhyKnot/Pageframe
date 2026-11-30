@@ -15,8 +15,11 @@ fn page(base: &str, html: &str) -> ScriptDocument {
 
 fn text_of(doc: &ScriptDocument) -> String {
     let inner = doc.inner();
-    let id = inner.query_selector("#out").unwrap().unwrap();
-    inner.get_node(id).unwrap().text_content()
+    let id = inner
+        .query_selector("#out")
+        .expect("selector parses")
+        .expect("#out exists");
+    inner.get_node(id).expect("node exists").text_content()
 }
 
 fn pump(doc: &mut ScriptDocument) -> String {

@@ -27,10 +27,9 @@
 //! doc.execute_scripts();
 //! ```
 
-#![allow(clippy::collapsible_if)]
-
 mod canvas;
 mod clock;
+mod convert;
 mod cookies;
 mod document;
 mod dom;
