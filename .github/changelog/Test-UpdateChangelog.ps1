@@ -95,7 +95,7 @@ _No notable changes yet._
     if ($LASTEXITCODE -ne 0) { throw "Update-Changelog Append failed with exit code $LASTEXITCODE" }
 
     $changelog = [System.IO.File]::ReadAllText((Join-Path $TempRoot 'CHANGELOG.md'), $Utf8NoBom)
-    Assert-IncludedText -Text $changelog -Expected '### Added'
+    Assert-IncludedText -Text $changelog -Expected "### Added`n`n- "
     Assert-IncludedText -Text $changelog -Expected '**mesh:** Test changelog append'
 
     Save-TestChange -Path 'src.txt' -Content "bang`n" -Subject 'feat(api)!: drop the old paint call'
