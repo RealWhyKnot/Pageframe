@@ -1,5 +1,6 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
 use pageframe_dom::{Document, DocumentConfig};
@@ -467,6 +468,9 @@ fn a_stalled_host_does_not_block_requests_to_another_host() {
         .recv_timeout(Duration::from_secs(5))
         .expect("the second host answers while the first one stalls");
     assert_eq!(result, Ok("/fast".to_string()));
-    assert!(stalled_outcomes.try_recv().is_err());
+    assert!(matches!(
+        stalled_outcomes.try_recv(),
+        Err(TryRecvError::Empty)
+    ));
     drop(stalled);
 }

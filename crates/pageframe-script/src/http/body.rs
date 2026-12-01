@@ -468,6 +468,12 @@ mod tests {
         let pool = ConnectionPool::with_ttl(Duration::from_millis(50));
         pool.put(("127.0.0.1".to_string(), port), Arc::new(client));
         assert_eq!(server.read(&mut [0]).unwrap(), 0);
-        assert!(pool.lock().connections.is_empty());
+        let remaining: Vec<_> = pool
+            .lock()
+            .connections
+            .iter()
+            .map(|connection| connection.origin.clone())
+            .collect();
+        assert_eq!(remaining, []);
     }
 }

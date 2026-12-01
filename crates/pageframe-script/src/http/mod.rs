@@ -636,7 +636,7 @@ impl ScriptFetcher for HttpClient {
 
 #[cfg(test)]
 mod tests {
-    use super::{HttpClient, HttpRequest, TrackedSocket};
+    use super::{FetchError, HttpClient, HttpRequest, TrackedSocket};
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     use std::sync::Weak;
@@ -683,6 +683,13 @@ mod tests {
         let error = HttpClient::new()
             .request(&HttpRequest::get(url))
             .unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                FetchError::Io(cause) if cause.kind() == std::io::ErrorKind::UnexpectedEof
+            ),
+            "{error}"
+        );
         assert!(
             error
                 .to_string()
