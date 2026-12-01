@@ -227,7 +227,7 @@ fn frame_spans(rect: Rect, width: Vec2, radius: Vec2) -> (Pixels, Pixels) {
         } else {
             1.0
         };
-        let y = row + 0.5;
+        let sample_y = row + 0.5;
         let push = |out: &mut Pixels, start: f64, end: f64| {
             if end > start {
                 out.push(Span {
@@ -238,11 +238,11 @@ fn frame_spans(rect: Rect, width: Vec2, radius: Vec2) -> (Pixels, Pixels) {
                 });
             }
         };
-        if let Some((start, end)) = rrect_columns(centre, radius, y) {
+        if let Some((start, end)) = rrect_columns(centre, radius, sample_y) {
             push(&mut fill, start, end);
         }
-        if let Some((start, end)) = rrect_columns(rect, outer_radius, y) {
-            match rrect_columns(inner, inner_radius, y) {
+        if let Some((start, end)) = rrect_columns(rect, outer_radius, sample_y) {
+            match rrect_columns(inner, inner_radius, sample_y) {
                 Some((hole_start, hole_end)) => {
                     push(&mut stroke, start, hole_start.max(start));
                     push(&mut stroke, hole_end.min(end), end);
@@ -255,8 +255,8 @@ fn frame_spans(rect: Rect, width: Vec2, radius: Vec2) -> (Pixels, Pixels) {
     (fill, stroke)
 }
 
-fn rrect_columns(rect: Rect, radius: Vec2, y: f64) -> Option<(f64, f64)> {
-    if rect.width() <= 0.0 || rect.height() <= 0.0 || y < rect.y0 || y >= rect.y1 {
+fn rrect_columns(rect: Rect, radius: Vec2, sample_y: f64) -> Option<(f64, f64)> {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 || sample_y < rect.y0 || sample_y >= rect.y1 {
         return None;
     }
     let fit = (rect.width() / (2.0 * radius.x))
@@ -264,10 +264,10 @@ fn rrect_columns(rect: Rect, radius: Vec2, y: f64) -> Option<(f64, f64)> {
         .min(1.0);
     let rx = radius.x * fit;
     let ry = radius.y * fit;
-    let dy = if y < rect.y0 + ry {
-        rect.y0 + ry - y
-    } else if y > rect.y1 - ry {
-        y - (rect.y1 - ry)
+    let dy = if sample_y < rect.y0 + ry {
+        rect.y0 + ry - sample_y
+    } else if sample_y > rect.y1 - ry {
+        sample_y - (rect.y1 - ry)
     } else {
         0.0
     };
@@ -351,12 +351,12 @@ mod tests {
         let mut rows = Vec::new();
         let mut row = rect.y0.floor();
         while row < rect.y1.ceil() {
-            let y = row + 0.5;
-            if let Some((start, end)) = rrect_columns(centre, radius, y) {
+            let sample_y = row + 0.5;
+            if let Some((start, end)) = rrect_columns(centre, radius, sample_y) {
                 rows.push((row, start, end));
             }
-            if let Some((start, end)) = rrect_columns(rect, outer_radius, y) {
-                match rrect_columns(inner, inner_radius, y) {
+            if let Some((start, end)) = rrect_columns(rect, outer_radius, sample_y) {
+                match rrect_columns(inner, inner_radius, sample_y) {
                     Some((hole_start, hole_end)) => {
                         rows.push((row, start, hole_start.max(start)));
                         rows.push((row, hole_end.min(end), end));
@@ -383,12 +383,27 @@ mod tests {
     #[test]
     fn merged_spans_cover_the_same_pixels_as_row_by_row_spans() {
         for (rect, width, radius) in [
-            (Rect::new(10.0, 20.0, 70.0, 60.0), 1.0, 2.0),
-            (Rect::new(0.0, 0.0, 300.0, 18.0), 1.0, 2.0),
-            (Rect::new(4.0, 7.0, 90.0, 400.0), 3.0, 6.0),
-            (Rect::new(0.0, 0.0, 40.0, 4.0), 1.0, 2.0),
+            (Rect::new(10.0, 20.0, 70.0, 60.0), (1.0, 1.0), (2.0, 2.0)),
+            (Rect::new(0.0, 0.0, 300.0, 18.0), (1.0, 1.0), (2.0, 2.0)),
+            (Rect::new(4.0, 7.0, 90.0, 400.0), (3.0, 3.0), (6.0, 6.0)),
+            (Rect::new(0.0, 0.0, 40.0, 4.0), (1.0, 1.0), (2.0, 2.0)),
+            (Rect::new(3.25, 5.5, 81.75, 147.3), (1.5, 1.5), (2.75, 2.75)),
+            (Rect::new(0.4, 0.6, 64.2, 220.9), (2.5, 0.75), (3.3, 7.6)),
+            (Rect::new(0.0, 0.0, 120.0, 300.0), (1.0, 1.0), (8.0, 30.0)),
+            (Rect::new(5.0, 5.0, 205.0, 95.0), (2.0, 2.0), (40.0, 6.0)),
+            (Rect::new(2.0, 3.0, 50.0, 200.0), (1.0, 1.0), (0.0, 0.0)),
+            (Rect::new(1.5, 2.5, 60.5, 180.5), (0.5, 0.5), (0.0, 0.0)),
+            (Rect::new(0.0, 0.0, 30.0, 120.0), (1.0, 1.0), (50.0, 80.0)),
+            (
+                Rect::new(0.25, 0.75, 18.5, 90.25),
+                (2.0, 1.0),
+                (500.0, 500.0),
+            ),
+            (Rect::new(0.0, 0.0, 10.0, 60.0), (12.0, 9.0), (2.0, 2.0)),
+            (Rect::new(0.5, 0.5, 6.5, 40.5), (20.0, 20.0), (0.0, 0.0)),
         ] {
-            let (width, radius) = (Vec2::new(width, width), Vec2::new(radius, radius));
+            let width = Vec2::new(width.0, width.1);
+            let radius = Vec2::new(radius.0, radius.1);
             let (fill, stroke) = frame_spans(rect, width, radius);
             let mut merged = expand(&fill);
             merged.extend(expand(&stroke));
