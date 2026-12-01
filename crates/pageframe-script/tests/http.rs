@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use pageframe_dom::{Document, DocumentConfig};
 use pageframe_script::{HttpClient, HttpRequest, ScriptDocument};
+use pageframe_traits::net::{Bytes, NetHandler, NetProvider, Request};
 use url::Url;
 
 struct Received {
@@ -430,4 +431,42 @@ fn concurrent_fetches_complete_through_the_worker_pool() {
     "#,
     );
     assert_eq!(pump_until(&mut doc, "#result"), "true");
+}
+
+struct Outcome(std::sync::mpsc::Sender<Result<String, String>>);
+
+impl NetHandler for Outcome {
+    fn bytes(self: Box<Self>, _: String, bytes: Bytes) {
+        let _ = self
+            .0
+            .send(Ok(String::from_utf8_lossy(&bytes).into_owned()));
+    }
+
+    fn error(self: Box<Self>, _: String, error: String) {
+        let _ = self.0.send(Err(error));
+    }
+}
+
+#[test]
+fn a_stalled_host_does_not_block_requests_to_another_host() {
+    let stalled = TcpListener::bind("127.0.0.1:0").expect("loopback bind");
+    let stalled_port = stalled.local_addr().expect("bound address").port();
+    let client = HttpClient::new().with_read_timeout(Duration::from_secs(30));
+    let (stalled_sender, stalled_outcomes) = std::sync::mpsc::channel();
+    for index in 0..24 {
+        let url = Url::parse(&format!("http://127.0.0.1:{stalled_port}/{index}"))
+            .expect("loopback URL parses");
+        let handler = Box::new(Outcome(stalled_sender.clone()));
+        client.fetch(0, Request::get(url), handler);
+    }
+    let base = serve(|request| reply("200 OK", "", &request.path));
+    let (sender, outcome) = std::sync::mpsc::channel();
+    let url = base.join("fast").expect("relative URL parses");
+    client.fetch(0, Request::get(url), Box::new(Outcome(sender)));
+    let result = outcome
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the second host answers while the first one stalls");
+    assert_eq!(result, Ok("/fast".to_string()));
+    assert!(stalled_outcomes.try_recv().is_err());
+    drop(stalled);
 }

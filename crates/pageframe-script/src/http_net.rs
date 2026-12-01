@@ -1,4 +1,5 @@
 use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -8,28 +9,47 @@ use crate::fetch::{FetchError, read_local_file};
 use crate::http::{HttpClient, HttpRequest};
 
 const WORKER_COUNT: usize = 16;
-const REQUEST_QUEUE: usize = 1024;
 type Job = Box<dyn FnOnce() + Send>;
 
+struct Pool {
+    jobs: SyncSender<Job>,
+    idle: Arc<AtomicUsize>,
+}
+
 pub(crate) fn enqueue(job: impl FnOnce() + Send + 'static) -> io::Result<()> {
-    static WORKERS: OnceLock<io::Result<SyncSender<Job>>> = OnceLock::new();
-    let workers = WORKERS
+    static POOL: OnceLock<io::Result<Pool>> = OnceLock::new();
+    let pool = POOL
         .get_or_init(start_workers)
         .as_ref()
         .map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
-    workers
-        .try_send(Box::new(job))
-        .map_err(|error| match error {
+    let reserved = pool
+        .idle
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |idle| {
+            idle.checked_sub(1)
+        })
+        .is_ok();
+    if !reserved {
+        return std::thread::Builder::new()
+            .name("pageframe-http-overflow".to_string())
+            .spawn(job)
+            .map(drop);
+    }
+    pool.jobs.try_send(Box::new(job)).map_err(|error| {
+        pool.idle.fetch_add(1, Ordering::AcqRel);
+        match error {
             TrySendError::Full(_) => io::Error::other("the HTTP request queue is full"),
             TrySendError::Disconnected(_) => io::Error::other("HTTP workers stopped"),
-        })
+        }
+    })
 }
 
-fn start_workers() -> io::Result<SyncSender<Job>> {
-    let (sender, receiver) = sync_channel::<Job>(REQUEST_QUEUE);
+fn start_workers() -> io::Result<Pool> {
+    let (jobs, receiver) = sync_channel::<Job>(WORKER_COUNT);
     let receiver = Arc::new(Mutex::new(receiver));
+    let idle = Arc::new(AtomicUsize::new(0));
     for index in 0..WORKER_COUNT {
         let receiver = Arc::clone(&receiver);
+        let worker_idle = Arc::clone(&idle);
         let result = std::thread::Builder::new()
             .name(format!("pageframe-http-{index}"))
             .spawn(move || {
@@ -40,6 +60,7 @@ fn start_workers() -> io::Result<SyncSender<Job>> {
                         .recv();
                     let Ok(job) = job else { return };
                     job();
+                    worker_idle.fetch_add(1, Ordering::AcqRel);
                 }
             });
         if let Err(error) = result {
@@ -49,8 +70,9 @@ fn start_workers() -> io::Result<SyncSender<Job>> {
             tracing::warn!(%error, index, "Could not start another HTTP worker");
             break;
         }
+        idle.fetch_add(1, Ordering::AcqRel);
     }
-    Ok(sender)
+    Ok(Pool { jobs, idle })
 }
 
 fn local_bytes(url: &url::Url) -> Result<Vec<u8>, FetchError> {
