@@ -1,78 +1,99 @@
+use std::collections::VecDeque;
 use std::io;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use pageframe_traits::net::{Body, Bytes, NetHandler, NetProvider, Request};
 
 use crate::fetch::{FetchError, read_local_file};
 use crate::http::{HttpClient, HttpRequest};
 
-const WORKER_COUNT: usize = 16;
+const RESIDENT_WORKERS: usize = 16;
+const WORKER_LIMIT: usize = 64;
+const QUEUE_LIMIT: usize = 1024;
 type Job = Box<dyn FnOnce() + Send>;
 
 struct Pool {
-    jobs: SyncSender<Job>,
-    idle: Arc<AtomicUsize>,
+    state: Mutex<PoolState>,
+    ready: Condvar,
+}
+
+struct PoolState {
+    jobs: VecDeque<Job>,
+    workers: usize,
+    idle: usize,
+}
+
+static POOL: Pool = Pool {
+    state: Mutex::new(PoolState {
+        jobs: VecDeque::new(),
+        workers: 0,
+        idle: 0,
+    }),
+    ready: Condvar::new(),
+};
+
+impl Pool {
+    fn state(&self) -> MutexGuard<'_, PoolState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 pub(crate) fn enqueue(job: impl FnOnce() + Send + 'static) -> io::Result<()> {
-    static POOL: OnceLock<io::Result<Pool>> = OnceLock::new();
-    let pool = POOL
-        .get_or_init(start_workers)
-        .as_ref()
-        .map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
-    let reserved = pool
-        .idle
-        .try_update(Ordering::AcqRel, Ordering::Acquire, |idle| {
-            idle.checked_sub(1)
-        })
-        .is_ok();
-    if !reserved {
-        return std::thread::Builder::new()
-            .name("pageframe-http-overflow".to_string())
-            .spawn(job)
-            .map(drop);
-    }
-    pool.jobs.try_send(Box::new(job)).map_err(|error| {
-        pool.idle.fetch_add(1, Ordering::AcqRel);
-        match error {
-            TrySendError::Full(_) => io::Error::other("the HTTP request queue is full"),
-            TrySendError::Disconnected(_) => io::Error::other("HTTP workers stopped"),
+    let index = {
+        let mut state = POOL.state();
+        if state.jobs.len() >= QUEUE_LIMIT {
+            return Err(io::Error::other("the HTTP request queue is full"));
         }
-    })
+        state.jobs.push_back(Box::new(job));
+        if state.idle > 0 {
+            POOL.ready.notify_one();
+        }
+        if state.jobs.len() <= state.idle || state.workers >= WORKER_LIMIT {
+            return Ok(());
+        }
+        state.workers += 1;
+        state.workers
+    };
+    let spawned = std::thread::Builder::new()
+        .name(format!("pageframe-http-{index}"))
+        .spawn(|| work(&POOL));
+    let Err(error) = spawned else {
+        return Ok(());
+    };
+    let mut state = POOL.state();
+    state.workers -= 1;
+    let workers = state.workers;
+    if workers == 0 {
+        state.jobs.pop_back();
+        return Err(error);
+    }
+    drop(state);
+    tracing::warn!(%error, workers, "Could not start another HTTP worker");
+    Ok(())
 }
 
-fn start_workers() -> io::Result<Pool> {
-    let (jobs, receiver) = sync_channel::<Job>(WORKER_COUNT);
-    let receiver = Arc::new(Mutex::new(receiver));
-    let idle = Arc::new(AtomicUsize::new(0));
-    for index in 0..WORKER_COUNT {
-        let receiver = Arc::clone(&receiver);
-        let worker_idle = Arc::clone(&idle);
-        let result = std::thread::Builder::new()
-            .name(format!("pageframe-http-{index}"))
-            .spawn(move || {
-                loop {
-                    let job = receiver
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .recv();
-                    let Ok(job) = job else { return };
-                    job();
-                    worker_idle.fetch_add(1, Ordering::AcqRel);
-                }
-            });
-        if let Err(error) = result {
-            if index == 0 {
-                return Err(error);
+fn work(pool: &Pool) {
+    let mut state = pool.state();
+    loop {
+        if let Some(job) = state.jobs.pop_front() {
+            drop(state);
+            if catch_unwind(AssertUnwindSafe(job)).is_err() {
+                tracing::warn!("An HTTP request panicked");
             }
-            tracing::warn!(%error, index, "Could not start another HTTP worker");
-            break;
+            state = pool.state();
+        } else if state.workers > RESIDENT_WORKERS {
+            state.workers -= 1;
+            return;
+        } else {
+            state.idle += 1;
+            state = pool
+                .ready
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+            state.idle -= 1;
         }
-        idle.fetch_add(1, Ordering::AcqRel);
     }
-    Ok(Pool { jobs, idle })
 }
 
 fn local_bytes(url: &url::Url) -> Result<Vec<u8>, FetchError> {
@@ -162,6 +183,39 @@ impl NetProvider for HttpClient {
                 url.to_string(),
                 format!("could not schedule a request to load {url}: {error}"),
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::RwLock;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn busy_pool_queues_work_past_the_worker_limit() {
+        let gate = Arc::new(RwLock::new(()));
+        let closed = gate.write().expect("close the gate");
+        let (done, finished) = channel();
+        let total = WORKER_LIMIT + 8;
+        for _ in 0..total {
+            let gate = Arc::clone(&gate);
+            let done = done.clone();
+            enqueue(move || {
+                drop(gate.read());
+                let _ = done.send(());
+            })
+            .expect("queue blocked work");
+        }
+        assert!(POOL.state().workers <= WORKER_LIMIT);
+        drop(closed);
+        for _ in 0..total {
+            finished
+                .recv_timeout(Duration::from_secs(30))
+                .expect("queued work runs once workers free up");
         }
     }
 }
