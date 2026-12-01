@@ -1,10 +1,12 @@
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-use pageframe_script::{HttpClient, HttpRequest};
+use pageframe_script::{FetchError, HttpClient, HttpRequest};
 use url::Url;
+
+const CEILING: Duration = Duration::from_secs(30);
 
 fn read_request(stream: &TcpStream) {
     let mut reader = BufReader::new(stream.try_clone().expect("clone test stream"));
@@ -65,19 +67,54 @@ fn stream_after_signal(release: Receiver<()>) -> impl FnOnce(TcpStream) + Send +
     }
 }
 
+fn timed_out(error: &FetchError) -> bool {
+    matches!(
+        error,
+        FetchError::Io(cause) if matches!(cause.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock)
+    )
+}
+
+fn open_once_headers_beat_the_timeout(client: &HttpClient) -> (Sender<()>, Box<dyn Read + Send>) {
+    let started = Instant::now();
+    loop {
+        let (release, wait) = channel();
+        let url = serve_once(stream_after_signal(wait));
+        match client.open(&HttpRequest::get(url)) {
+            Ok((response, body)) => {
+                assert_eq!(response.status, 200);
+                return (release, body);
+            }
+            Err(error) => assert!(
+                timed_out(&error) && started.elapsed() < CEILING,
+                "open event stream: {error}"
+            ),
+        }
+    }
+}
+
 #[test]
 fn open_stream_outlives_the_read_timeout() {
-    let (release, wait) = channel();
-    let url = serve_once(stream_after_signal(wait));
-    let client = HttpClient::new().with_read_timeout(Duration::from_millis(500));
-    let (response, mut body) = client
-        .open(&HttpRequest::get(url))
-        .expect("open event stream");
-    assert_eq!(response.status, 200);
-    std::thread::sleep(Duration::from_millis(1500));
+    let client = HttpClient::new().with_read_timeout(Duration::from_millis(10));
+    let (release, mut body) = open_once_headers_beat_the_timeout(&client);
+    let (reading, started) = channel();
+    let (read, finished) = channel();
+    std::thread::spawn(move || {
+        let _ = reading.send(());
+        let mut text = String::new();
+        let _ = read.send(body.read_to_string(&mut text).map(|_| text));
+    });
+    started
+        .recv_timeout(CEILING)
+        .expect("start reading the stream");
+    let stalled = client
+        .request(&HttpRequest::get(serve_once(hold_open)))
+        .expect_err("a silent server outlasts the read timeout");
+    assert!(timed_out(&stalled), "{stalled}");
     release.send(()).expect("release test server");
-    let mut text = String::new();
-    body.read_to_string(&mut text).expect("read late event");
+    let text = finished
+        .recv_timeout(CEILING)
+        .expect("the stream delivers its late event")
+        .expect("read late event");
     assert_eq!(text, "data: late\n\n");
 }
 

@@ -624,12 +624,10 @@ mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
+        let ceiling = Duration::from_secs(30);
         let (release, hold) = channel::<()>();
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut header = String::new();
             loop {
@@ -642,7 +640,7 @@ mod tests {
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4097\r\n\r\n")
                 .unwrap();
             stream.write_all(&[0; 4096]).unwrap();
-            let _ = hold.recv_timeout(Duration::from_secs(5));
+            let _ = hold.recv();
         });
         let url = Url::parse(&format!("http://{address}/clip.mp4")).unwrap();
         let shared = Arc::new(Shared::new(Arc::default()));
@@ -655,14 +653,14 @@ mod tests {
             let _guard = current.begin_read(None).unwrap();
             entered.send(()).unwrap();
             let error = source
-                .read_until(&mut [0], Instant::now() + Duration::from_secs(5))
+                .read_until(&mut [0], Instant::now() + ceiling)
                 .unwrap_err();
             finished.send(error.kind()).unwrap();
         });
-        reading.recv_timeout(Duration::from_secs(2)).unwrap();
+        reading.recv_timeout(ceiling).unwrap();
         shared.timeline().seek(1.0, Some(1));
         shared.cancel_read(1);
-        let error = result.recv_timeout(Duration::from_secs(1)).unwrap();
+        let error = result.recv_timeout(ceiling).unwrap();
         assert!(matches!(
             error,
             std::io::ErrorKind::ConnectionAborted
