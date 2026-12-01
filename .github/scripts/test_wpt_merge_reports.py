@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Tests for wpt_merge_reports.py. Run with `python3 -m unittest discover .github/scripts`."""
 
 import unittest
 

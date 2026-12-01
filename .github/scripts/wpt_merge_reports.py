@@ -1,9 +1,4 @@
 #!/usr/bin/env python3
-"""Merge the wptreport.json files written by each WPT shard into one report.
-
-The merged report spans the earliest start to the latest end, keeps the first
-shard's run_info and lists every result once, sorted by test.
-"""
 
 import argparse
 import json

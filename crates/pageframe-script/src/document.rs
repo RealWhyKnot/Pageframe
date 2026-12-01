@@ -351,7 +351,6 @@ impl ScriptDocument {
             if let Some(element) = node.element_data()
                 && element.name.local == pageframe_dom::local_name!("script")
             {
-                // Skip non-JavaScript script types (e.g. JSON data blocks)
                 let script_type = element
                     .attr(pageframe_dom::local_name!("type"))
                     .unwrap_or("")
