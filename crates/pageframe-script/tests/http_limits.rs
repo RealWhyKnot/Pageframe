@@ -69,12 +69,12 @@ fn stream_after_signal(release: Receiver<()>) -> impl FnOnce(TcpStream) + Send +
 fn open_stream_outlives_the_read_timeout() {
     let (release, wait) = channel();
     let url = serve_once(stream_after_signal(wait));
-    let client = HttpClient::new().with_read_timeout(Duration::from_millis(100));
+    let client = HttpClient::new().with_read_timeout(Duration::from_millis(500));
     let (response, mut body) = client
         .open(&HttpRequest::get(url))
         .expect("open event stream");
     assert_eq!(response.status, 200);
-    std::thread::sleep(Duration::from_millis(400));
+    std::thread::sleep(Duration::from_millis(1500));
     release.send(()).expect("release test server");
     let mut text = String::new();
     body.read_to_string(&mut text).expect("read late event");
