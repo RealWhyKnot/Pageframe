@@ -666,4 +666,29 @@ mod tests {
         assert_eq!(stream.read_timeout().unwrap(), None);
         server.join().unwrap();
     }
+
+    #[test]
+    fn a_server_closing_before_headers_gets_a_clear_error() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() != 0 && line != "\r\n" {
+                line.clear();
+            }
+        });
+        let url = Url::parse(&format!("http://{address}/")).unwrap();
+        let error = HttpClient::new()
+            .request(&HttpRequest::get(url))
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("connection closed while reading response headers"),
+            "{error}"
+        );
+        server.join().unwrap();
+    }
 }

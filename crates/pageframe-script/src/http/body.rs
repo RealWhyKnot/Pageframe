@@ -1,6 +1,6 @@
 use std::io::{self, BufRead, BufReader, Read};
 use std::net::TcpStream;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use super::{FetchError, HttpRequest, HttpResponse, SharedStream, TrackedSocket};
@@ -19,44 +19,115 @@ struct IdleConnection {
     since: Instant,
 }
 
-#[derive(Clone, Default)]
-pub(super) struct ConnectionPool(Arc<Mutex<Vec<IdleConnection>>>);
+#[derive(Default)]
+struct Idle {
+    connections: Vec<IdleConnection>,
+    reaping: bool,
+}
+
+#[derive(Clone)]
+pub(super) struct ConnectionPool {
+    idle: Arc<Mutex<Idle>>,
+    ttl: Duration,
+}
+
+impl Default for ConnectionPool {
+    fn default() -> Self {
+        Self::with_ttl(IDLE_TTL)
+    }
+}
 
 impl ConnectionPool {
+    fn with_ttl(ttl: Duration) -> Self {
+        Self {
+            idle: Arc::default(),
+            ttl,
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Idle> {
+        self.idle.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(super) fn take(&self, host: &str, port: u16) -> Option<Arc<TcpStream>> {
-        let mut idle = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        idle.retain(|connection| connection.since.elapsed() < IDLE_TTL);
+        let mut idle = self.lock();
+        let ttl = self.ttl;
+        idle.connections
+            .retain(|connection| connection.since.elapsed() < ttl);
         let index = idle
+            .connections
             .iter()
             .rposition(|connection| connection.origin.0 == host && connection.origin.1 == port)?;
-        Some(idle.swap_remove(index).stream)
+        Some(idle.connections.swap_remove(index).stream)
     }
 
     fn put(&self, origin: Origin, stream: Arc<TcpStream>) {
-        let mut idle = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        idle.retain(|connection| connection.since.elapsed() < IDLE_TTL);
-        let mut matching = idle
+        let mut idle = self.lock();
+        let ttl = self.ttl;
+        let connections = &mut idle.connections;
+        connections.retain(|connection| connection.since.elapsed() < ttl);
+        let mut matching = connections
             .iter()
             .enumerate()
             .filter(|(_, connection)| connection.origin == origin);
         if let Some((first, _)) = matching.next()
             && matching.count() >= MAX_IDLE_PER_ORIGIN - 1
         {
-            idle.swap_remove(first);
+            connections.swap_remove(first);
         }
-        if idle.len() >= MAX_IDLE
-            && let Some((oldest, _)) = idle
+        if connections.len() >= MAX_IDLE
+            && let Some((oldest, _)) = connections
                 .iter()
                 .enumerate()
                 .min_by_key(|(_, connection)| connection.since)
         {
-            idle.swap_remove(oldest);
+            connections.swap_remove(oldest);
         }
-        idle.push(IdleConnection {
+        connections.push(IdleConnection {
             origin,
             stream,
             since: Instant::now(),
         });
+        let start_reaper = !std::mem::replace(&mut idle.reaping, true);
+        drop(idle);
+        if start_reaper {
+            self.start_reaper();
+        }
+    }
+
+    fn start_reaper(&self) {
+        let idle = Arc::downgrade(&self.idle);
+        let ttl = self.ttl;
+        let spawned = std::thread::Builder::new()
+            .name("pageframe-http-idle".to_string())
+            .spawn(move || reap(&idle, ttl));
+        if let Err(error) = spawned {
+            tracing::warn!(%error, "Could not start the idle connection reaper");
+            self.lock().reaping = false;
+        }
+    }
+}
+
+fn reap(idle: &Weak<Mutex<Idle>>, ttl: Duration) {
+    loop {
+        let Some(idle) = idle.upgrade() else { return };
+        let wait = {
+            let mut idle = idle.lock().unwrap_or_else(PoisonError::into_inner);
+            idle.connections
+                .retain(|connection| connection.since.elapsed() < ttl);
+            let oldest = idle
+                .connections
+                .iter()
+                .map(|connection| connection.since)
+                .min();
+            if oldest.is_none() {
+                idle.reaping = false;
+            }
+            oldest
+        };
+        drop(idle);
+        let Some(oldest) = wait else { return };
+        std::thread::sleep(ttl.saturating_sub(oldest.elapsed()));
     }
 }
 
@@ -90,7 +161,7 @@ fn read_line(
         .map_err(FetchError::Io)?;
     *total += read;
     if read == 0 {
-        return Err(FetchError::Io(io::ErrorKind::UnexpectedEof.into()));
+        return Err(closed_before_headers());
     }
     if *total > MAX_HEADER_BYTES {
         return Err(FetchError::InvalidData(format!(
@@ -98,9 +169,16 @@ fn read_line(
         )));
     }
     if !line.ends_with('\n') {
-        return Err(FetchError::Io(io::ErrorKind::UnexpectedEof.into()));
+        return Err(closed_before_headers());
     }
     Ok(())
+}
+
+fn closed_before_headers() -> FetchError {
+    FetchError::Io(io::Error::new(
+        io::ErrorKind::UnexpectedEof,
+        "connection closed while reading response headers",
+    ))
 }
 
 pub(super) fn read_head(reader: &mut impl BufRead) -> Result<ResponseHead, FetchError> {
@@ -367,4 +445,29 @@ fn next_chunk(reader: &mut impl BufRead, needs_delimiter: bool) -> io::Result<u6
         }
     }
     Ok(size)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use super::ConnectionPool;
+
+    #[test]
+    fn idle_connections_close_after_the_ttl_without_another_request() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        server
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let pool = ConnectionPool::with_ttl(Duration::from_millis(50));
+        pool.put(("127.0.0.1".to_string(), port), Arc::new(client));
+        assert_eq!(server.read(&mut [0]).unwrap(), 0);
+        assert!(pool.lock().connections.is_empty());
+    }
 }
