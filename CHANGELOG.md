@@ -4,10 +4,24 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 
 ## Unreleased
 
+### Changed
+
+- **dom:** Share the Linux font substitute lookup (3af5da2)
+- **script:** Use the workspace lints (657b84d)
+- Speed up fetch and media playback (3c9f077)
+
 ### Fixed
 
 - Polish rendering and prepare public repo (309fd57)
 - Stabilize Windows CI, WPT, and Dependabot (d65d5a5)
 - Harden media, GPU present, rAF clock, and canvas (ec2cd2b)
+- **script:** Cap HTTP workers and queue the overflow (dff9ea0)
+- **script:** Reap idle sockets and name early closes (91881b4)
+- **script:** Run fetches beyond the pool when it is busy (6b3acc0)
+- **script:** Document unsafe blocks in media decoding (6267347)
+- **wpt:** Quarantine busy-wait tests, match paths natively (6ff8889)
+- **paint:** Merge straight rows of tall text field frames (ba06478)
+- **changelog:** Add blank line after section headings (db24506)
+- Use metric-compatible fonts on Linux (eeea6f9)
 
 ---
