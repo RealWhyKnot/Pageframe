@@ -1024,7 +1024,6 @@ pub struct RasterImageData {
     pub width: u32,
     /// The height of the image
     pub height: u32,
-    /// The raw image data in `format` layout
     pub data: Blob<u8>,
     pub format: PixelFormat,
     pub opaque: bool,

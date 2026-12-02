@@ -391,7 +391,6 @@ impl DocumentMutator<'_> {
 
         self.mutations_occurred |= node_is_in_document && needs_restyle;
         if !unchanged {
-            // If element is a CustomWidget, then Ccall attribute_changed on it
             #[cfg(feature = "custom-widget")]
             if let SpecialElementData::CustomWidget(widget_data) = &mut element.special_data {
                 let old_value = element.attrs.get(&name).as_ref().map(|attr| &*attr.value);
@@ -413,10 +412,6 @@ impl DocumentMutator<'_> {
         }
 
         if !unchanged {
-            // Focusability is cached on the element and comes from these
-            // attributes, so it has to follow a change to one of them: a widget
-            // that hands the focus around its own children - a menu, a grid -
-            // sets their tabindex after creating them.
             if name.local == local_name!("tabindex")
                 || name.local == local_name!("href")
                 || name.local == local_name!("disabled")

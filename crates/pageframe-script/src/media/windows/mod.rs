@@ -329,8 +329,7 @@ struct HighResTimer;
 
 impl HighResTimer {
     fn acquire() -> Option<Self> {
-        // SAFETY: `timeBeginPeriod(1)` requests 1ms timer resolution and is balanced by
-        // `timeEndPeriod(1)` in `Drop`.
+        // SAFETY: balanced by timeEndPeriod(1) in Drop.
         (unsafe { timeBeginPeriod(1) } == TIMERR_NOERROR).then_some(Self)
     }
 }
