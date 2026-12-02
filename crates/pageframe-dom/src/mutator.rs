@@ -339,15 +339,39 @@ impl DocumentMutator<'_> {
 
     pub fn set_attribute(&mut self, node_id: NodeId, name: QualName, value: &str) {
         let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
-        if node_is_in_document {
+        let Some(element) = self.doc.nodes[node_id].element_data() else {
+            return;
+        };
+        let unchanged = element
+            .attrs
+            .iter()
+            .find(|attr| attr.name == name)
+            .is_some_and(|attr| attr.value == value);
+        let state_changed = unchanged
+            && ((name.local == local_name!("value")
+                && element
+                    .text_input_data()
+                    .is_some_and(|input_data| input_data.value() != value))
+                || (element.name.local == local_name!("input")
+                    && name.local == local_name!("checked")
+                    && value
+                        .parse::<bool>()
+                        .ok()
+                        .zip(element.checkbox_input_checked())
+                        .is_some_and(|(next, cur)| next != cur)));
+        let needs_restyle = !unchanged || state_changed;
+
+        if node_is_in_document && needs_restyle {
             self.doc.snapshot_node(node_id, &name.local);
 
             self.restyle_for_attribute_change(node_id, &name.local);
-            self.doc
-                .restyle_siblings_for_nth_of_attr(node_id, &name.local, Some(value));
+            if !unchanged {
+                self.doc
+                    .restyle_siblings_for_nth_of_attr(node_id, &name.local, Some(value));
+            }
         }
 
-        if name.local == local_name!("id") && node_is_in_document {
+        if !unchanged && name.local == local_name!("id") && node_is_in_document {
             if let Some(old_id) = self.doc.nodes[node_id]
                 .element_data()
                 .map(|element| element.id.clone())
@@ -365,17 +389,19 @@ impl DocumentMutator<'_> {
             return;
         };
 
-        self.mutations_occurred |= node_is_in_document;
-        // If element is a CustomWidget, then Ccall attribute_changed on it
-        #[cfg(feature = "custom-widget")]
-        if let SpecialElementData::CustomWidget(widget_data) = &mut element.special_data {
-            let old_value = element.attrs.get(&name).as_ref().map(|attr| &*attr.value);
-            widget_data
-                .widget
-                .attribute_changed(&name.local, old_value, Some(value));
-        }
+        self.mutations_occurred |= node_is_in_document && needs_restyle;
+        if !unchanged {
+            // If element is a CustomWidget, then Ccall attribute_changed on it
+            #[cfg(feature = "custom-widget")]
+            if let SpecialElementData::CustomWidget(widget_data) = &mut element.special_data {
+                let old_value = element.attrs.get(&name).as_ref().map(|attr| &*attr.value);
+                widget_data
+                    .widget
+                    .attribute_changed(&name.local, old_value, Some(value));
+            }
 
-        element.attrs.set(name.clone(), value);
+            element.attrs.set(name.clone(), value);
+        }
         if node_is_in_document {
             devtools!(
                 self,
@@ -386,34 +412,38 @@ impl DocumentMutator<'_> {
             );
         }
 
-        // Focusability is cached on the element and comes from these
-        // attributes, so it has to follow a change to one of them: a widget
-        // that hands the focus around its own children - a menu, a grid -
-        // sets their tabindex after creating them.
-        if name.local == local_name!("tabindex")
-            || name.local == local_name!("href")
-            || name.local == local_name!("disabled")
-        {
-            element.flush_is_focussable();
-        }
+        if !unchanged {
+            // Focusability is cached on the element and comes from these
+            // attributes, so it has to follow a change to one of them: a widget
+            // that hands the focus around its own children - a menu, a grid -
+            // sets their tabindex after creating them.
+            if name.local == local_name!("tabindex")
+                || name.local == local_name!("href")
+                || name.local == local_name!("disabled")
+            {
+                element.flush_is_focussable();
+            }
 
-        if name.local == local_name!("href") {
-            element.flush_link_state();
-        }
+            if name.local == local_name!("href") {
+                element.flush_link_state();
+            }
 
-        if name.local == local_name!("open") {
-            element.flush_open_state();
+            if name.local == local_name!("open") {
+                element.flush_open_state();
+            }
         }
 
         let tag = &element.name.local;
         let attr = &name.local;
 
-        if *attr == local_name!("id") {
-            element.id = Some(Atom::from(value))
-        }
+        if !unchanged {
+            if *attr == local_name!("id") {
+                element.id = Some(Atom::from(value))
+            }
 
-        if *attr == local_name!("class") {
-            element.classes = crate::node::parse_classes(value);
+            if *attr == local_name!("class") {
+                element.classes = crate::node::parse_classes(value);
+            }
         }
 
         if *attr == local_name!("value") {
@@ -429,13 +459,17 @@ impl DocumentMutator<'_> {
         }
 
         if *attr == local_name!("style") {
-            element.flush_style_attribute(&self.doc.guard, &self.doc.url.url_extra_data());
-            node.set_restyle_hint(RestyleHint::RESTYLE_STYLE_ATTRIBUTE);
+            if !unchanged {
+                element.flush_style_attribute(&self.doc.guard, &self.doc.url.url_extra_data());
+                node.set_restyle_hint(RestyleHint::RESTYLE_STYLE_ATTRIBUTE);
+            }
             return;
         }
 
         if *attr == local_name!("disabled") && element.can_be_disabled() {
-            self.disabled_roots.push(node_id);
+            if !unchanged {
+                self.disabled_roots.push(node_id);
+            }
             return;
         }
 
@@ -460,22 +494,30 @@ impl DocumentMutator<'_> {
         }
 
         if (tag, attr) == tag_and_attr!("input", "checked") {
-            set_input_checked_state(element, value.to_string());
+            if !unchanged || element.checkbox_input_checked().is_some() {
+                set_input_checked_state(element, value.to_string());
+            }
         } else if (tag, attr) == tag_and_attr!("option", "selected") {
             self.picked_options.push(node_id);
         } else if (tag, attr) == tag_and_attr!("select", "multiple")
             || (tag, attr) == tag_and_attr!("select", "size")
             || (tag, attr) == tag_and_attr!("option", "disabled")
         {
-            self.selects_changed = true;
+            if !unchanged {
+                self.selects_changed = true;
+            }
         } else if (tag, attr) == tag_and_attr!("img", "src")
             || (tag, attr) == tag_and_attr!("video", "poster")
         {
+            self.mutations_occurred = true;
             self.load_image(node_id);
         } else if (tag, attr) == tag_and_attr!("img", "alt") {
-            node.clear_layout_cache();
-            node.insert_damage(ALL_DAMAGE);
+            if !unchanged {
+                node.clear_layout_cache();
+                node.insert_damage(ALL_DAMAGE);
+            }
         } else if (tag, attr) == tag_and_attr!("canvas", "src") {
+            self.mutations_occurred = true;
             self.load_custom_paint_src(node_id);
         } else if (tag, attr) == tag_and_attr!("link", "href")
             || (tag, attr) == tag_and_attr!("link", "rel")
@@ -3289,6 +3331,214 @@ mod test {
                 let new = div(m, &[("class", "a")]);
                 m.insert_nodes_before(ids[1], &[new]);
             },
+        );
+    }
+
+    #[test]
+    fn unchanged_attribute_short_circuits_restyle_and_dirty_marking() {
+        let mut doc = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        });
+        doc.add_user_agent_stylesheet(crate::UserAgentStylesheet::parse(
+            "html, div { display: block } [data-a='1'] { width: 100px }",
+        ));
+        let root_id = doc.root_node().id;
+        let (parent, child) = {
+            let mut m = doc.mutate();
+            let html = m.create_element(qual_name!("html"), vec![]);
+            m.append_children(root_id, &[html]);
+            let parent = div(&mut m, &[]);
+            let child = div(
+                &mut m,
+                &[
+                    ("data-a", "1"),
+                    ("data-foo", "bar"),
+                    ("aria-valuenow", "50"),
+                    ("style", "color: red"),
+                ],
+            );
+            m.append_children(parent, &[child]);
+            m.append_children(html, &[parent]);
+            (parent, child)
+        };
+        doc.resolve(0.0);
+        assert!(!doc.nodes[parent].has_dirty_descendants());
+        assert!(!doc.nodes[child].element_data().unwrap().has_snapshot);
+        assert!(
+            doc.nodes[child]
+                .try_stylo_element_data()
+                .unwrap()
+                .get()
+                .unwrap()
+                .hint
+                .is_empty()
+        );
+
+        {
+            let mut m = doc.mutate();
+            m.set_attribute(child, qual_name("data-a"), "1");
+            m.set_attribute(child, qual_name("data-foo"), "bar");
+            m.set_attribute(child, qual_name("aria-valuenow"), "50");
+            m.set_attribute(child, qual_name!("style"), "color: red");
+        }
+        assert!(!doc.nodes[parent].has_dirty_descendants());
+        assert!(!doc.nodes[child].element_data().unwrap().has_snapshot);
+        assert!(
+            doc.nodes[child]
+                .try_stylo_element_data()
+                .unwrap()
+                .get()
+                .unwrap()
+                .hint
+                .is_empty()
+        );
+
+        {
+            let mut m = doc.mutate();
+            m.set_attribute(child, qual_name("data-a"), "2");
+        }
+        assert!(doc.nodes[parent].has_dirty_descendants());
+        assert!(doc.nodes[child].element_data().unwrap().has_snapshot);
+        assert!(
+            !doc.nodes[child]
+                .try_stylo_element_data()
+                .unwrap()
+                .get()
+                .unwrap()
+                .hint
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn unchanged_value_attribute_resets_text_input_after_typing() {
+        let mut doc = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        });
+        doc.add_user_agent_stylesheet(crate::UserAgentStylesheet::parse(
+            "html, body { display: block } input { display: inline-block; width: 100px; height: 20px }",
+        ));
+        let root_id = doc.root_node().id;
+        let input = {
+            let mut m = doc.mutate();
+            let html = m.create_element(qual_name!("html"), vec![]);
+            let body = m.create_element(qual_name!("body"), vec![]);
+            let input = m.create_element(
+                qual_name!("input"),
+                vec![attr("type", "text"), attr("value", "")],
+            );
+            m.append_children(body, &[input]);
+            m.append_children(html, &[body]);
+            m.append_children(root_id, &[html]);
+            input
+        };
+        doc.resolve(0.0);
+
+        {
+            let font_ctx = doc.font_ctx.clone();
+            let mut font_ctx = font_ctx.lock().unwrap();
+            let input_data = doc.nodes[input]
+                .element_data_mut()
+                .unwrap()
+                .text_input_data_mut()
+                .unwrap();
+            input_data.set_text(&mut font_ctx, &mut doc.layout_ctx, "typed");
+        }
+        assert_eq!(
+            doc.nodes[input]
+                .element_data()
+                .unwrap()
+                .text_input_data()
+                .unwrap()
+                .value(),
+            "typed"
+        );
+
+        {
+            let mut m = doc.mutate();
+            m.set_attribute(input, qual_name!("value"), "");
+        }
+        assert_eq!(
+            doc.nodes[input]
+                .element_data()
+                .unwrap()
+                .text_input_data()
+                .unwrap()
+                .value(),
+            ""
+        );
+    }
+
+    #[test]
+    fn unchanged_checked_attribute_syncs_checkbox_after_toggle() {
+        let mut doc = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        });
+        doc.add_user_agent_stylesheet(crate::UserAgentStylesheet::parse(
+            "html, body { display: block } input { display: inline-block; width: 20px; height: 20px }",
+        ));
+        let root_id = doc.root_node().id;
+        let checkbox = {
+            let mut m = doc.mutate();
+            let html = m.create_element(qual_name!("html"), vec![]);
+            let body = m.create_element(qual_name!("body"), vec![]);
+            let checkbox = m.create_element(
+                qual_name!("input"),
+                vec![attr("type", "checkbox"), attr("checked", "true")],
+            );
+            m.append_children(body, &[checkbox]);
+            m.append_children(html, &[body]);
+            m.append_children(root_id, &[html]);
+            checkbox
+        };
+        doc.resolve(0.0);
+        assert_eq!(
+            doc.nodes[checkbox]
+                .element_data()
+                .unwrap()
+                .checkbox_input_checked(),
+            Some(true)
+        );
+        assert!(
+            doc.nodes[checkbox]
+                .element_state()
+                .contains(ElementState::CHECKED)
+        );
+
+        let toggled =
+            BaseDocument::toggle_checkbox(doc.nodes[checkbox].element_data_mut().unwrap());
+        assert!(!toggled);
+        assert_eq!(
+            doc.nodes[checkbox]
+                .element_data()
+                .unwrap()
+                .checkbox_input_checked(),
+            Some(false)
+        );
+        assert!(
+            !doc.nodes[checkbox]
+                .element_state()
+                .contains(ElementState::CHECKED)
+        );
+
+        {
+            let mut m = doc.mutate();
+            m.set_attribute(checkbox, qual_name!("checked"), "true");
+        }
+        assert_eq!(
+            doc.nodes[checkbox]
+                .element_data()
+                .unwrap()
+                .checkbox_input_checked(),
+            Some(true)
+        );
+        assert!(
+            doc.nodes[checkbox]
+                .element_state()
+                .contains(ElementState::CHECKED)
         );
     }
 }

@@ -318,6 +318,20 @@ fn draw_rects(args: &[JsValue], size: (f64, f64), context: &mut Context) -> JsRe
     }
 }
 
+fn draw_canvas_image(
+    target: &mut Canvas2D,
+    image: &ImageSource<'_>,
+    src: Rect,
+    dst: Rect,
+    opaque: bool,
+) {
+    if opaque {
+        target.draw_opaque_image(image, src, dst);
+    } else {
+        target.draw_image(image, src, dst);
+    }
+}
+
 pub(super) fn draw_image(
     this: &JsValue,
     args: &[JsValue],
@@ -328,34 +342,62 @@ pub(super) fn draw_image(
         draw_rects(args, (0.0, 0.0), context)?;
         return Ok(JsValue::undefined());
     };
-    let (width, height, data, opaque) = match &source {
-        Pixels::Canvas(canvas) => {
-            let canvas = canvas.borrow();
-            let pixels = canvas.premultiplied_pixels().to_vec();
-            (canvas.width(), canvas.height(), Cow::Owned(pixels), false)
+    match source {
+        Pixels::Canvas(src) => {
+            let size = {
+                let canvas = src.borrow();
+                (f64::from(canvas.width()), f64::from(canvas.height()))
+            };
+            let (src_rect, dst_rect) = draw_rects(args, size, context)?;
+            if Rc::ptr_eq(&src, &target) {
+                let (width, height, pixels, opaque) = {
+                    let canvas = src.borrow();
+                    (
+                        canvas.width(),
+                        canvas.height(),
+                        canvas.premultiplied_pixels().to_vec(),
+                        canvas.is_known_opaque(),
+                    )
+                };
+                let image = ImageSource {
+                    width,
+                    height,
+                    premultiplied: &pixels,
+                };
+                draw_canvas_image(&mut target.borrow_mut(), &image, src_rect, dst_rect, opaque);
+            } else {
+                let src_ref = src.borrow();
+                let image = ImageSource {
+                    width: src_ref.width(),
+                    height: src_ref.height(),
+                    premultiplied: src_ref.premultiplied_pixels(),
+                };
+                draw_canvas_image(
+                    &mut target.borrow_mut(),
+                    &image,
+                    src_rect,
+                    dst_rect,
+                    src_ref.is_known_opaque(),
+                );
+            }
         }
         Pixels::Image(raster, known_opaque) => {
+            let size = (f64::from(raster.width), f64::from(raster.height));
+            let (src_rect, dst_rect) = draw_rects(args, size, context)?;
             let pixels = raster.data.as_ref();
-            let opaque = *known_opaque || pixels.as_chunks::<4>().0.iter().all(|px| px[3] == 255);
+            let opaque = known_opaque || pixels.as_chunks::<4>().0.iter().all(|px| px[3] == 255);
             let data = if opaque {
                 Cow::Borrowed(pixels)
             } else {
                 Cow::Owned(ImageSource::premultiply(pixels))
             };
-            (raster.width, raster.height, data, opaque)
+            let image = ImageSource {
+                width: raster.width,
+                height: raster.height,
+                premultiplied: &data,
+            };
+            draw_canvas_image(&mut target.borrow_mut(), &image, src_rect, dst_rect, opaque);
         }
-    };
-    let size = (f64::from(width), f64::from(height));
-    let (src, dst) = draw_rects(args, size, context)?;
-    let image = ImageSource {
-        width,
-        height,
-        premultiplied: &data,
-    };
-    if opaque {
-        target.borrow_mut().draw_opaque_image(&image, src, dst);
-    } else {
-        target.borrow_mut().draw_image(&image, src, dst);
     }
     Ok(JsValue::undefined())
 }
@@ -434,4 +476,57 @@ pub(super) fn write_pixels(
         .borrow_mut()
         .put_image_data(&data, size, (saturate(left), saturate(top)), dirty);
     Ok(JsValue::undefined())
+}
+
+#[cfg(test)]
+mod tests {
+    use pageframe_dom::DocumentConfig;
+
+    use crate::ScriptDocument;
+
+    #[test]
+    fn draw_image_canvas_zero_clone_self_draw_and_clip_paths() {
+        let mut doc =
+            ScriptDocument::from_html("<!doctype html><body></body>", DocumentConfig::default());
+        doc.eval(
+            r##"
+const src = new OffscreenCanvas(4, 4);
+const sctx = src.getContext("2d");
+sctx.fillStyle = "#ff0000";
+sctx.fillRect(0, 0, 4, 4);
+
+const alphaSrc = new OffscreenCanvas(4, 4);
+const actx = alphaSrc.getContext("2d");
+actx.fillStyle = "rgba(0, 0, 255, 0.5)";
+actx.fillRect(1, 1, 2, 2);
+
+const dst = new OffscreenCanvas(8, 4);
+const dctx = dst.getContext("2d");
+dctx.save();
+dctx.beginPath();
+dctx.rect(1, 1, 5, 2);
+dctx.clip();
+dctx.drawImage(src, 0, 0);
+dctx.drawImage(alphaSrc, 0, 0);
+dctx.restore();
+dctx.drawImage(dst, 4, 0);
+
+const px = (x, y) => {
+    const d = dctx.getImageData(x, y, 1, 1).data;
+    return [d[0], d[1], d[2], d[3]].join(",");
+};
+__pageframe_send_message([px(0, 0), px(1, 1), px(2, 1), px(3, 1), px(5, 1), px(6, 1), px(7, 1)].join("|"));
+"##,
+        );
+        assert_eq!(doc.take_js_errors(), Vec::<String>::new());
+        let out = doc.take_messages().join("");
+        let parts: Vec<&str> = out.split('|').collect();
+        assert_eq!(parts[0], "0,0,0,0");
+        assert_eq!(parts[1], "127,0,128,255");
+        assert_eq!(parts[2], "127,0,128,255");
+        assert_eq!(parts[3], "255,0,0,255");
+        assert_eq!(parts[4], "127,0,128,255");
+        assert_eq!(parts[5], "127,0,128,255");
+        assert_eq!(parts[6], "255,0,0,255");
+    }
 }

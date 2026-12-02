@@ -16,23 +16,39 @@ use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use super::{HostConfig, HostInputEvent, HostSession};
 use crate::error::Error;
 
+#[cfg(feature = "gpu")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RetryReason {
+    InFlight,
+    Backoff,
+}
+
 pub struct PageframeHost<W> {
     session: HostSession,
     window: Arc<W>,
     renderer: Renderer,
     #[cfg(feature = "gpu")]
-    retry_redraw_at: Option<Instant>,
+    retry_redraw: Option<(Instant, RetryReason)>,
 }
 
 impl<W: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static> PageframeHost<W> {
     pub fn new(window: Arc<W>, config: HostConfig) -> Result<Self, Error> {
         let session = HostSession::new(config)?;
+        #[cfg(feature = "gpu")]
+        let mut renderer = Renderer::new();
+        #[cfg(not(feature = "gpu"))]
+        let renderer = Renderer::new();
+        #[cfg(feature = "gpu")]
+        {
+            let handle = session.handle();
+            renderer.set_frame_complete_callback(Arc::new(move || handle.request_redraw()));
+        }
         let mut host = Self {
             session,
             window,
-            renderer: Renderer::new(),
+            renderer,
             #[cfg(feature = "gpu")]
-            retry_redraw_at: None,
+            retry_redraw: None,
         };
         host.resume();
         Ok(host)
@@ -84,7 +100,7 @@ impl<W: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static> PageframeHos
         self.renderer.suspend();
         #[cfg(feature = "gpu")]
         {
-            self.retry_redraw_at = None;
+            self.retry_redraw = None;
         }
     }
 
@@ -101,7 +117,7 @@ impl<W: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static> PageframeHos
     pub fn set_hidden(&mut self, hidden: bool) -> bool {
         let changed = self.session.set_hidden(hidden);
         #[cfg(feature = "gpu")]
-        if !hidden && self.retry_redraw_at.is_some() {
+        if !hidden && self.retry_redraw.is_some() {
             self.session.request_redraw();
         }
         changed
@@ -110,13 +126,19 @@ impl<W: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static> PageframeHos
     pub fn poll(&mut self) -> bool {
         let redraw = self.session.poll();
         #[cfg(feature = "gpu")]
-        if !self.session.is_hidden() && self.retry_redraw_at.is_some_and(|at| at <= Instant::now())
+        if !self.session.is_hidden()
+            && let Some((at, reason)) = self.retry_redraw
+            && ((reason == RetryReason::InFlight && self.renderer.poll_device())
+                || at <= Instant::now())
         {
-            self.retry_redraw_at = None;
+            self.retry_redraw = None;
             if self.renderer.is_active() || self.resume() {
                 return true;
             }
-            self.retry_redraw_at = Some(Instant::now() + Duration::from_millis(250));
+            self.retry_redraw = Some((
+                Instant::now() + Duration::from_millis(250),
+                RetryReason::Backoff,
+            ));
         }
         redraw
     }
@@ -127,7 +149,9 @@ impl<W: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static> PageframeHos
         let wake = if self.session.is_hidden() {
             wake
         } else {
-            wake.into_iter().chain(self.retry_redraw_at).min()
+            wake.into_iter()
+                .chain(self.retry_redraw.map(|(at, _)| at))
+                .min()
         };
         wake
     }
@@ -163,16 +187,25 @@ impl<W: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static> PageframeHos
         };
         #[cfg(feature = "gpu")]
         {
-            self.retry_redraw_at = match status {
+            self.retry_redraw = match status {
                 FrameStatus::Presented => None,
-                FrameStatus::Retry => Some(Instant::now() + Duration::from_millis(16)),
-                FrameStatus::Occluded => Some(Instant::now() + Duration::from_millis(100)),
+                FrameStatus::Retry => Some((
+                    Instant::now() + Duration::from_millis(4),
+                    RetryReason::InFlight,
+                )),
+                FrameStatus::Occluded => Some((
+                    Instant::now() + Duration::from_millis(100),
+                    RetryReason::Backoff,
+                )),
                 FrameStatus::DeviceLost => {
                     self.renderer.suspend();
-                    Some(Instant::now() + Duration::from_millis(250))
+                    Some((
+                        Instant::now() + Duration::from_millis(250),
+                        RetryReason::Backoff,
+                    ))
                 }
             };
-            if self.retry_redraw_at.is_some() {
+            if self.retry_redraw.is_some() {
                 return;
             }
         }

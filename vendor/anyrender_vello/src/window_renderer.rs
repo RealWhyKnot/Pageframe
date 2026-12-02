@@ -7,7 +7,7 @@ use peniko::{Color, ImageData};
 use rustc_hash::FxHashMap;
 use std::future::Future;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use vello::{AaConfig, RenderParams, Scene as VelloScene};
 use web_time::{Duration, Instant};
 use wgpu::{
@@ -22,6 +22,7 @@ use wgpu_context::{
 
 use crate::VelloScenePainter;
 use crate::backends::{BackendChoice, create_instance};
+use crate::dynamic_textures::DynamicTexturePool;
 use crate::shared::{DevicePool, PoolKey, PooledHandle, RendererKey, SharedRenderer, lock};
 
 /// Drive the wgpu init future. On wasm32 we spawn it onto the JS microtask
@@ -46,7 +47,8 @@ struct ActiveRenderState {
     blitter: SurfaceBlitter,
     pending_size: Option<(u32, u32)>,
     recovery: Option<SurfaceRecovery>,
-    submitted: Arc<AtomicBool>,
+    in_flight: Arc<AtomicUsize>,
+    retry_wake_needed: Arc<AtomicBool>,
 }
 
 #[derive(Clone, Copy)]
@@ -117,7 +119,7 @@ impl VelloRendererOptions {
             antialiasing_method: AaConfig::Msaa16,
             composite_alpha_mode: anyrender::CompositeAlphaMode::Auto,
             pipeline_cache: None,
-            desired_maximum_frame_latency: 1,
+            desired_maximum_frame_latency: 2,
         }
     }
 
@@ -193,6 +195,8 @@ pub struct VelloWindowRenderer {
 
     // Resources
     texture_handles: FxHashMap<ResourceId, ImageData>,
+    dynamic_textures: DynamicTexturePool,
+    on_frame_complete: Option<Arc<dyn Fn() + Send + Sync>>,
     last_warning: Option<Instant>,
 }
 
@@ -216,8 +220,29 @@ impl VelloWindowRenderer {
             window_handle: None,
             scene: VelloScene::new(),
             texture_handles: FxHashMap::default(),
+            dynamic_textures: DynamicTexturePool::default(),
+            on_frame_complete: None,
             last_warning: None,
         }
+    }
+
+    pub fn set_frame_complete_callback(&mut self, callback: Arc<dyn Fn() + Send + Sync>) {
+        self.on_frame_complete = Some(callback);
+    }
+
+    pub fn poll_device(&mut self) -> bool {
+        let RenderState::Active(state) = &mut self.render_state else {
+            return false;
+        };
+        if let Err(error) = state.render_surface.device().poll(wgpu::PollType::Poll) {
+            warn_render(&mut self.last_warning, error, "poll");
+        }
+        let max_in_flight = state
+            .render_surface
+            .config
+            .desired_maximum_frame_latency
+            .max(1) as usize;
+        state.in_flight.load(Ordering::Acquire) < max_in_flight
     }
 
     pub fn current_device_handle(&self) -> Option<&DeviceHandle> {
@@ -544,7 +569,8 @@ impl WindowRenderer for VelloWindowRenderer {
                         blitter,
                         pending_size: None,
                         recovery: None,
-                        submitted: Arc::new(AtomicBool::new(false)),
+                        in_flight: Arc::new(AtomicUsize::new(0)),
+                        retry_wake_needed: Arc::new(AtomicBool::new(false)),
                     },
                     pool,
                 })
@@ -586,6 +612,7 @@ impl WindowRenderer for VelloWindowRenderer {
             for (_id, handle) in self.texture_handles.drain() {
                 renderer.unregister_texture(handle);
             }
+            self.dynamic_textures.clear(&mut renderer);
         }
         self.render_state = RenderState::Suspended;
     }
@@ -651,8 +678,13 @@ impl VelloWindowRenderer {
             warn_render(&mut self.last_warning, (), "device lost");
             return FrameStatus::DeviceLost;
         }
-        if state.submitted.load(Ordering::Acquire) {
-            return FrameStatus::Retry;
+        let max_in_flight = render_surface.config.desired_maximum_frame_latency.max(1) as usize;
+        if state.in_flight.load(Ordering::Acquire) >= max_in_flight {
+            state.retry_wake_needed.store(true, Ordering::SeqCst);
+            if state.in_flight.load(Ordering::SeqCst) >= max_in_flight {
+                return FrameStatus::Retry;
+            }
+            state.retry_wake_needed.store(false, Ordering::SeqCst);
         }
 
         if state.recovery.is_some() || state.pending_size.is_some() {
@@ -710,11 +742,13 @@ impl VelloWindowRenderer {
         };
 
         debug_timer!(timer, feature = "log_frame_times");
+        self.dynamic_textures.begin_frame();
         draw_fn(&mut VelloScenePainter {
             inner: &mut self.scene,
             renderer: Some(&state.renderer.vello),
             device_handle: Some(&render_surface.device_handle),
             texture_handles: Some(&mut self.texture_handles),
+            dynamic_textures: Some(&mut self.dynamic_textures),
         });
         timer.record_time("cmd");
 
@@ -723,7 +757,8 @@ impl VelloWindowRenderer {
             for handle in self.texture_handles.values() {
                 renderer.mark_override_image_dirty(handle);
             }
-            renderer.render_to_texture(
+            self.dynamic_textures.mark_dirty(&mut renderer);
+            let result = renderer.render_to_texture(
                 render_surface.device(),
                 render_surface.queue(),
                 &self.scene,
@@ -734,7 +769,9 @@ impl VelloWindowRenderer {
                     height: render_surface.config.height,
                     antialiasing_method: self.config.antialiasing_method,
                 },
-            )
+            );
+            self.dynamic_textures.evict_stale(&mut renderer);
+            result
         };
         self.scene.reset();
         if let Err(error) = result {
@@ -761,9 +798,18 @@ impl VelloWindowRenderer {
         }
         queue.submit([encoder.finish()]);
         queue.present(surface_texture);
-        state.submitted.store(true, Ordering::Release);
-        let submitted = Arc::clone(&state.submitted);
-        queue.on_submitted_work_done(move || submitted.store(false, Ordering::Release));
+        state.in_flight.fetch_add(1, Ordering::AcqRel);
+        let in_flight = Arc::clone(&state.in_flight);
+        let retry_wake_needed = Arc::clone(&state.retry_wake_needed);
+        let on_complete = self.on_frame_complete.clone();
+        queue.on_submitted_work_done(move || {
+            in_flight.fetch_sub(1, Ordering::SeqCst);
+            if retry_wake_needed.swap(false, Ordering::SeqCst)
+                && let Some(cb) = on_complete
+            {
+                cb();
+            }
+        });
         if let Err(error) = device.poll(wgpu::PollType::Poll) {
             warn_render(&mut self.last_warning, error, "maintain device");
         }
@@ -803,10 +849,14 @@ mod tests {
         let per_window = default
             .clone()
             .base_color(Color::BLACK)
-            .desired_maximum_frame_latency(2)
+            .desired_maximum_frame_latency(3)
             .composite_alpha_mode(anyrender::CompositeAlphaMode::Opaque)
             .antialiasing_method(AaConfig::Area);
         assert_eq!(pool_key(&per_window, DEFAULT_CHOICE), key);
+        assert_eq!(
+            VelloRendererOptions::default().desired_maximum_frame_latency,
+            2
+        );
     }
 
     #[test]
@@ -1194,7 +1244,7 @@ mod tests {
                     }
                     assert!(Instant::now() < deadline, "GPU frame did not finish");
                 }
-                while active(&renderer).submitted.load(Ordering::Acquire) {
+                while active(&renderer).in_flight.load(Ordering::Acquire) > 0 {
                     gpu.poll(wgpu::PollType::Poll).expect("poll GPU device");
                     assert!(Instant::now() < deadline, "GPU submission did not finish");
                     std::thread::yield_now();

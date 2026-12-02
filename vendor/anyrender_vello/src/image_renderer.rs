@@ -185,6 +185,7 @@ impl ImageRenderer for VelloImageRenderer {
             renderer: Some(&self.context.renderer),
             device_handle: Some(&self.buffer_renderer.device_handle),
             texture_handles: Some(&mut self.texture_handles),
+            dynamic_textures: None,
         });
 
         let mut vello_renderer = lock(&self.context.renderer);

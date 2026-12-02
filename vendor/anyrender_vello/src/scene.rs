@@ -8,12 +8,14 @@ use vello::Renderer as VelloRenderer;
 use wgpu::Texture;
 use wgpu_context::DeviceHandle;
 
+use crate::dynamic_textures::DynamicTexturePool;
 use crate::shared::lock;
 
 pub struct VelloScenePainter<'r, 's> {
     pub(crate) renderer: Option<&'r Mutex<VelloRenderer>>,
     pub(crate) device_handle: Option<&'r DeviceHandle>,
     pub(crate) texture_handles: Option<&'r mut FxHashMap<ResourceId, ImageData>>,
+    pub(crate) dynamic_textures: Option<&'r mut DynamicTexturePool>,
     pub(crate) inner: &'s mut vello::Scene,
 }
 
@@ -58,6 +60,7 @@ impl VelloScenePainter<'_, '_> {
             renderer: None,
             device_handle: None,
             texture_handles: None,
+            dynamic_textures: None,
             inner: scene,
         }
     }
@@ -115,7 +118,25 @@ impl PaintScene for VelloScenePainter<'_, '_> {
         let brush_ref: BrushRef<'_> = match paint {
             Paint::Solid(color) => BrushRef::Solid(color),
             Paint::Gradient(gradient) => BrushRef::Gradient(gradient),
-            Paint::Image(image) => BrushRef::Image(image),
+            Paint::Image(image) => {
+                if let (Some(renderer), Some(device_handle), Some(dynamic_textures)) = (
+                    self.renderer,
+                    self.device_handle,
+                    self.dynamic_textures.as_deref_mut(),
+                ) && DynamicTexturePool::is_eligible(
+                    image.image,
+                    device_handle.device.limits().max_texture_dimension_2d,
+                ) {
+                    let handle =
+                        dynamic_textures.resolve_or_upload(renderer, device_handle, image.image);
+                    peniko::Brush::Image(ImageBrush {
+                        image: handle,
+                        sampler: image.sampler,
+                    })
+                } else {
+                    BrushRef::Image(image)
+                }
+            }
             Paint::Resource(brush) => {
                 let resource_id = brush.image;
                 if let Some(texture_handle) = self

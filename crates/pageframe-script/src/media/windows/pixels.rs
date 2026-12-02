@@ -108,19 +108,43 @@ fn convert_rows(
     Some(())
 }
 
+#[inline]
+fn swizzle_u32(bgra: u32) -> [u8; 4] {
+    let rgba = 0xff00_0000
+        | (bgra & 0x0000_ff00)
+        | ((bgra & 0x00ff_0000) >> 16)
+        | ((bgra & 0x0000_00ff) << 16);
+    rgba.to_le_bytes()
+}
+
 fn swizzle(input: &[u8], output: &mut [std::mem::MaybeUninit<u8>]) {
-    for (source, target) in input
+    let (in_blocks, in_rest) = input.as_chunks::<16>();
+    let (out_blocks, out_rest) = output.as_chunks_mut::<16>();
+    for (source, target) in in_blocks.iter().zip(out_blocks) {
+        let mut bytes = [0u8; 16];
+        for px in 0..4 {
+            let offset = px * 4;
+            let bgra = u32::from_le_bytes([
+                source[offset],
+                source[offset + 1],
+                source[offset + 2],
+                source[offset + 3],
+            ]);
+            let rgba = swizzle_u32(bgra);
+            bytes[offset] = rgba[0];
+            bytes[offset + 1] = rgba[1];
+            bytes[offset + 2] = rgba[2];
+            bytes[offset + 3] = rgba[3];
+        }
+        *target = bytes.map(std::mem::MaybeUninit::new);
+    }
+    for (source, target) in in_rest
         .as_chunks::<4>()
         .0
         .iter()
-        .zip(output.as_chunks_mut::<4>().0)
+        .zip(out_rest.as_chunks_mut::<4>().0)
     {
-        let bgra = u32::from_le_bytes(*source);
-        let rgba = 0xff00_0000
-            | (bgra & 0x0000_ff00)
-            | ((bgra & 0x00ff_0000) >> 16)
-            | ((bgra & 0x0000_00ff) << 16);
-        *target = rgba.to_le_bytes().map(std::mem::MaybeUninit::new);
+        *target = swizzle_u32(u32::from_le_bytes(*source)).map(std::mem::MaybeUninit::new);
     }
 }
 
@@ -266,7 +290,30 @@ pub(super) fn audio_frames(
 
 #[cfg(test)]
 mod tests {
-    use super::{VideoFormat, convert_rows};
+    use super::{VideoFormat, convert_rows, swizzle};
+
+    #[test]
+    fn swizzle_handles_simd_blocks_and_tail_pixels() {
+        for pixel_count in [0usize, 1, 3, 4, 5, 17] {
+            let mut input = Vec::with_capacity(pixel_count * 4);
+            let mut expected = Vec::with_capacity(pixel_count * 4);
+            for i in 0..u8::try_from(pixel_count).unwrap_or(0) {
+                let b = i.wrapping_mul(17);
+                let g = i.wrapping_mul(31).wrapping_add(1);
+                let r = i.wrapping_mul(53).wrapping_add(2);
+                input.extend_from_slice(&[b, g, r, 0x12]);
+                expected.extend_from_slice(&[r, g, b, 255]);
+            }
+            let mut out = vec![std::mem::MaybeUninit::uninit(); pixel_count * 4];
+            swizzle(&input, &mut out);
+            let actual: Vec<u8> = out
+                .into_iter()
+                // SAFETY: `swizzle` initializes every output byte for `input.len()` multiples of 4.
+                .map(|b| unsafe { b.assume_init() })
+                .collect();
+            assert_eq!(actual, expected, "pixel_count={pixel_count}");
+        }
+    }
 
     #[test]
     fn conversion_crops_padded_rows_in_either_direction() {

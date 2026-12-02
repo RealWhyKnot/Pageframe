@@ -17,6 +17,7 @@ use windows::Win32::Media::MediaFoundation::{
     MF_VERSION, MFAudioFormat_Float, MFMediaType_Audio, MFMediaType_Video, MFSTARTUP_LITE,
     MFShutdown, MFStartup, MFVideoFormat_RGB32,
 };
+use windows::Win32::Media::{TIMERR_NOERROR, timeBeginPeriod, timeEndPeriod};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 
 use self::mixer::Track;
@@ -322,6 +323,25 @@ enum Prime {
     Recovery,
 }
 
+struct HighResTimer;
+
+impl HighResTimer {
+    fn acquire() -> Option<Self> {
+        // SAFETY: `timeBeginPeriod(1)` requests 1ms timer resolution and is balanced by
+        // `timeEndPeriod(1)` in `Drop`.
+        (unsafe { timeBeginPeriod(1) } == TIMERR_NOERROR).then_some(Self)
+    }
+}
+
+impl Drop for HighResTimer {
+    fn drop(&mut self) {
+        // SAFETY: balances the successful `timeBeginPeriod(1)` call in `HighResTimer::acquire`.
+        unsafe {
+            timeEndPeriod(1);
+        }
+    }
+}
+
 struct Session<'a> {
     shared: &'a Arc<Shared>,
     url: &'a Url,
@@ -334,6 +354,7 @@ struct Session<'a> {
     duration: f64,
     looping: bool,
     loaded: bool,
+    high_res_timer: Option<HighResTimer>,
 }
 
 impl<'a> Session<'a> {
@@ -429,6 +450,7 @@ impl<'a> Session<'a> {
             duration,
             looping: false,
             loaded: false,
+            high_res_timer: None,
         })
     }
 
@@ -620,7 +642,7 @@ impl<'a> Session<'a> {
     }
 
     fn run(&mut self, commands: &Receiver<Command>) -> ControlFlow<()> {
-        self.sync_audio();
+        self.sync_playback();
         loop {
             if self.shared.is_stopped() {
                 return ControlFlow::Continue(());
@@ -648,13 +670,20 @@ impl<'a> Session<'a> {
             if let Some((to, serial)) = seek {
                 self.prime(to.min(self.duration), Some(serial), Prime::Seek)?;
             }
-            self.sync_audio();
+            self.sync_playback();
             self.step()?;
         }
     }
 
-    fn sync_audio(&mut self) {
+    fn sync_playback(&mut self) {
         let advancing = self.shared.timeline().advancing();
+        if advancing {
+            if self.high_res_timer.is_none() {
+                self.high_res_timer = HighResTimer::acquire();
+            }
+        } else {
+            self.high_res_timer = None;
+        }
         if let Some(audio) = self.audio.as_mut() {
             audio.set_attached(advancing);
         }
@@ -759,7 +788,7 @@ impl<'a> Session<'a> {
         timeline.finish(self.end_time());
         self.shared.inbox().ended = true;
         drop(timeline);
-        self.sync_audio();
+        self.sync_playback();
         self.shared.notify();
         ControlFlow::Continue(())
     }
@@ -791,9 +820,16 @@ impl<'a> Session<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Failure, Shared};
+    use super::{Failure, HighResTimer, Shared};
     use crate::media::shared::{MEDIA_ERR_DECODE, MEDIA_ERR_NETWORK};
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn high_res_timer_acquires_and_drops() {
+        let timer = HighResTimer::acquire();
+        assert!(timer.is_some());
+        drop(timer);
+    }
 
     #[test]
     fn failing_superseded_seek_discards_its_decode_and_network_errors() {

@@ -265,10 +265,36 @@ fn ramp_position(kind: GradientKind, p: Point) -> Option<f64> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Clip<'a> {
+    None,
+    Rect {
+        x0: usize,
+        y0: usize,
+        x1: usize,
+        y1: usize,
+    },
+    Mask(&'a [f32]),
+}
+
 pub(crate) struct Target<'a> {
     pub(crate) pixels: &'a mut [u8],
     pub(crate) width: usize,
-    pub(crate) clip: Option<&'a [f32]>,
+    pub(crate) clip: Clip<'a>,
+}
+
+fn clip_bounds<'a>(clip: Clip<'a>, mask: &Mask) -> (usize, usize, usize, usize, Option<&'a [f32]>) {
+    match clip {
+        Clip::None => (0, mask.h, 0, mask.w, None),
+        Clip::Rect { x0, y0, x1, y1 } => {
+            let row_start = y0.saturating_sub(mask.y).min(mask.h);
+            let row_end = y1.saturating_sub(mask.y).min(mask.h).max(row_start);
+            let col_start = x0.saturating_sub(mask.x).min(mask.w);
+            let col_end = x1.saturating_sub(mask.x).min(mask.w).max(col_start);
+            (row_start, row_end, col_start, col_end, None)
+        }
+        Clip::Mask(clip) => (0, mask.h, 0, mask.w, Some(clip)),
+    }
 }
 
 impl Target<'_> {
@@ -279,12 +305,13 @@ impl Target<'_> {
         alpha: f32,
         op: CompositeOp,
     ) {
-        for row in 0..mask.h {
+        let (row_start, row_end, col_start, col_end, clip_mask) = clip_bounds(self.clip, mask);
+        for row in row_start..row_end {
             let y = mask.y + row;
-            for col in 0..mask.w {
+            for col in col_start..col_end {
                 let x = mask.x + col;
                 let mut cov = mask.cov[row * mask.w + col];
-                if let Some(clip) = self.clip {
+                if let Some(clip) = clip_mask {
                     cov *= clip[y * self.width + x];
                 }
                 if cov <= 0.0 {
@@ -304,12 +331,13 @@ impl Target<'_> {
     }
 
     pub(crate) fn erase(&mut self, mask: &Mask) {
-        for row in 0..mask.h {
+        let (row_start, row_end, col_start, col_end, clip_mask) = clip_bounds(self.clip, mask);
+        for row in row_start..row_end {
             let y = mask.y + row;
-            for col in 0..mask.w {
+            for col in col_start..col_end {
                 let x = mask.x + col;
                 let mut cov = mask.cov[row * mask.w + col];
-                if let Some(clip) = self.clip {
+                if let Some(clip) = clip_mask {
                     cov *= clip[y * self.width + x];
                 }
                 if cov <= 0.0 {

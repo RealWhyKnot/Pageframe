@@ -32,6 +32,19 @@ pub const MAX_AREA: u64 = 268_435_456;
 pub const MAX_SIDE: u32 = 32_767;
 const MAX_SAVES: usize = 4096;
 
+#[derive(Clone, Debug, Default)]
+pub(crate) enum ClipState {
+    #[default]
+    None,
+    Rect {
+        x0: usize,
+        y0: usize,
+        x1: usize,
+        y1: usize,
+    },
+    Mask(Rc<Vec<f32>>),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum SmoothingQuality {
     #[default]
@@ -63,7 +76,7 @@ pub struct DrawState {
     pub shadow_offset_y: f64,
     pub image_smoothing: bool,
     pub smoothing_quality: SmoothingQuality,
-    clip: Option<Rc<Vec<f32>>>,
+    pub(crate) clip: ClipState,
 }
 
 impl Default for DrawState {
@@ -90,7 +103,7 @@ impl Default for DrawState {
             shadow_offset_y: 0.0,
             image_smoothing: true,
             smoothing_quality: SmoothingQuality::Low,
-            clip: None,
+            clip: ClipState::None,
         }
     }
 }
@@ -105,6 +118,8 @@ pub struct Canvas2D {
     overflow: usize,
     path: path::Path,
     dirty: bool,
+    all_transparent: bool,
+    known_opaque: bool,
 }
 
 impl Canvas2D {
@@ -118,6 +133,8 @@ impl Canvas2D {
             overflow: 0,
             path: path::Path::default(),
             dirty: true,
+            all_transparent: true,
+            known_opaque: false,
         };
         canvas.resize(width, height);
         canvas
@@ -152,6 +169,8 @@ impl Canvas2D {
         self.overflow = 0;
         self.path = path::Path::default();
         self.dirty = true;
+        self.all_transparent = true;
+        self.known_opaque = false;
     }
 
     pub fn reset(&mut self) {
@@ -205,8 +224,15 @@ impl Canvas2D {
         &self.pixels
     }
 
+    pub fn is_known_opaque(&self) -> bool {
+        self.known_opaque
+    }
+
     pub fn to_straight_rgba(&self) -> Vec<u8> {
         let mut out = self.pixels.clone();
+        if self.known_opaque {
+            return out;
+        }
         for px in out.as_chunks_mut::<4>().0 {
             let a = px[3];
             if a != 0 && a != 255 {
@@ -266,5 +292,94 @@ pub fn present(doc: &mut BaseDocument, node_id: NodeId, canvas: &Canvas2D) {
     if !same_size {
         node.clear_layout_cache();
         node.insert_damage(ALL_DAMAGE);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn to_straight_rgba_opaque_and_translucent_and_composite_flags() {
+        let mut c = Canvas2D::new(4, 4);
+        assert!(!c.is_known_opaque());
+        assert!(c.all_transparent);
+
+        c.state_mut().fill = Paint::Color(Rgba {
+            r: 0.4,
+            g: 0.6,
+            b: 0.8,
+            a: 1.0,
+        });
+        c.fill_rect(0.0, 0.0, 4.0, 4.0);
+        assert!(c.is_known_opaque());
+        assert!(!c.all_transparent);
+        assert_eq!(c.to_straight_rgba(), c.premultiplied_pixels());
+
+        c.set_composite("destination-out");
+        c.state_mut().fill = Paint::Color(Rgba {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.5,
+        });
+        c.fill_rect(0.0, 0.0, 2.0, 2.0);
+        assert!(!c.is_known_opaque());
+        let straight = c.to_straight_rgba();
+        assert_eq!(straight[3], 128);
+        assert!(straight[0].abs_diff(102) <= 2);
+
+        c.resize(4, 4);
+        assert!(!c.is_known_opaque());
+        assert!(c.all_transparent);
+    }
+
+    #[test]
+    fn fast_paths_handle_full_hd_frames_quickly() {
+        let mut src = Canvas2D::new(640, 360);
+        src.state_mut().fill = Paint::Color(Rgba {
+            r: 0.2,
+            g: 0.5,
+            b: 0.8,
+            a: 1.0,
+        });
+        src.fill_rect(0.0, 0.0, 640.0, 360.0);
+
+        let mut dst = Canvas2D::new(640, 360);
+        let start = std::time::Instant::now();
+        for _ in 0..10 {
+            dst.clear_rect(0.0, 0.0, 640.0, 360.0);
+            dst.save();
+            dst.begin_path();
+            dst.rect(10.0, 10.0, 620.0, 340.0);
+            dst.clip(FillRule::NonZero);
+            dst.state_mut().fill = Paint::Color(Rgba {
+                r: 0.1,
+                g: 0.1,
+                b: 0.1,
+                a: 1.0,
+            });
+            dst.fill_rect(0.0, 0.0, 640.0, 360.0);
+            let img = ImageSource {
+                width: src.width(),
+                height: src.height(),
+                premultiplied: src.premultiplied_pixels(),
+            };
+            dst.draw_opaque_image(
+                &img,
+                Rect::new(0.0, 0.0, 640.0, 360.0),
+                Rect::new(0.0, 0.0, 640.0, 360.0),
+            );
+            dst.state_mut().fill = Paint::Color(Rgba {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.25,
+            });
+            dst.fill_rect(20.0, 20.0, 200.0, 100.0);
+            dst.restore();
+            let _ = dst.to_straight_rgba();
+        }
+        assert!(start.elapsed().as_secs_f64() < 5.0);
     }
 }
