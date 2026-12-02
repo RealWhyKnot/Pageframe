@@ -15,11 +15,9 @@
   <a href=".github/SECURITY.md">Security</a>
 </p>
 
-Pageframe renders HTML and CSS natively in Rust desktop apps. You can drive the page from Rust handlers or load HTML/CSS/JS pages that run their own scripts.
+Native HTML and CSS renderer for Rust desktop apps. Drive pages directly from Rust event handlers, or load HTML/CSS/JS pages that run their own scripts.
 
-Pageframe is early, isn't published on crates.io (`publish = false`), and has no tagged releases yet. For now, depend on it by Git commit `rev` or a local checkout path.
-
-Pageframe forked [Blitz](https://github.com/DioxusLabs/blitz) at [commit b6bb45c](https://github.com/DioxusLabs/blitz/commit/b6bb45c550a9490afa6c43468c77535c6d76856d). Earlier history is in the Blitz repository.
+Pageframe is early and not on crates.io (`publish = false`, no tagged releases yet), so depend on a Git commit `rev` or local path. Forked from [Blitz](https://github.com/DioxusLabs/blitz) at [commit b6bb45c](https://github.com/DioxusLabs/blitz/commit/b6bb45c550a9490afa6c43468c77535c6d76856d).
 
 ## Quick start
 
@@ -42,68 +40,71 @@ fn main() -> Result<(), Error> {
 }
 ```
 
-Run the counter with `cargo run -p pageframe --example counter`. For a larger example, run `cargo run -p pageframe --example todo` or read the [to-do list source](crates/pageframe/examples/todo).
+Try it with `cargo run -p pageframe --example counter`, or run `cargo run -p pageframe --example todo` ([source](crates/pageframe/examples/todo)).
 
-## How it works
+## Engine overview
 
-Stylo computes CSS styles, Taffy runs layout, Parley handles text shaping and layout, [Boa](https://github.com/boa-dev/boa) runs JavaScript and ES modules, and Vello draws through `anyrender` on the GPU or CPU (using DirectWrite glyph rasterization via `anyrender_directwrite` on Windows). Live `<video>` and `<canvas>` frames reuse persistent GPU textures in `anyrender_vello` to avoid reallocating textures every frame.
+Pageframe pairs Stylo (CSS), Taffy (layout), Parley (text), [Boa](https://github.com/boa-dev/boa) (JavaScript and ES modules), and Vello via `anyrender` (GPU or CPU, with DirectWrite glyph rasterization on Windows). Live `<video>` and `<canvas>` frames reuse persistent GPU textures in `anyrender_vello`.
 
-Pageframe also supports:
+Included APIs:
 
-- `fetch()` and `EventSource` over HTTP (supply your own `NetProvider` for HTTPS).
-- Cookies and an `ipc` bridge so page scripts can talk to Rust.
-- Canvas 2D and `OffscreenCanvas`, modal `<dialog>`, form controls, and clipboard access through the host.
-- Audio, video, and Web Audio through Windows Media Foundation on Windows.
-- An opt-in Chrome DevTools Protocol server for inspecting a running page.
+- `fetch()` and `EventSource` over HTTP (bring your own `NetProvider` for HTTPS)
+- Cookies and an `ipc` bridge between page scripts and Rust
+- Canvas 2D, `OffscreenCanvas`, modal `<dialog>`, form controls, and host clipboard access
+- Audio, video, and Web Audio via Windows Media Foundation (Windows only)
+- Opt-in Chrome DevTools Protocol server
 
-Pages loaded over the network can't read local `file:` URLs. Pages loaded from a `file:` URL and pages built with `App` can.
+Network-loaded pages can't read local `file:` URLs; `file:` pages and `App` pages can.
 
 ## Platform support
 
-| Platform | Status       | Notes                                                                                                                                     |
-| -------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| Windows  | Primary      | CI runs the full workspace test suite, DirectWrite renders text, and Windows Media Foundation plays `<video>`, `<audio>`, and Web Audio.  |
-| macOS    | Builds in CI | Compiles workspace targets in CI. Media elements load with a stub backend and don't play.                                                 |
-| Linux    | Builds in CI | Runs the repo gate and feature builds with `pkg-config` and `libfontconfig1-dev`. Media elements load with a stub backend and don't play. |
+| Platform | Status    | Notes                                                                                 |
+| -------- | --------- | ------------------------------------------------------------------------------------- |
+| Windows  | Primary   | Full CI test suite, DirectWrite text, Media Foundation audio/video/Web Audio          |
+| macOS    | CI builds | Workspace builds in CI; media elements use a stub backend                             |
+| Linux    | CI builds | Repo gate and feature builds (`pkg-config`, `libfontconfig1-dev`); stub media backend |
 
-## Two ways to use it
+## Usage modes
 
-`App` is for apps written in Rust. Your Rust handlers react to events and edit the DOM, and the page runs no scripts.
+### Rust-driven (`App`)
 
-- `App::new(state, html)` takes your starting state and HTML. `App::from_file(state, path)` reads the page from disk and resolves relative links from its folder.
-- `.stylesheet(css)` adds CSS after the page's own styles.
-- `.asset(path, bytes)` serves a file the page links to, such as `app.css` or an image, from memory. Pair it with `include_bytes!` to embed assets in the binary.
-- `.on(selector, kind, handler)` calls `handler(&mut state, &mut ui, &mut event)` when an event of that kind reaches an element matching `selector`. Events bubble, so clicking a `<span>` inside `#add` still runs the `#add` handler.
-- `.on_start(f)` runs once after the page loads. `.title(..)` and `.size(..)` configure the window, and `.run()` opens it.
+No JS runs on the page; Rust handlers respond to events and mutate the DOM.
 
-In a handler, `ui.select(selector)` returns a `Selection` of matching elements. Read them with `text`, `value`, `attr`, `checked`, and `has_class`, or change them with `set_text`, `set_html`, `set_attr`, `set_value`, `add_class`, `set_style`, `append`, and `remove`. `ui.instantiate("#row-template")` clones a `<template>`'s contents, and `find`, `closest`, `parent`, and `children` walk the tree. `ui.select("#chart").draw(|canvas| ..)` draws on a `<canvas>` from Rust.
+- `App::new(state, html)` or `App::from_file(state, path)` loads the page (resolving relative links from disk).
+- `.stylesheet(css)` appends CSS; `.asset(path, bytes)` serves linked files from memory (pairs well with `include_bytes!`).
+- `.on(selector, kind, handler)` runs `handler(&mut state, &mut ui, &mut event)` on matching events (events bubble).
+- `.on_start(f)` runs once after the page loads; `.title(..)`, `.size(..)`, and `.run()` configure and open the window.
 
-`pageframe::host` is for pages that run their own JavaScript. `HostSession` loads a URL or an HTML string, runs its scripts, and takes input events from your window loop. `PageframeHost` wraps a `HostSession` around a window and renders it.
+Inside handlers, `ui.select(selector)` returns a `Selection` with readers (`text`, `value`, `attr`, `checked`, `has_class`), mutators (`set_text`, `set_html`, `set_attr`, `set_value`, `add_class`, `set_style`, `append`, `remove`), tree helpers (`find`, `closest`, `parent`, `children`), `<template>` cloning (`ui.instantiate`), and Rust canvas drawing (`ui.select("#chart").draw(|canvas| ..)`).
 
-- `on_ipc` answers `ipc.invoke(channel, payload)` calls from the page, and `emit` sends events that the page hears with `ipc.on(channel, listener)`.
-- `on_navigation` decides which links the page may follow. Without it, a session only follows links on the same origin.
-- `take_events` returns title, cursor, clipboard, and navigation changes for your window to handle.
+### Scripted pages (`pageframe::host`)
 
-Scripts on the loaded page can call your IPC handlers. If the session can navigate to a remote site, check `session.url()` before acting on an IPC request.
+`HostSession` loads a URL or HTML string, runs its JavaScript, and accepts input from your window loop; `PageframeHost` wraps it in a window.
+
+- `on_ipc` handles `ipc.invoke(channel, payload)` from JS; `emit` pushes events to `ipc.on(channel, listener)`.
+- `on_navigation` controls link navigation (defaults to same-origin only).
+- `take_events` yields title, cursor, clipboard, and navigation events for your window.
+
+Because page scripts can call IPC handlers, check `session.url()` before acting on requests if a session can visit remote sites.
 
 ## Features and DevTools
 
-On `pageframe`, `gpu`, `svg`, and `accessibility` are enabled by default.
+Default features on `pageframe`: `gpu`, `svg`, `accessibility`.
 
-| Feature         | What it does                                                                            |
-| --------------- | --------------------------------------------------------------------------------------- |
-| `gpu`           | Draws windows with Vello on the GPU.                                                    |
-| `svg`           | Renders inline `<svg>` and SVG images.                                                  |
-| `accessibility` | Exposes the page to screen readers through AccessKit.                                   |
-| `software`      | Draws windows on the CPU. Turn off `gpu` with `default-features = false` when using it. |
+| Feature         | Purpose                                                         |
+| --------------- | --------------------------------------------------------------- |
+| `gpu`           | GPU rendering via Vello                                         |
+| `svg`           | Inline `<svg>` and SVG images                                   |
+| `accessibility` | Screen reader support via AccessKit                             |
+| `software`      | CPU rendering (set `default-features = false` to disable `gpu`) |
 
-Use either `gpu` or `software` to open a window with `.run()`. `app.page(..)` works with both features off.
+`.run()` needs either `gpu` or `software`; `app.page(..)` works with both disabled.
 
-DevTools lives on `pageframe-shell` (not `pageframe`). Enable `devtools` on `pageframe-shell` to start a Chrome DevTools Protocol server on localhost, and `embedded-devtools-frontend` to serve the DevTools frontend from that server so any Chromium browser can open it. Set `PAGEFRAME_CDP_PORT` to a port number (for example `9222`, or `0` for a free port) to start the CDP server on launch.
+DevTools lives on `pageframe-shell`: enable `devtools` for a localhost CDP server, plus `embedded-devtools-frontend` to serve the DevTools UI to any Chromium browser. Set `PAGEFRAME_CDP_PORT` (`9222`, or `0` for an ephemeral port) to start it on launch.
 
-## Testing your app
+## Headless testing
 
-`app.page(width, height)` builds the page without opening a window. Wrap it in `pageframe-test-harness` to click, type, and inspect layout:
+`app.page(width, height)` builds a page without a window, and `pageframe-test-harness` drives clicks, typing, and layout checks:
 
 ```rust
 let mut harness = Harness::wrap(app.page(400, 300).expect("selectors are valid"));
@@ -111,27 +112,27 @@ harness.click("#add");
 assert_eq!(harness.text_content("#count"), "1");
 ```
 
-## Crates
+## Workspace crates
 
-| Crate                    | What it holds                                 |
-| ------------------------ | --------------------------------------------- |
-| `pageframe`              | The `App` and `host` APIs that apps use.      |
-| `pageframe-dom`          | The DOM, styling, and layout.                 |
-| `pageframe-html`         | The HTML parser.                              |
-| `pageframe-paint`        | Paints a document through `anyrender`.        |
-| `pageframe-script`       | JavaScript, `fetch`, IPC, and media, on Boa.  |
-| `pageframe-shell`        | The winit window shell.                       |
-| `pageframe-devtools`     | The Chrome DevTools Protocol server.          |
-| `pageframe-traits`       | Types shared between the crates.              |
-| `pageframe-test-harness` | Headless clicking, typing, and layout checks. |
-| `anyrender_directwrite`  | DirectWrite text rasterization on Windows.    |
-| `accesskit_xplat`        | Cross-platform AccessKit window adapter.      |
-| `stylo_taffy`            | Converts Stylo styles to Taffy styles.        |
-| `debug_timer`            | Internal timing helper.                       |
+| Crate                    | Role                                    |
+| ------------------------ | --------------------------------------- |
+| `pageframe`              | Public `App` and `host` APIs            |
+| `pageframe-dom`          | DOM, styling, and layout                |
+| `pageframe-html`         | HTML parser                             |
+| `pageframe-paint`        | Painting via `anyrender`                |
+| `pageframe-script`       | Boa JS runtime, `fetch`, IPC, and media |
+| `pageframe-shell`        | winit window shell                      |
+| `pageframe-devtools`     | Chrome DevTools Protocol server         |
+| `pageframe-traits`       | Shared traits and types                 |
+| `pageframe-test-harness` | Headless UI and layout test harness     |
+| `anyrender_directwrite`  | Windows DirectWrite text rasterizer     |
+| `accesskit_xplat`        | Cross-platform AccessKit adapter        |
+| `stylo_taffy`            | Stylo-to-Taffy style conversion         |
+| `debug_timer`            | Internal timing helper                  |
 
-## Adding it to your project
+## Adding to your project
 
-Add `pageframe` and both patch tables to your workspace root `Cargo.toml`. Replace `PAGEFRAME_COMMIT` with the Pageframe commit SHA you want to pin in all five entries.
+Add `pageframe` and both `[patch.*]` tables to your workspace root `Cargo.toml`, replacing `PAGEFRAME_COMMIT` in all five entries with the SHA you want to pin:
 
 ```toml
 [dependencies]
@@ -149,7 +150,7 @@ anyrender_vello = { git = "https://github.com/RealWhyKnot/Pageframe.git", rev = 
 anyrender_vello_cpu = { git = "https://github.com/RealWhyKnot/Pageframe.git", rev = "PAGEFRAME_COMMIT" }
 ```
 
-Cargo reads `[patch.*]` tables from your workspace root. If you have a local `Pageframe` checkout next to your repo (`../Pageframe`), point the dependency and vendored patches at those local directories:
+For a local sibling checkout (`../Pageframe`):
 
 ```toml
 [dependencies]
@@ -167,30 +168,23 @@ anyrender_vello = { path = "../Pageframe/vendor/anyrender_vello" }
 anyrender_vello_cpu = { path = "../Pageframe/vendor/anyrender_vello_cpu" }
 ```
 
-Pageframe requires Rust `1.99` or newer (`rust-version = "1.99"`), and `rust-toolchain.toml` pins `1.100.0` for contributors. You also need Python 3 for Stylo's build script, plus a C toolchain. On Windows, install the Visual Studio C++ build tools (CI also uses Windows SDK `10.0.26100` or newer with x64 DXC for `WGPU_DX12_COMPILER=dxc`). On Linux, install `pkg-config` and `libfontconfig1-dev`. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full setup list.
+Build prerequisites: Rust `1.99+` (`rust-toolchain.toml` pins `1.100.0`), Python 3 (for Stylo's build script), and a C toolchain. Windows needs Visual Studio C++ build tools (CI uses Windows SDK `10.0.26100+` with x64 DXC for `WGPU_DX12_COMPILER=dxc`). Linux needs `pkg-config` and `libfontconfig1-dev`. See [CONTRIBUTING.md](CONTRIBUTING.md) for full setup steps.
 
 ## Current limits
 
-Boa and Pageframe's DOM cover core JavaScript and web APIs, with gaps remaining in newer browser APIs. Loading HTTPS pages requires your own `NetProvider`, and audio or video playback only works on Windows.
+Core JS and DOM APIs work, though newer web APIs still have gaps. HTTPS requires a custom `NetProvider`, and audio/video playback is Windows-only.
 
 ## Versioning
 
-Once tagged releases start, Pageframe follows [Semantic Versioning](https://semver.org) (`MAJOR.MINOR.PATCH`), starting at `0.1.0`.
-
-Before `1.0.0`, Pageframe uses a minor bump (`0.1.0` to `0.2.0`) for breaking changes to the API or its behavior. Patch bumps (`0.1.0` to `0.1.1`) keep existing apps compatible.
-
-From `1.0.0` on, a major bump breaks compatibility, a minor bump adds features without breaking existing code, and a patch bump fixes bugs.
-
-Nightly prereleases use tags like `v0.2.0-beta.20261124.0`: the target next version, the date in `YYYYMMDD` form, and a daily counter. If a commit since the last release is marked breaking with `!` after its type (`feat!:`) or a `BREAKING CHANGE:` footer, the target version advances to the next breaking version.
+Tagged releases will follow [SemVer](https://semver.org) starting at `0.1.0` (before `1.0.0`, minor bumps allow breaking changes and patch bumps stay compatible). Nightly prereleases use `v<target>-beta.YYYYMMDD.N` tags, advancing the target version when commits include `!` or `BREAKING CHANGE:`.
 
 ## Links
 
-- [CONTRIBUTING.md](CONTRIBUTING.md) explains how to build, test, and report bugs.
-- [.github/SECURITY.md](.github/SECURITY.md) explains how to report a security problem.
-- [CHANGELOG.md](CHANGELOG.md) lists changes by release.
-- [docs/licensing.md](docs/licensing.md) covers dependency licenses.
+- [CONTRIBUTING.md](CONTRIBUTING.md) (building, testing, bug reports)
+- [.github/SECURITY.md](.github/SECURITY.md) (security reports)
+- [CHANGELOG.md](CHANGELOG.md) (release history)
+- [docs/licensing.md](docs/licensing.md) (dependency licenses)
 
 ## License
 
-Pageframe is [MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE). The vendored Stylo CSS crates are MPL-2.0.
-See the [licensing guide](docs/licensing.md) for what to ship with your app and [NOTICE](NOTICE) for third-party credits.
+Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE). Vendored Stylo crates are MPL-2.0. See [docs/licensing.md](docs/licensing.md) and [NOTICE](NOTICE).
