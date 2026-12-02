@@ -621,14 +621,16 @@ fn collect(ctx: &DomCtx) -> (Vec<Update>, bool) {
                 continue;
             }
             if let Some(entry) = state.media.entries.get_mut(&node_id) {
-                entry.shown = Some(Arc::downgrade(&frame.rgba));
+                entry.shown = Some(Arc::downgrade(&frame.pixels));
             }
             pageframe_dom::media::present_frame(
                 &mut doc,
                 node_id,
                 frame.width,
                 frame.height,
-                frame.rgba,
+                frame.pixels,
+                frame.format,
+                frame.opaque,
             );
         }
     }

@@ -40,7 +40,7 @@ use anyrender::{PaintScene, Scene};
 use pageframe_dom::DISCLOSURE_MARKER_SIZE_EM;
 use pageframe_dom::node::{
     ListItemLayout, ListItemLayoutPosition, Marker, MarkerShape, MarkerSymbol, NodeData,
-    RasterImageData, SpecialElementData, TextBrush, TextInputData, TextNodeData,
+    PixelFormat, RasterImageData, SpecialElementData, TextBrush, TextInputData, TextNodeData,
 };
 use pageframe_dom::{BaseDocument, ElementData, HoistedPaintChild, Node, NodeId};
 use pageframe_traits::devtools::DevtoolSettings;
@@ -1297,10 +1297,14 @@ fn svg_viewport_affine(svg: &pageframe_dom::node::SvgImageData, width: f32, heig
 
 /// Ensure that the `resized_image` field has a correctly sized image
 fn to_peniko_image(image: &RasterImageData, quality: peniko::ImageQuality) -> peniko::ImageBrush {
+    let format = match image.format {
+        PixelFormat::Rgba8 => peniko::ImageFormat::Rgba8,
+        PixelFormat::Bgra8 => peniko::ImageFormat::Bgra8,
+    };
     peniko::ImageBrush {
         image: ImageData {
             data: image.data.clone(),
-            format: peniko::ImageFormat::Rgba8,
+            format,
             width: image.width,
             height: image.height,
             alpha_type: peniko::ImageAlphaType::Alpha,
@@ -2898,5 +2902,46 @@ fn corner_radii(style: &ComputedValues, size: Size, scale: f64) -> NonUniformRou
         top_right: resolve_radii(&s_border.border_top_right_radius),
         bottom_right: resolve_radii(&s_border.border_bottom_right_radius),
         bottom_left: resolve_radii(&s_border.border_bottom_left_radius),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use style::color::AbsoluteColor;
+    use style::computed_values::filter::single_value::T as StyloFilter;
+    use style::values::generics::NonNegative;
+
+    #[test]
+    fn bgra_raster_under_brightness_filter_renders_opaque_rgba() {
+        let bgra = Arc::new(vec![40, 120, 220, 255, 10, 50, 200, 255]);
+        let raster = RasterImageData::with_format(2, 1, bgra, PixelFormat::Bgra8, true);
+        let mut brush = to_peniko_image(&raster, peniko::ImageQuality::Low);
+        assert_eq!(brush.image.data.id(), raster.data.id());
+        assert_eq!(brush.image.format, peniko::ImageFormat::Bgra8);
+        brush.sampler.x_extend = peniko::Extend::Pad;
+        brush.sampler.y_extend = peniko::Extend::Pad;
+
+        let mut recording = Scene::new();
+        recording.draw_image(brush.as_ref(), Affine::IDENTITY);
+
+        let filters = pixel_filters(
+            &[StyloFilter::Brightness(NonNegative(1.0))],
+            &AbsoluteColor::BLACK,
+            1.0,
+        );
+        let FilterOutput::Image(filtered, region) =
+            filtered_image(recording, &filters, Rect::new(0.0, 0.0, 2.0, 1.0))
+        else {
+            panic!("expected filtered image output");
+        };
+        assert_eq!(region, Rect::new(0.0, 0.0, 2.0, 1.0));
+        let rendered = anyrender::render_to_buffer::<anyrender_vello_cpu::VelloCpuImageRenderer, _>(
+            |scene| scene.draw_image(filtered.as_ref(), Affine::translate((region.x0, region.y0))),
+            2,
+            1,
+        );
+        assert_eq!(rendered, vec![220, 120, 40, 255, 200, 50, 10, 255]);
     }
 }

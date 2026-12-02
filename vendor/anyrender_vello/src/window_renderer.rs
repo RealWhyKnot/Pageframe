@@ -758,6 +758,7 @@ impl VelloWindowRenderer {
                 renderer.mark_override_image_dirty(handle);
             }
             self.dynamic_textures.mark_dirty(&mut renderer);
+            self.dynamic_textures.flush(&render_surface.device_handle);
             let result = renderer.render_to_texture(
                 render_surface.device(),
                 render_surface.queue(),

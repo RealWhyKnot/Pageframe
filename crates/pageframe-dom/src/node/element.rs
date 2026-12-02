@@ -1011,21 +1011,42 @@ impl ElementData {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PixelFormat {
+    #[default]
+    Rgba8,
+    Bgra8,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct RasterImageData {
     /// The width of the image
     pub width: u32,
     /// The height of the image
     pub height: u32,
-    /// The raw image data in RGBA8 format
+    /// The raw image data in `format` layout
     pub data: Blob<u8>,
+    pub format: PixelFormat,
+    pub opaque: bool,
 }
 impl RasterImageData {
     pub fn new(width: u32, height: u32, data: Arc<Vec<u8>>) -> Self {
+        Self::with_format(width, height, data, PixelFormat::Rgba8, false)
+    }
+
+    pub fn with_format(
+        width: u32,
+        height: u32,
+        data: Arc<Vec<u8>>,
+        format: PixelFormat,
+        opaque: bool,
+    ) -> Self {
         Self {
             width,
             height,
             data: Blob::new(data),
+            format,
+            opaque,
         }
     }
 }

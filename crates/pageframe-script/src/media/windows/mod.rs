@@ -127,11 +127,13 @@ struct VideoSample {
 
 impl VideoSample {
     fn into_frame(self, buffers: &mut FrameBuffers) -> windows_core::Result<Frame> {
-        let rgba = buffers.convert(&self.sample, &self.format)?;
+        let pixels = buffers.convert(&self.sample, &self.format)?;
         Ok(Frame {
             width: self.format.crop.2,
             height: self.format.crop.3,
-            rgba,
+            pixels,
+            format: pageframe_dom::node::PixelFormat::Bgra8,
+            opaque: true,
             media_time: self.time,
         })
     }

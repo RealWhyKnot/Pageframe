@@ -73,12 +73,23 @@ fn invalid() -> windows_core::Error {
     windows::Win32::Foundation::E_UNEXPECTED.into()
 }
 
+fn copy_opaque_bgra(src: &[u8], dst: &mut [u8]) {
+    for (src_px, dst_px) in src
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(dst.as_chunks_mut::<4>().0.iter_mut())
+    {
+        *dst_px = (u32::from_le_bytes(*src_px) | 0xFF00_0000).to_le_bytes();
+    }
+}
+
 fn convert_rows(
     bytes: &[u8],
     first_row: usize,
     pitch: isize,
     format: &VideoFormat,
-    rgba: &mut Vec<u8>,
+    bgra: &mut Vec<u8>,
 ) -> Option<()> {
     let (x, y, width, height) = format.crop;
     let row_bytes = usize::try_from(width).ok()?.checked_mul(4)?;
@@ -95,57 +106,23 @@ fn convert_rows(
     let last = row_at(y.checked_add(height.checked_sub(1)?)?)?;
     bytes.get(first.min(last)..first.max(last).checked_add(row_bytes)?)?;
     let size = row_bytes.checked_mul(usize::try_from(height).ok()?)?;
-    rgba.clear();
-    rgba.try_reserve(size).ok()?;
-    for (row, output) in (y..y.checked_add(height)?)
-        .zip(rgba.spare_capacity_mut()[..size].chunks_exact_mut(row_bytes))
-    {
-        let start = row_at(row)?;
-        swizzle(bytes.get(start..start + row_bytes)?, output);
+    bgra.truncate(size);
+    if bgra.len() < size {
+        bgra.try_reserve(size - bgra.len()).ok()?;
+        bgra.resize(size, 0);
     }
-    // SAFETY: the row loop above wrote every one of the `size` bytes via `swizzle`.
-    unsafe { rgba.set_len(size) };
-    Some(())
-}
-
-#[inline]
-fn swizzle_u32(bgra: u32) -> [u8; 4] {
-    let rgba = 0xff00_0000
-        | (bgra & 0x0000_ff00)
-        | ((bgra & 0x00ff_0000) >> 16)
-        | ((bgra & 0x0000_00ff) << 16);
-    rgba.to_le_bytes()
-}
-
-fn swizzle(input: &[u8], output: &mut [std::mem::MaybeUninit<u8>]) {
-    let (in_blocks, in_rest) = input.as_chunks::<16>();
-    let (out_blocks, out_rest) = output.as_chunks_mut::<16>();
-    for (source, target) in in_blocks.iter().zip(out_blocks) {
-        let mut bytes = [0u8; 16];
-        for px in 0..4 {
-            let offset = px * 4;
-            let bgra = u32::from_le_bytes([
-                source[offset],
-                source[offset + 1],
-                source[offset + 2],
-                source[offset + 3],
-            ]);
-            let rgba = swizzle_u32(bgra);
-            bytes[offset] = rgba[0];
-            bytes[offset + 1] = rgba[1];
-            bytes[offset + 2] = rgba[2];
-            bytes[offset + 3] = rgba[3];
+    if pitch > 0 && stride == row_bytes {
+        copy_opaque_bgra(bytes.get(first..first.checked_add(size)?)?, bgra);
+    } else {
+        let mut dst_offset = 0;
+        for row in y..y.checked_add(height)? {
+            let start = row_at(row)?;
+            let src = bytes.get(start..start + row_bytes)?;
+            copy_opaque_bgra(src, &mut bgra[dst_offset..dst_offset + row_bytes]);
+            dst_offset += row_bytes;
         }
-        *target = bytes.map(std::mem::MaybeUninit::new);
     }
-    for (source, target) in in_rest
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(out_rest.as_chunks_mut::<4>().0)
-    {
-        *target = swizzle_u32(u32::from_le_bytes(*source)).map(std::mem::MaybeUninit::new);
-    }
+    Some(())
 }
 
 #[derive(Default)]
@@ -180,7 +157,7 @@ impl FrameBuffers {
 fn frame_pixels(
     sample: &IMFSample,
     format: &VideoFormat,
-    rgba: &mut Vec<u8>,
+    bgra: &mut Vec<u8>,
 ) -> windows_core::Result<()> {
     // SAFETY: the buffer stays locked while a checked slice of `length` bytes is read.
     unsafe {
@@ -211,7 +188,7 @@ fn frame_pixels(
                         first,
                         isize::try_from(pitch).ok()?,
                         format,
-                        rgba,
+                        bgra,
                     )
                 })
             };
@@ -239,7 +216,7 @@ fn frame_pixels(
                     first,
                     pitch,
                     format,
-                    rgba,
+                    bgra,
                 )
             })
         };
@@ -290,35 +267,31 @@ pub(super) fn audio_frames(
 
 #[cfg(test)]
 mod tests {
-    use super::{VideoFormat, convert_rows, swizzle};
+    use super::{VideoFormat, convert_rows};
 
     #[test]
-    fn swizzle_handles_simd_blocks_and_tail_pixels() {
-        for pixel_count in [0usize, 1, 3, 4, 5, 17] {
-            let mut input = Vec::with_capacity(pixel_count * 4);
-            let mut expected = Vec::with_capacity(pixel_count * 4);
-            for i in 0..u8::try_from(pixel_count).unwrap_or(0) {
-                let b = i.wrapping_mul(17);
-                let g = i.wrapping_mul(31).wrapping_add(1);
-                let r = i.wrapping_mul(53).wrapping_add(2);
-                input.extend_from_slice(&[b, g, r, 0x12]);
-                expected.extend_from_slice(&[r, g, b, 255]);
-            }
-            let mut out = vec![std::mem::MaybeUninit::uninit(); pixel_count * 4];
-            swizzle(&input, &mut out);
-            let actual: Vec<u8> = out
-                .into_iter()
-                // SAFETY: `swizzle` initializes every output byte for `input.len()` multiples of 4.
-                .map(|b| unsafe { b.assume_init() })
-                .collect();
-            assert_eq!(actual, expected, "pixel_count={pixel_count}");
-        }
+    fn conversion_copies_contiguous_bgra_rows_with_opaque_alpha() {
+        let bytes = [1, 2, 3, 0, 4, 5, 6, 0x12, 7, 8, 9, 0, 10, 11, 12, 0x34];
+        let expected = [1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255];
+        let mut pixels = Vec::new();
+        let format = VideoFormat {
+            width: 2,
+            height: 2,
+            stride: 8,
+            crop: (0, 0, 2, 2),
+        };
+        assert_eq!(convert_rows(&bytes, 0, 8, &format, &mut pixels), Some(()));
+        assert_eq!(pixels, expected);
+        let storage = pixels.as_ptr();
+        assert_eq!(convert_rows(&bytes, 0, 8, &format, &mut pixels), Some(()));
+        assert_eq!(pixels.as_ptr(), storage);
+        assert_eq!(pixels, expected);
     }
 
     #[test]
     fn conversion_crops_padded_rows_in_either_direction() {
         let bytes = [
-            1, 2, 3, 0, 4, 5, 6, 0, 0, 0, 0, 0, 7, 8, 9, 0, 10, 11, 12, 0, 0, 0, 0, 0,
+            1, 2, 3, 0, 4, 5, 6, 0x12, 0, 0, 0, 0, 7, 8, 9, 0, 10, 11, 12, 0x34, 0, 0, 0, 0,
         ];
         let mut pixels = Vec::new();
         let format = VideoFormat {
@@ -328,13 +301,13 @@ mod tests {
             crop: (1, 0, 1, 2),
         };
         assert_eq!(convert_rows(&bytes, 0, 12, &format, &mut pixels), Some(()));
-        assert_eq!(pixels, [6, 5, 4, 255, 12, 11, 10, 255]);
+        assert_eq!(pixels, [4, 5, 6, 255, 10, 11, 12, 255]);
         let storage = pixels.as_ptr();
         assert_eq!(
             convert_rows(&bytes, 12, -12, &format, &mut pixels),
             Some(())
         );
-        assert_eq!(pixels, [12, 11, 10, 255, 6, 5, 4, 255]);
+        assert_eq!(pixels, [10, 11, 12, 255, 4, 5, 6, 255]);
         assert_eq!(pixels.as_ptr(), storage);
         assert_eq!(
             convert_rows(&bytes[..15], 0, 12, &format, &mut pixels),

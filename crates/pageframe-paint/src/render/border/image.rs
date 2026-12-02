@@ -6,7 +6,7 @@ use anyrender::{PaintScene, Scene};
 use kurbo::{Affine, Rect, Size};
 use num_traits::ToPrimitive as _;
 use pageframe_dom::CopyStyleGetters as _;
-use pageframe_dom::node::{ImageData, RasterImageData, Status};
+use pageframe_dom::node::{ImageData, PixelFormat, RasterImageData, Status};
 use peniko::{Extend, Fill};
 use style::values::computed::border::BorderImageRepeat;
 use style::values::computed::image::Image;
@@ -722,6 +722,8 @@ fn crop(
             width: image.width,
             height: image.height,
             data: image.data,
+            format: raster.format,
+            opaque: raster.opaque,
         });
     }
     let stride = usize::try_from(raster.width).ok()? * 4;
@@ -731,14 +733,19 @@ fn crop(
     for row in usize::try_from(y0).ok()?..usize::try_from(y1).ok()? {
         pixels.extend_from_slice(bytes.get(row * stride + start..row * stride + end)?);
     }
-    let cropped = RasterImageData {
-        width: x1 - x0,
-        height: y1 - y0,
-        data: peniko::Blob::new(Arc::new(pixels)),
-    };
+    let cropped = RasterImageData::with_format(
+        x1 - x0,
+        y1 - y0,
+        Arc::new(pixels),
+        raster.format,
+        raster.opaque,
+    );
     let image = peniko::ImageData {
         data: cropped.data.clone(),
-        format: peniko::ImageFormat::Rgba8,
+        format: match raster.format {
+            PixelFormat::Rgba8 => peniko::ImageFormat::Rgba8,
+            PixelFormat::Bgra8 => peniko::ImageFormat::Bgra8,
+        },
         alpha_type: peniko::ImageAlphaType::Alpha,
         width: cropped.width,
         height: cropped.height,
@@ -788,11 +795,7 @@ mod tests {
         let pixels: Vec<u8> = (0..4 * 4 * 4)
             .map(|byte| u8::try_from(byte).unwrap_or(0))
             .collect();
-        let raster = RasterImageData {
-            width: 4,
-            height: 4,
-            data: peniko::Blob::new(Arc::new(pixels)),
-        };
+        let raster = RasterImageData::new(4, 4, Arc::new(pixels));
         let first = crop(&raster, 1.0, 1.0, 3.0, 3.0).expect("inside the image");
         let second = crop(&raster, 1.0, 1.0, 3.0, 3.0).expect("inside the image");
         assert_eq!(first.data.id(), second.data.id());

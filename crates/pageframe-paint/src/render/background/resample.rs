@@ -1,6 +1,6 @@
 use anyrender::PaintScene;
 use kurbo::{Affine, Rect};
-use pageframe_dom::node::RasterImageData;
+use pageframe_dom::node::{PixelFormat, RasterImageData};
 use peniko::{
     Blob, Extend, Fill, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality,
 };
@@ -131,7 +131,8 @@ pub(super) fn draw_filtered(
         Extend::Pad => false,
         _ => return false,
     };
-    if b != 0.0
+    if image.format != PixelFormat::Rgba8
+        || b != 0.0
         || c != 0.0
         || a < 1.0
         || d < 1.0

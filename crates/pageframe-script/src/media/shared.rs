@@ -28,7 +28,9 @@ pub(crate) struct Metadata {
 pub(crate) struct Frame {
     pub width: u32,
     pub height: u32,
-    pub rgba: Arc<Vec<u8>>,
+    pub pixels: Arc<Vec<u8>>,
+    pub format: pageframe_dom::node::PixelFormat,
+    pub opaque: bool,
     pub media_time: f64,
 }
 

@@ -133,6 +133,15 @@ impl PaintScene for VelloScenePainter<'_, '_> {
                         image: handle,
                         sampler: image.sampler,
                     })
+                } else if image.image.format == peniko::ImageFormat::Bgra8 {
+                    let converted = bgra_to_opaque_rgba(image.image);
+                    let brush = ImageBrush {
+                        image: converted,
+                        sampler: image.sampler,
+                    };
+                    self.inner
+                        .fill(style, transform, &brush, brush_transform, shape);
+                    return;
                 } else {
                     BrushRef::Image(image)
                 }
@@ -213,5 +222,19 @@ impl PaintScene for VelloScenePainter<'_, '_> {
     ) {
         self.inner
             .draw_blurred_rounded_rect(transform, rect, brush, radius, std_dev);
+    }
+}
+
+fn bgra_to_opaque_rgba(image: &ImageData) -> ImageData {
+    let mut rgba = Vec::with_capacity(image.data.data().len());
+    for px in image.data.data().as_chunks::<4>().0 {
+        rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
+    }
+    ImageData {
+        data: peniko::Blob::new(Arc::new(rgba)),
+        format: peniko::ImageFormat::Rgba8,
+        alpha_type: peniko::ImageAlphaType::Alpha,
+        width: image.width,
+        height: image.height,
     }
 }

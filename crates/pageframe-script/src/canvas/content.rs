@@ -12,7 +12,7 @@ use pageframe_dom::canvas::{
 };
 use pageframe_dom::canvas::{MAX_AREA, Rect};
 use pageframe_dom::local_name;
-use pageframe_dom::node::RasterImageData;
+use pageframe_dom::node::{PixelFormat, RasterImageData};
 
 use super::ops::{apply, arg, finite, index_size, nums, required};
 use super::{GradientData, bytes_value, canvas_of, gradient_object};
@@ -385,11 +385,14 @@ pub(super) fn draw_image(
             let size = (f64::from(raster.width), f64::from(raster.height));
             let (src_rect, dst_rect) = draw_rects(args, size, context)?;
             let pixels = raster.data.as_ref();
-            let opaque = known_opaque || pixels.as_chunks::<4>().0.iter().all(|px| px[3] == 255);
-            let data = if opaque {
-                Cow::Borrowed(pixels)
-            } else {
-                Cow::Owned(ImageSource::premultiply(pixels))
+            let opaque = known_opaque
+                || raster.opaque
+                || (raster.format == PixelFormat::Rgba8
+                    && pixels.as_chunks::<4>().0.iter().all(|px| px[3] == 255));
+            let data = match raster.format {
+                PixelFormat::Rgba8 if opaque => Cow::Borrowed(pixels),
+                PixelFormat::Rgba8 => Cow::Owned(ImageSource::premultiply(pixels)),
+                PixelFormat::Bgra8 => Cow::Owned(ImageSource::from_bgra(pixels, opaque)),
             };
             let image = ImageSource {
                 width: raster.width,
@@ -528,5 +531,43 @@ __pageframe_send_message([px(0, 0), px(1, 1), px(2, 1), px(3, 1), px(5, 1), px(6
         assert_eq!(parts[4], "127,0,128,255");
         assert_eq!(parts[5], "127,0,128,255");
         assert_eq!(parts[6], "255,0,0,255");
+    }
+
+    #[test]
+    fn draw_image_reads_opaque_bgra_video_frame() {
+        use pageframe_dom::Document as _;
+        use pageframe_dom::node::PixelFormat;
+        use std::sync::Arc;
+
+        let mut doc = ScriptDocument::from_html(
+            "<!doctype html><body><video id='v'></video><canvas id='c' width='2' height='2'></canvas></body>",
+            DocumentConfig::default(),
+        );
+        let video_id = doc.inner().query_selector("#v").unwrap().unwrap();
+        let bgra = vec![40, 120, 220, 0, 10, 50, 200, 0, 0, 255, 0, 0, 255, 0, 0, 0];
+        pageframe_dom::media::present_frame(
+            &mut doc.inner_mut(),
+            video_id,
+            2,
+            2,
+            Arc::new(bgra),
+            PixelFormat::Bgra8,
+            true,
+        );
+        doc.eval(
+            r#"
+const v = document.getElementById("v");
+const c = document.getElementById("c");
+const ctx = c.getContext("2d");
+ctx.drawImage(v, 0, 0);
+const d = ctx.getImageData(0, 0, 2, 2).data;
+__pageframe_send_message([...d].join(","));
+"#,
+        );
+        assert_eq!(doc.take_js_errors(), Vec::<String>::new());
+        assert_eq!(
+            doc.take_messages().join(""),
+            "220,120,40,255,200,50,10,255,0,255,0,255,0,0,255,255"
+        );
     }
 }

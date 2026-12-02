@@ -5,14 +5,16 @@ use pageframe_traits::node_id::NodeId;
 
 use crate::BaseDocument;
 use crate::layout::damage::ALL_DAMAGE;
-use crate::node::{ImageData, RasterImageData, SpecialElementData};
+use crate::node::{ImageData, PixelFormat, RasterImageData, SpecialElementData};
 
 pub fn present_frame(
     doc: &mut BaseDocument,
     node_id: NodeId,
     width: u32,
     height: u32,
-    rgba: Arc<Vec<u8>>,
+    pixels: Arc<Vec<u8>>,
+    format: PixelFormat,
+    opaque: bool,
 ) {
     let Some(node) = doc.get_node_mut(node_id) else {
         return;
@@ -26,7 +28,7 @@ pub fn present_frame(
     let same_size = element
         .raster_image_data()
         .is_some_and(|data| data.width == width && data.height == height);
-    let frame = RasterImageData::new(width, height, rgba);
+    let frame = RasterImageData::with_format(width, height, pixels, format, opaque);
     if let Some(image) = element.raster_image_data_mut() {
         *image = frame;
     } else {

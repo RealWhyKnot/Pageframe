@@ -25,8 +25,8 @@ pub use custom_widget::{
 pub use element::{
     CanvasData, DateField, DateIndicator, DocumentData, ElementData, GaugeRegion, ImageData,
     ImageFallback, ImageResourceData, LayoutData, ListItemLayout, ListItemLayoutPosition, Marker,
-    MarkerShape, MarkerSymbol, RasterImageData, SpecialElementData, SpecialElementType, Status,
-    UnsnappedBox,
+    MarkerShape, MarkerSymbol, PixelFormat, RasterImageData, SpecialElementData,
+    SpecialElementType, Status, UnsnappedBox,
 };
 pub(crate) use element::{parse_classes, parse_html_float};
 pub use node::*;

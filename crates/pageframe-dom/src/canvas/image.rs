@@ -25,6 +25,25 @@ impl ImageSource<'_> {
         out
     }
 
+    pub fn from_bgra(bytes: &[u8], opaque: bool) -> Vec<u8> {
+        let mut out = Vec::with_capacity(bytes.len());
+        for px in bytes.as_chunks::<4>().0 {
+            if opaque {
+                out.extend_from_slice(&[px[2], px[1], px[0], 255]);
+            } else {
+                let a = u32::from(px[3]);
+                if a == 255 {
+                    out.extend_from_slice(&[px[2], px[1], px[0], 255]);
+                } else {
+                    let premul =
+                        |c: u8| u8::try_from((u32::from(c) * a + 127) / 255).unwrap_or(255);
+                    out.extend_from_slice(&[premul(px[2]), premul(px[1]), premul(px[0]), px[3]]);
+                }
+            }
+        }
+        out
+    }
+
     fn texel(&self, x: i64, y: i64, bounds: (i64, i64, i64, i64)) -> [f32; 4] {
         let x = x.clamp(bounds.0, bounds.2 - 1) as usize;
         let y = y.clamp(bounds.1, bounds.3 - 1) as usize;
@@ -640,5 +659,18 @@ mod tests {
         let translucent = [10, 20, 30, 128];
         c.put_image_data(&translucent, (1, 1), (1, 1), Rect::new(0.0, 0.0, 1.0, 1.0));
         assert!(!c.is_known_opaque());
+    }
+
+    #[test]
+    fn from_bgra_swaps_channels_and_forces_opaque_alpha() {
+        let bgra = [40, 120, 220, 0, 10, 20, 30, 128];
+        assert_eq!(
+            ImageSource::from_bgra(&bgra, true),
+            [220, 120, 40, 255, 30, 20, 10, 255]
+        );
+        assert_eq!(
+            ImageSource::from_bgra(&bgra, false),
+            [0, 0, 0, 0, 15, 10, 5, 128]
+        );
     }
 }

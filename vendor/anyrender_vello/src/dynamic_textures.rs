@@ -4,8 +4,15 @@ use peniko::{ImageAlphaType, ImageData, ImageFormat};
 use rustc_hash::FxHashMap;
 use vello::Renderer as VelloRenderer;
 use wgpu::{
-    Extent3d, Origin3d, TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureAspect,
-    TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
+    BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
+    BindGroupLayoutEntry, BindingResource, BindingType, ColorTargetState, ColorWrites,
+    CommandEncoder, CommandEncoderDescriptor, Device, Extent3d, FragmentState, LoadOp,
+    MultisampleState, Operations, Origin3d, PipelineLayoutDescriptor, PrimitiveState,
+    RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor,
+    ShaderModuleDescriptor, ShaderSource, ShaderStages, StoreOp, TexelCopyBufferLayout,
+    TexelCopyTextureInfo, Texture, TextureAspect, TextureDescriptor, TextureDimension,
+    TextureFormat, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
+    TextureViewDimension, VertexState,
 };
 use wgpu_context::DeviceHandle;
 
@@ -14,8 +21,162 @@ use crate::shared::lock;
 const MIN_DYNAMIC_DIM: u32 = 128;
 const EVICT_AFTER_FRAMES: u64 = 3;
 
+const BGRA_BLIT_SHADER: &str = r#"
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
+    var out: VertexOutput;
+    let x = f32((vertex_index << 1u) & 2u);
+    let y = f32(vertex_index & 2u);
+    out.position = vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
+    return out;
+}
+
+@group(0) @binding(0) var src: texture_2d<f32>;
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let c = textureLoad(src, vec2<i32>(in.position.xy), 0);
+    return vec4<f32>(c.rgb, 1.0);
+}
+"#;
+
+struct BgraBlitter {
+    pipeline: RenderPipeline,
+    bind_group_layout: BindGroupLayout,
+}
+
+impl BgraBlitter {
+    fn new(device: &Device) -> Self {
+        let shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("anyrender_vello bgra blit shader"),
+            source: ShaderSource::Wgsl(BGRA_BLIT_SHADER.into()),
+        });
+        let bind_group_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("anyrender_vello bgra blit bind group layout"),
+            entries: &[BindGroupLayoutEntry {
+                binding: 0,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Texture {
+                    sample_type: TextureSampleType::Float { filterable: false },
+                    view_dimension: TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("anyrender_vello bgra blit pipeline layout"),
+            bind_group_layouts: &[Some(&bind_group_layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("anyrender_vello bgra blit pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(ColorTargetState {
+                    format: TextureFormat::Rgba8Unorm,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+            }),
+            primitive: PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        Self {
+            pipeline,
+            bind_group_layout,
+        }
+    }
+
+    fn blit(&self, encoder: &mut CommandEncoder, bind_group: &BindGroup, target: &TextureView) {
+        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+            label: Some("anyrender_vello bgra blit pass"),
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations {
+                    load: LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, bind_group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+struct BgraStaging {
+    texture: Texture,
+    bind_group: BindGroup,
+}
+
+fn create_bgra_staging(
+    device: &Device,
+    layout: &BindGroupLayout,
+    width: u32,
+    height: u32,
+) -> BgraStaging {
+    let texture = device.create_texture(&TextureDescriptor {
+        label: Some("anyrender_vello bgra staging texture"),
+        size: Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Bgra8Unorm,
+        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&TextureViewDescriptor::default());
+    let bind_group = device.create_bind_group(&BindGroupDescriptor {
+        label: Some("anyrender_vello bgra staging bind group"),
+        layout,
+        entries: &[BindGroupEntry {
+            binding: 0,
+            resource: BindingResource::TextureView(&view),
+        }],
+    });
+    BgraStaging {
+        texture,
+        bind_group,
+    }
+}
+
+struct PendingBlit {
+    width: u32,
+    height: u32,
+    index: usize,
+}
+
 pub(crate) struct GpuTexture {
     pub(crate) texture: Texture,
+    target_view: Option<TextureView>,
+    staging: Option<BgraStaging>,
     pub(crate) handle: ImageData,
 }
 
@@ -75,8 +236,15 @@ impl<T> PoolBookkeeping<T> {
         ResolveResult::Create
     }
 
-    pub(crate) fn insert_new(&mut self, width: u32, height: u32, blob_id: u64, resource: T) -> &T {
+    pub(crate) fn insert_new(
+        &mut self,
+        width: u32,
+        height: u32,
+        blob_id: u64,
+        resource: T,
+    ) -> usize {
         let bucket = self.slots.entry((width, height)).or_default();
+        let index = bucket.len();
         bucket.push(Slot {
             resource,
             last_blob_id: blob_id,
@@ -84,11 +252,15 @@ impl<T> PoolBookkeeping<T> {
             used_this_frame: true,
             dirty: false,
         });
-        &bucket.last().expect("just pushed").resource
+        index
     }
 
     pub(crate) fn slot(&self, width: u32, height: u32, index: usize) -> &T {
         &self.slots[&(width, height)][index].resource
+    }
+
+    pub(crate) fn slot_mut(&mut self, width: u32, height: u32, index: usize) -> &mut T {
+        &mut self.slots.get_mut(&(width, height)).expect("slot bucket")[index].resource
     }
 
     pub(crate) fn drain_dirty(&mut self, mut mark: impl FnMut(&T)) {
@@ -129,11 +301,15 @@ impl<T> PoolBookkeeping<T> {
 #[derive(Default)]
 pub(crate) struct DynamicTexturePool {
     inner: PoolBookkeeping<GpuTexture>,
+    blitter: Option<BgraBlitter>,
+    pending_blits: Vec<PendingBlit>,
 }
 
 impl DynamicTexturePool {
     pub(crate) fn is_eligible(image: &ImageData, max_dim: u32) -> bool {
-        if image.format != ImageFormat::Rgba8 || image.alpha_type != ImageAlphaType::Alpha {
+        if !matches!(image.format, ImageFormat::Rgba8 | ImageFormat::Bgra8)
+            || image.alpha_type != ImageAlphaType::Alpha
+        {
             return false;
         }
         if image.width < MIN_DYNAMIC_DIM
@@ -150,6 +326,7 @@ impl DynamicTexturePool {
     }
 
     pub(crate) fn begin_frame(&mut self) {
+        self.pending_blits.clear();
         self.inner.begin_frame();
     }
 
@@ -164,13 +341,9 @@ impl DynamicTexturePool {
         let blob_id = image.data.id();
         let bytes = image.data.data();
 
-        match self.inner.classify(width, height, blob_id) {
-            ResolveResult::Hit(index) => &self.inner.slot(width, height, index).handle,
-            ResolveResult::Reuse(index) => {
-                let slot = self.inner.slot(width, height, index);
-                write_texture(device_handle, &slot.texture, width, height, bytes);
-                &slot.handle
-            }
+        let index = match self.inner.classify(width, height, blob_id) {
+            ResolveResult::Hit(index) => return &self.inner.slot(width, height, index).handle,
+            ResolveResult::Reuse(index) => index,
             ResolveResult::Create => {
                 let texture = device_handle.device.create_texture(&TextureDescriptor {
                     label: Some("anyrender_vello dynamic texture"),
@@ -183,17 +356,80 @@ impl DynamicTexturePool {
                     sample_count: 1,
                     dimension: TextureDimension::D2,
                     format: TextureFormat::Rgba8Unorm,
-                    usage: TextureUsages::COPY_SRC | TextureUsages::COPY_DST,
+                    usage: TextureUsages::COPY_SRC
+                        | TextureUsages::COPY_DST
+                        | TextureUsages::RENDER_ATTACHMENT,
                     view_formats: &[],
                 });
-                write_texture(device_handle, &texture, width, height, bytes);
                 let handle = lock(renderer).register_texture(texture.clone());
-                &self
-                    .inner
-                    .insert_new(width, height, blob_id, GpuTexture { texture, handle })
-                    .handle
+                self.inner.insert_new(
+                    width,
+                    height,
+                    blob_id,
+                    GpuTexture {
+                        texture,
+                        target_view: None,
+                        staging: None,
+                        handle,
+                    },
+                )
+            }
+        };
+
+        match image.format {
+            ImageFormat::Rgba8 => {
+                let slot = self.inner.slot(width, height, index);
+                write_texture(device_handle, &slot.texture, width, height, bytes);
+                &slot.handle
+            }
+            ImageFormat::Bgra8 => {
+                let blitter = self
+                    .blitter
+                    .get_or_insert_with(|| BgraBlitter::new(&device_handle.device));
+                let slot = self.inner.slot_mut(width, height, index);
+                let staging = slot.staging.get_or_insert_with(|| {
+                    create_bgra_staging(
+                        &device_handle.device,
+                        &blitter.bind_group_layout,
+                        width,
+                        height,
+                    )
+                });
+                slot.target_view.get_or_insert_with(|| {
+                    slot.texture.create_view(&TextureViewDescriptor::default())
+                });
+                write_texture(device_handle, &staging.texture, width, height, bytes);
+                self.pending_blits.push(PendingBlit {
+                    width,
+                    height,
+                    index,
+                });
+                &slot.handle
+            }
+            _ => unreachable!("is_eligible filters to Rgba8 and Bgra8"),
+        }
+    }
+
+    pub(crate) fn flush(&mut self, device_handle: &DeviceHandle) {
+        if self.pending_blits.is_empty() {
+            return;
+        }
+        let Some(blitter) = &self.blitter else {
+            self.pending_blits.clear();
+            return;
+        };
+        let mut encoder = device_handle
+            .device
+            .create_command_encoder(&CommandEncoderDescriptor {
+                label: Some("anyrender_vello bgra blit"),
+            });
+        for blit in self.pending_blits.drain(..) {
+            let slot = self.inner.slot(blit.width, blit.height, blit.index);
+            if let (Some(staging), Some(target_view)) = (&slot.staging, &slot.target_view) {
+                blitter.blit(&mut encoder, &staging.bind_group, target_view);
             }
         }
+        device_handle.queue.submit([encoder.finish()]);
     }
 
     pub(crate) fn mark_dirty(&mut self, renderer: &mut VelloRenderer) {
@@ -207,6 +443,8 @@ impl DynamicTexturePool {
     }
 
     pub(crate) fn clear(&mut self, renderer: &mut VelloRenderer) {
+        self.pending_blits.clear();
+        self.blitter = None;
         self.inner
             .clear(|entry| renderer.unregister_texture(entry.handle));
     }
@@ -259,7 +497,8 @@ mod tests {
             ResolveResult::Create => {
                 let id = *next_id;
                 *next_id += 1;
-                (*pool.insert_new(width, height, blob_id, id), "create")
+                let idx = pool.insert_new(width, height, blob_id, id);
+                (*pool.slot(width, height, idx), "create")
             }
         }
     }
@@ -360,12 +599,172 @@ mod tests {
             format: ImageFormat::Bgra8,
             ..valid.clone()
         };
-        assert!(!DynamicTexturePool::is_eligible(&bgra, 8192));
+        assert!(DynamicTexturePool::is_eligible(&bgra, 8192));
+        assert!(!DynamicTexturePool::is_eligible(
+            &ImageData {
+                alpha_type: ImageAlphaType::AlphaPremultiplied,
+                ..bgra.clone()
+            },
+            8192
+        ));
+        assert!(!DynamicTexturePool::is_eligible(
+            &ImageData {
+                data: Blob::new(Arc::new(vec![0u8; 127 * 128 * 4])),
+                width: 127,
+                ..bgra
+            },
+            8192
+        ));
 
         let short = ImageData {
             data: Blob::new(Arc::new(vec![0u8; 128 * 128 * 4 - 1])),
             ..valid
         };
         assert!(!DynamicTexturePool::is_eligible(&short, 8192));
+    }
+
+    #[test]
+    #[ignore = "needs a GPU adapter"]
+    fn bgra_upload_blits_to_opaque_rgba_override_texture() {
+        use crate::backends::{BackendChoice, create_instance};
+        use std::num::NonZeroUsize;
+        use vello::RendererOptions;
+        use wgpu::{BufferDescriptor, BufferUsages, MapMode, PollType, TexelCopyBufferInfo};
+
+        let choice = BackendChoice::from_env();
+        let primary = pollster::block_on(DeviceHandle::new_from_compatible_surface(
+            create_instance(choice.primary),
+            None,
+            None,
+            None,
+        ));
+        let device_handle = match (primary, choice.fallback) {
+            (Ok(handle), _) => handle,
+            (Err(_), Some(fallback)) => {
+                pollster::block_on(DeviceHandle::new_from_compatible_surface(
+                    create_instance(fallback),
+                    None,
+                    None,
+                    None,
+                ))
+                .expect("compatible GPU device")
+            }
+            (Err(err), None) => panic!("no compatible GPU device: {err:?}"),
+        };
+
+        let renderer = Mutex::new(
+            VelloRenderer::new(
+                &device_handle.device,
+                RendererOptions {
+                    use_cpu: false,
+                    num_init_threads: NonZeroUsize::new(1),
+                    antialiasing_support: vello::AaSupport::area_only(),
+                    pipeline_cache: None,
+                },
+            )
+            .expect("vello renderer"),
+        );
+
+        let readback = |texture: &Texture| -> Vec<u8> {
+            let size = Extent3d {
+                width: 128,
+                height: 128,
+                depth_or_array_layers: 1,
+            };
+            let buffer = device_handle.device.create_buffer(&BufferDescriptor {
+                label: None,
+                size: 128 * 128 * 4,
+                usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut encoder = device_handle
+                .device
+                .create_command_encoder(&CommandEncoderDescriptor::default());
+            encoder.copy_texture_to_buffer(
+                texture.as_image_copy(),
+                TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(128 * 4),
+                        rows_per_image: Some(128),
+                    },
+                },
+                size,
+            );
+            device_handle.queue.submit([encoder.finish()]);
+            buffer.slice(..).map_async(MapMode::Read, |_| {});
+            device_handle
+                .device
+                .poll(PollType::wait_indefinitely())
+                .expect("poll readback");
+            buffer
+                .slice(..)
+                .get_mapped_range()
+                .expect("mapped readback")
+                .to_vec()
+        };
+
+        let mut pool = DynamicTexturePool::default();
+
+        let first_bytes: Vec<u8> = (0..128 * 128)
+            .flat_map(|i| {
+                let b = u8::try_from((i * 3) % 256).unwrap_or(0);
+                let g = u8::try_from((i * 5) % 256).unwrap_or(0);
+                let r = u8::try_from((i * 7) % 256).unwrap_or(0);
+                [b, g, r, 0]
+            })
+            .collect();
+        let first_image = ImageData {
+            data: Blob::new(Arc::new(first_bytes)),
+            format: ImageFormat::Bgra8,
+            alpha_type: ImageAlphaType::Alpha,
+            width: 128,
+            height: 128,
+        };
+
+        pool.begin_frame();
+        let first_handle = pool
+            .resolve_or_upload(&renderer, &device_handle, &first_image)
+            .clone();
+        pool.mark_dirty(&mut lock(&renderer));
+        pool.flush(&device_handle);
+
+        let actual = readback(&pool.inner.slot(128, 128, 0).texture);
+        for (i, px) in actual.as_chunks::<4>().0.iter().enumerate() {
+            let expected = [
+                u8::try_from((i * 7) % 256).unwrap_or(0),
+                u8::try_from((i * 5) % 256).unwrap_or(0),
+                u8::try_from((i * 3) % 256).unwrap_or(0),
+                255,
+            ];
+            assert_eq!(px, &expected, "pixel {i} mismatch on create");
+        }
+
+        let second_bytes: Vec<u8> = (0..128 * 128).flat_map(|_| [10u8, 20, 200, 0]).collect();
+        let second_image = ImageData {
+            data: Blob::new(Arc::new(second_bytes)),
+            format: ImageFormat::Bgra8,
+            alpha_type: ImageAlphaType::Alpha,
+            width: 128,
+            height: 128,
+        };
+
+        pool.begin_frame();
+        let second_handle = pool
+            .resolve_or_upload(&renderer, &device_handle, &second_image)
+            .clone();
+        assert_eq!(first_handle.data.id(), second_handle.data.id());
+        pool.mark_dirty(&mut lock(&renderer));
+        pool.flush(&device_handle);
+
+        let actual_reused = readback(&pool.inner.slot(128, 128, 0).texture);
+        for (i, px) in actual_reused.as_chunks::<4>().0.iter().enumerate() {
+            assert_eq!(px, &[200, 20, 10, 255], "pixel {i} mismatch on reuse");
+        }
+
+        pool.clear(&mut lock(&renderer));
+        assert!(pool.blitter.is_none());
+        assert!(pool.pending_blits.is_empty());
     }
 }
