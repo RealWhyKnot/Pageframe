@@ -390,10 +390,10 @@ fn control(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsV
             inbox.seeked = None;
             inbox.ended = false;
             inbox.looped = false;
+            drop(inbox);
+            drop(timeline);
             #[cfg(windows)]
             {
-                drop(inbox);
-                drop(timeline);
                 shared.cancel_read(serial);
                 entry.player.send(Command::Seek(target, serial));
             }

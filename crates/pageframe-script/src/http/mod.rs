@@ -429,7 +429,9 @@ impl HttpClient {
         let pool = (keep_alive && head.persistent).then(|| self.pool.clone());
         let tracked = match wait {
             BodyWait::Timed(socket) => socket,
-            _ => None,
+            BodyWait::Unbounded(_) => None,
+            #[cfg(windows)]
+            BodyWait::Media(_) => None,
         };
         let response = HttpResponse {
             status: head.status,
