@@ -136,7 +136,7 @@ function Get-NextVersion {
 $script:root = if ($RepoRoot) { $RepoRoot } else { (Get-Location).Path }
 $script:root = @(Get-GitLine -Arguments @('rev-parse', '--show-toplevel'))[0]
 $cargoVersion = Get-WorkspaceVersion -ManifestPath (Join-Path $script:root 'Cargo.toml')
-$tags = @(Get-GitLine -Arguments @('tag', '--list', 'v*'))
+$tags = @(Get-GitLine -Arguments @('tag', '--list'))
 
 $released = @(foreach ($tag in $tags) {
         $parsed = ConvertTo-StableVersion -Tag $tag
