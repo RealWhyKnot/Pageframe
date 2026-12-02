@@ -24,5 +24,6 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **changelog:** Add blank line after section headings (db24506)
 - Use metric-compatible fonts on Linux (eeea6f9)
 - **script:** Clear non-Windows clippy errors (2aa79a3)
+- **ci:** Stop pwsh globbing the beta tag filter on Linux (0024594)
 
 ---
