@@ -11,6 +11,7 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - Speed up fetch and media playback (3c9f077)
 - Upload BGRA video frames directly on GPU (cbcc3f8)
 - Optimize canvas and video frame playback (b209172)
+- **deps-dev:** Bump the lint group across 1 directory with 3 updates (731ea15)
 
 ### Fixed
 
