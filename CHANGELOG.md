@@ -9,6 +9,8 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **dom:** Share the Linux font substitute lookup (3af5da2)
 - **script:** Use the workspace lints (657b84d)
 - Speed up fetch and media playback (3c9f077)
+- Upload BGRA video frames directly on GPU (cbcc3f8)
+- Optimize canvas and video frame playback (b209172)
 
 ### Fixed
 
