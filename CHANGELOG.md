@@ -23,5 +23,6 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **paint:** Merge straight rows of tall text field frames (ba06478)
 - **changelog:** Add blank line after section headings (db24506)
 - Use metric-compatible fonts on Linux (eeea6f9)
+- **script:** Clear non-Windows clippy errors (2aa79a3)
 
 ---
