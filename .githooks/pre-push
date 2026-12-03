@@ -35,5 +35,7 @@ printf '%s\n' 'Test-UpdateChangelog.ps1'
 pwsh -NoProfile -File .github/changelog/Test-UpdateChangelog.ps1
 printf '%s\n' 'Test-GetNightlyBetaPlan.ps1'
 pwsh -NoProfile -File .github/scripts/Test-GetNightlyBetaPlan.ps1
+printf '%s\n' 'Test-NewRelease.ps1'
+pwsh -NoProfile -File .github/scripts/Test-NewRelease.ps1
 printf '%s\n' 'check-shell'
 bash .github/lint/check-shell

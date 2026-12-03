@@ -4,20 +4,22 @@
 
 <p align="center">
   <a href="https://github.com/RealWhyKnot/Pageframe/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/RealWhyKnot/Pageframe/ci.yml?branch=main&amp;label=ci&amp;style=flat-square&amp;labelColor=121316"></a>
+  <a href="https://github.com/RealWhyKnot/Pageframe/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/RealWhyKnot/Pageframe?label=release&amp;style=flat-square&amp;labelColor=121316&amp;color=e27252"></a>
   <img alt="Windows (primary), macOS, and Linux" src="https://img.shields.io/badge/platform-windows%20(primary)%20%7C%20macos%20%7C%20linux-e27252?style=flat-square&amp;labelColor=121316">
   <a href="#license"><img alt="MIT / Apache-2.0" src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-e27252?style=flat-square&amp;labelColor=121316"></a>
 </p>
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
-  <a href="https://github.com/RealWhyKnot/Pageframe/issues/new">Report a bug</a> ·
   <a href="https://github.com/RealWhyKnot/Pageframe/releases">Releases</a> ·
+  <a href="CHANGELOG.md">Changelog</a> ·
+  <a href="https://github.com/RealWhyKnot/Pageframe/issues/new">Report a bug</a> ·
   <a href=".github/SECURITY.md">Security</a>
 </p>
 
 Native HTML and CSS renderer for Rust desktop apps. Drive pages directly from Rust event handlers, or load HTML/CSS/JS pages that run their own scripts.
 
-Pageframe is early and not on crates.io (`publish = false`, no tagged releases yet), so depend on a Git commit `rev` or local path. Forked from [Blitz](https://github.com/DioxusLabs/blitz) at [commit b6bb45c](https://github.com/DioxusLabs/blitz/commit/b6bb45c550a9490afa6c43468c77535c6d76856d).
+Pageframe is not on crates.io yet (`publish = false`), so depend on a [release tag](https://github.com/RealWhyKnot/Pageframe/releases) or local path. Forked from [Blitz](https://github.com/DioxusLabs/blitz) at [commit b6bb45c](https://github.com/DioxusLabs/blitz/commit/b6bb45c550a9490afa6c43468c77535c6d76856d).
 
 ## Quick start
 
@@ -132,22 +134,22 @@ assert_eq!(harness.text_content("#count"), "1");
 
 ## Adding to your project
 
-Add `pageframe` and both `[patch.*]` tables to your workspace root `Cargo.toml`, replacing `PAGEFRAME_COMMIT` in all five entries with the SHA you want to pin:
+Add `pageframe` and both `[patch.*]` tables to your workspace root `Cargo.toml`, updating `tag = "v0.1.0"` in all five Pageframe entries to the release tag you want:
 
 ```toml
 [dependencies]
-pageframe = { git = "https://github.com/RealWhyKnot/Pageframe.git", rev = "PAGEFRAME_COMMIT" }
+pageframe = { git = "https://github.com/RealWhyKnot/Pageframe.git", tag = "v0.1.0" }
 
 [patch.crates-io]
 glifo = { git = "https://github.com/DioxusLabs/vello", rev = "be500db2b3a9cb3613de0e2c43f9358635c1f309" }
 vello_common = { git = "https://github.com/DioxusLabs/vello", rev = "be500db2b3a9cb3613de0e2c43f9358635c1f309" }
 vello_cpu = { git = "https://github.com/DioxusLabs/vello", rev = "be500db2b3a9cb3613de0e2c43f9358635c1f309" }
-parley = { git = "https://github.com/RealWhyKnot/Pageframe.git", rev = "PAGEFRAME_COMMIT" }
-parley_engine = { git = "https://github.com/RealWhyKnot/Pageframe.git", rev = "PAGEFRAME_COMMIT" }
+parley = { git = "https://github.com/RealWhyKnot/Pageframe.git", tag = "v0.1.0" }
+parley_engine = { git = "https://github.com/RealWhyKnot/Pageframe.git", tag = "v0.1.0" }
 
 [patch."https://github.com/DioxusLabs/anyrender"]
-anyrender_vello = { git = "https://github.com/RealWhyKnot/Pageframe.git", rev = "PAGEFRAME_COMMIT" }
-anyrender_vello_cpu = { git = "https://github.com/RealWhyKnot/Pageframe.git", rev = "PAGEFRAME_COMMIT" }
+anyrender_vello = { git = "https://github.com/RealWhyKnot/Pageframe.git", tag = "v0.1.0" }
+anyrender_vello_cpu = { git = "https://github.com/RealWhyKnot/Pageframe.git", tag = "v0.1.0" }
 ```
 
 For a local sibling checkout (`../Pageframe`):
@@ -176,7 +178,7 @@ Core JS and DOM APIs work, though newer web APIs still have gaps. HTTPS requires
 
 ## Versioning
 
-Tagged releases will follow [SemVer](https://semver.org) starting at `0.1.0` (before `1.0.0`, minor bumps allow breaking changes and patch bumps stay compatible). Nightly prereleases use `v<target>-beta.YYYYMMDD.N` tags, advancing the target version when commits include `!` or `BREAKING CHANGE:`.
+Tagged releases follow [SemVer](https://semver.org) starting at `0.1.0` (before `1.0.0`, minor bumps allow breaking changes and patch bumps stay compatible). Run `just release-plan` to preview the next version and `just release -Apply` to bump `Cargo.toml` and tag a release. Nightly prereleases use `v<target>-beta.YYYYMMDD.N` tags, advancing the target version when commits include `!` or `BREAKING CHANGE:`.
 
 ## Links
 
