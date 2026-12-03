@@ -17,12 +17,12 @@ const MAX_BYTES: usize = 16 << 20;
 
 const SYNTHETIC_SKEW: Affine = Affine::new([1.0, 0.0, -0.25, 1.0, 0.0, 0.0]);
 
-pub struct GlyphRun<'a> {
-    pub font: &'a FontData,
+pub struct GlyphRun<'run> {
+    pub font: &'run FontData,
     pub font_size: f32,
     pub transform: Affine,
     pub color: Color,
-    pub coords: &'a [i16],
+    pub coords: &'run [i16],
     pub bold: bool,
     pub oblique: bool,
 }

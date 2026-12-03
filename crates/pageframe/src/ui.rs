@@ -4,12 +4,12 @@ use style_dom::ElementState;
 
 use crate::canvas::Canvas;
 
-pub struct Ui<'d> {
-    doc: &'d mut BaseDocument,
+pub struct Ui<'doc> {
+    doc: &'doc mut BaseDocument,
 }
 
-impl<'d> Ui<'d> {
-    pub(crate) fn new(doc: &'d mut BaseDocument) -> Self {
+impl<'doc> Ui<'doc> {
+    pub(crate) fn new(doc: &'doc mut BaseDocument) -> Self {
         Self { doc }
     }
 
@@ -109,8 +109,8 @@ impl<'d> Ui<'d> {
     }
 }
 
-pub struct Selection<'d> {
-    doc: &'d mut BaseDocument,
+pub struct Selection<'doc> {
+    doc: &'doc mut BaseDocument,
     nodes: Vec<NodeId>,
 }
 

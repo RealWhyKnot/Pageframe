@@ -8,7 +8,7 @@ const POSITIONED: &str = "<div id=d style='height:20px'>x</div>\
 <div id=a style='position:absolute;left:0;right:0;top:60px;height:10px'></div>\
 <div id=w style='width:100%;height:5px'></div><pre></pre>";
 
-type Expected<'a> = &'a [(&'a str, [f64; 4])];
+type Expected<'entry> = &'entry [(&'entry str, [f64; 4])];
 
 fn check(html_attrs: &str, css: &str, body: &str, expected: Expected<'_>) {
     let source = format!(

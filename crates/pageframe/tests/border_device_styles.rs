@@ -143,9 +143,9 @@ fn odd_groove_widths_keep_corner_halves_at_forty_five_degrees() {
     }
 }
 
-fn paint_at_seven_quarters<S: 'static>(
-    harness: &mut pageframe_test_harness::Harness<pageframe::Page<S>>,
-) -> impl Fn(usize, usize) -> [u8; 4] + use<S> {
+fn paint_at_seven_quarters<State: 'static>(
+    harness: &mut pageframe_test_harness::Harness<pageframe::Page<State>>,
+) -> impl Fn(usize, usize) -> [u8; 4] + use<State> {
     let buffer = render_at_ratio(harness, (7, 4), WIDTH);
     let stride = usize::try_from(WIDTH * 7 / 4).expect("test width fits in usize");
     move |column, row| {

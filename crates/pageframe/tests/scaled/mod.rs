@@ -6,12 +6,15 @@ use pageframe_paint::paint_scene;
 use pageframe_test_harness::Harness;
 use pageframe_traits::shell::Viewport;
 
-pub(crate) fn render_at_scale<S: 'static>(harness: &mut Harness<Page<S>>, scale: u16) -> Vec<u8> {
+pub(crate) fn render_at_scale<State: 'static>(
+    harness: &mut Harness<Page<State>>,
+    scale: u16,
+) -> Vec<u8> {
     render_at_ratio(harness, (scale, 1), WIDTH)
 }
 
-pub(crate) fn render_at_ratio<S: 'static>(
-    harness: &mut Harness<Page<S>>,
+pub(crate) fn render_at_ratio<State: 'static>(
+    harness: &mut Harness<Page<State>>,
     (numerator, denominator): (u16, u16),
     css_width: u32,
 ) -> Vec<u8> {

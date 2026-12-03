@@ -7,14 +7,14 @@ const COUNTER: &str = r#"<html><body>
 <span id="count">0</span>
 </body></html>"#;
 
-fn open<S: 'static>(app: App<S>) -> Harness<Page<S>> {
+fn open<State: 'static>(app: App<State>) -> Harness<Page<State>> {
     let page = app.page(400, 300).expect("test pages have valid selectors");
     let mut harness = Harness::wrap(page);
     harness.pump();
     harness
 }
 
-fn click_button_text<S: 'static>(harness: &mut Harness<Page<S>>) {
+fn click_button_text<State: 'static>(harness: &mut Harness<Page<State>>) {
     let (x, y) = harness.center_of("#inc");
     harness.click_at(x, y);
 }

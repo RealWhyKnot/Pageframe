@@ -11,7 +11,7 @@ use winit::window::WindowAttributes;
 use super::App;
 use crate::error::Error;
 
-impl<S: 'static> App<S> {
+impl<State: 'static> App<State> {
     pub fn run(self) -> Result<(), Error> {
         let attributes = WindowAttributes::default()
             .with_title(self.title.clone())

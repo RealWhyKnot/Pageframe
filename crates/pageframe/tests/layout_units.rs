@@ -34,7 +34,10 @@ const PRESERVED_SPACES: &str = "<!doctype html><style>html,body{margin:0;backgro
 
 type Ratio = (u16, u16);
 
-fn boxes_in_units<S: 'static>(harness: &mut Harness<Page<S>>, ids: &[&str]) -> Vec<[f64; 4]> {
+fn boxes_in_units<State: 'static>(
+    harness: &mut Harness<Page<State>>,
+    ids: &[&str],
+) -> Vec<[f64; 4]> {
     let doc = harness.base_mut();
     ids.iter()
         .map(|id| {

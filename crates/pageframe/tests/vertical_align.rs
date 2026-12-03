@@ -17,7 +17,7 @@ const PAGE: &str = "<!doctype html><style>html,body{margin:0;background:white;fo
 <span class=box style=\"height:40px\"></span> d</div>\
 <div>after</div>";
 
-fn heights_and_tops<S: 'static>(harness: &mut Harness<Page<S>>) -> Vec<[f64; 2]> {
+fn heights_and_tops<State: 'static>(harness: &mut Harness<Page<State>>) -> Vec<[f64; 2]> {
     let doc = harness.base_mut();
     doc.query_selector_all("div")
         .expect("valid selector")
@@ -29,7 +29,7 @@ fn heights_and_tops<S: 'static>(harness: &mut Harness<Page<S>>) -> Vec<[f64; 2]>
         .collect()
 }
 
-fn assert_close<const N: usize>(found: &[[f64; N]], chrome: &[[f64; N]], what: &str) {
+fn assert_close<const LEN: usize>(found: &[[f64; LEN]], chrome: &[[f64; LEN]], what: &str) {
     assert_eq!(found.len(), chrome.len(), "{what}");
     for (found, chrome) in found.iter().zip(chrome) {
         assert!(
@@ -102,7 +102,7 @@ fn a_line_on_a_half_device_pixel_paints_half_up_at_seven_quarters_scale() {
     assert_eq!((ink(132), ink(133), ink(134)), (true, true, false));
 }
 
-fn tops_of<S: 'static>(harness: &mut Harness<Page<S>>, selectors: [&str; 3]) -> [f64; 3] {
+fn tops_of<State: 'static>(harness: &mut Harness<Page<State>>, selectors: [&str; 3]) -> [f64; 3] {
     selectors.map(|selector| {
         let doc = harness.base_mut();
         let id = doc

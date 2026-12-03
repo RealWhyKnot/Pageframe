@@ -169,7 +169,7 @@ fn georgia_verdana() -> Row {
     )
 }
 
-fn render<R: ImageRenderer>(row: &Row) -> Vec<u8> {
+fn render<Renderer: ImageRenderer>(row: &Row) -> Vec<u8> {
     let scale = u32::from(row.scale);
     let width = row.viewport_width * scale;
     let height = 60 * scale;
@@ -184,7 +184,7 @@ fn render<R: ImageRenderer>(row: &Row) -> Vec<u8> {
         doc.set_viewport(Viewport::new(width, height, f32::from(row.scale), scheme));
     }
     harness.pump();
-    render_to_buffer::<R, _>(
+    render_to_buffer::<Renderer, _>(
         |scene| {
             paint_scene(
                 scene,
@@ -201,10 +201,10 @@ fn render<R: ImageRenderer>(row: &Row) -> Vec<u8> {
     )
 }
 
-fn check_row<R: ImageRenderer>(row: &Row) {
+fn check_row<Renderer: ImageRenderer>(row: &Row) {
     let scale = u32::from(row.scale);
     let width = row.viewport_width * scale;
-    let actual = render::<R>(row);
+    let actual = render::<Renderer>(row);
     let expected = image::load_from_memory(row.png)
         .expect("Chrome row is a PNG")
         .to_rgba8();

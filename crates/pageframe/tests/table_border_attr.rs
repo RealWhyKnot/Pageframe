@@ -20,7 +20,7 @@ const COLLAPSED: &str = "<table id=t7 border='3' style='border-collapse:collapse
 <div style='padding:5px'><table id=t12 style='border-collapse:collapse;border:7px solid'>\
 <tr><td id=c12 style='border:3px solid'>a</td></tr></table></div>";
 
-type Expected<'a> = &'a [(&'a str, [f64; 4], [f64; 2])];
+type Expected<'entry> = &'entry [(&'entry str, [f64; 4], [f64; 2])];
 
 fn check(body: &str, expected: Expected<'_>) {
     let source = format!(

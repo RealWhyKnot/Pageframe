@@ -9,22 +9,22 @@ use crate::event::Event;
 use crate::events::EventKind;
 use crate::ui::Ui;
 
-pub(crate) type Callback<S> = Box<dyn FnMut(&mut S, &mut Ui<'_>, &mut Event<'_>)>;
+pub(crate) type Callback<State> = Box<dyn FnMut(&mut State, &mut Ui<'_>, &mut Event<'_>)>;
 
-pub(crate) struct Handler<S> {
+pub(crate) struct Handler<State> {
     pub(crate) kind: EventKind,
     pub(crate) selector: SelectorList<SelectorImpl>,
-    pub(crate) callback: Callback<S>,
+    pub(crate) callback: Callback<State>,
 }
 
-pub struct Page<S> {
+pub struct Page<State> {
     doc: HtmlDocument,
-    state: S,
-    handlers: Vec<Handler<S>>,
+    state: State,
+    handlers: Vec<Handler<State>>,
 }
 
-impl<S> Page<S> {
-    pub(crate) fn new(doc: HtmlDocument, state: S, handlers: Vec<Handler<S>>) -> Self {
+impl<State> Page<State> {
+    pub(crate) fn new(doc: HtmlDocument, state: State, handlers: Vec<Handler<State>>) -> Self {
         Self {
             doc,
             state,
@@ -32,11 +32,11 @@ impl<S> Page<S> {
         }
     }
 
-    pub fn state(&self) -> &S {
+    pub fn state(&self) -> &State {
         &self.state
     }
 
-    pub fn state_mut(&mut self) -> &mut S {
+    pub fn state_mut(&mut self) -> &mut State {
         &mut self.state
     }
 
@@ -44,17 +44,17 @@ impl<S> Page<S> {
         Ui::new(&mut self.doc)
     }
 
-    pub fn update(&mut self, change: impl FnOnce(&mut S, &mut Ui<'_>)) {
+    pub fn update(&mut self, change: impl FnOnce(&mut State, &mut Ui<'_>)) {
         change(&mut self.state, &mut Ui::new(&mut self.doc));
     }
 }
 
-struct Dispatch<'p, S> {
-    state: &'p mut S,
-    handlers: &'p mut [Handler<S>],
+struct Dispatch<'page, State> {
+    state: &'page mut State,
+    handlers: &'page mut [Handler<State>],
 }
 
-impl<S> EventHandler for Dispatch<'_, S> {
+impl<State> EventHandler for Dispatch<'_, State> {
     fn handle_event(
         &mut self,
         chain: &[NodeId],
@@ -89,7 +89,7 @@ impl<S> EventHandler for Dispatch<'_, S> {
     }
 }
 
-impl<S: 'static> Document for Page<S> {
+impl<State: 'static> Document for Page<State> {
     fn inner(&self) -> DocGuard<'_> {
         self.doc.inner()
     }

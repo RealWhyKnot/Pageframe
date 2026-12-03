@@ -12,7 +12,7 @@ const PAGE: &str = "<!doctype html><style>html,body{margin:0;background:white;fo
 <div><ruby>base text<rt>a</rt></ruby> after</div>\
 <div><ruby><rb>A</rb><rb>B</rb><rt>1</rt><rt>2</rt></ruby></div>";
 
-fn boxes<S: 'static>(harness: &mut Harness<Page<S>>, selector: &str) -> Vec<[f64; 4]> {
+fn boxes<State: 'static>(harness: &mut Harness<Page<State>>, selector: &str) -> Vec<[f64; 4]> {
     let doc = harness.base_mut();
     doc.query_selector_all(selector)
         .expect("valid selector")
@@ -26,7 +26,7 @@ fn boxes<S: 'static>(harness: &mut Harness<Page<S>>, selector: &str) -> Vec<[f64
         .collect()
 }
 
-fn inline_extents<S: 'static>(harness: &mut Harness<Page<S>>) -> Vec<[f64; 4]> {
+fn inline_extents<State: 'static>(harness: &mut Harness<Page<State>>) -> Vec<[f64; 4]> {
     boxes(harness, "ruby")
         .into_iter()
         .map(|[left, _, width, _]| [left, 0.0, width, 0.0])
@@ -428,8 +428,8 @@ fn a_ruby_over_an_image_leaves_room_for_its_annotation_like_chrome() {
     );
 }
 
-fn scroll_to_ruby<S: 'static>(
-    harness: &mut Harness<Page<S>>,
+fn scroll_to_ruby<State: 'static>(
+    harness: &mut Harness<Page<State>>,
     position: ScrollLogicalPosition,
 ) -> [f64; 4] {
     {

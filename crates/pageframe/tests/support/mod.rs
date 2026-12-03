@@ -7,7 +7,7 @@ use pageframe_test_harness::Harness;
 pub(crate) const WIDTH: u32 = 120;
 pub(crate) const HEIGHT: u32 = 80;
 
-pub(crate) fn open<S: 'static>(app: App<S>) -> Harness<Page<S>> {
+pub(crate) fn open<State: 'static>(app: App<State>) -> Harness<Page<State>> {
     let page = app
         .page(WIDTH, HEIGHT)
         .expect("test pages have valid selectors");
@@ -16,7 +16,7 @@ pub(crate) fn open<S: 'static>(app: App<S>) -> Harness<Page<S>> {
     harness
 }
 
-pub(crate) fn render<S: 'static>(harness: &mut Harness<Page<S>>) -> Vec<u8> {
+pub(crate) fn render<State: 'static>(harness: &mut Harness<Page<State>>) -> Vec<u8> {
     let mut doc = harness.base_mut();
     render_to_buffer::<VelloCpuImageRenderer, _>(
         |scene| paint_scene(scene, &mut doc, 1.0, WIDTH, HEIGHT, 0, 0),

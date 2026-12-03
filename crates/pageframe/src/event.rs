@@ -4,19 +4,19 @@ use pageframe_traits::events::EventState;
 
 use crate::events::{EventData, EventKind};
 
-pub struct Event<'e> {
-    data: &'e EventData,
+pub struct Event<'event> {
+    data: &'event EventData,
     target: NodeId,
     current: NodeId,
-    state: &'e mut EventState,
+    state: &'event mut EventState,
 }
 
-impl<'e> Event<'e> {
+impl<'event> Event<'event> {
     pub(crate) fn new(
-        data: &'e EventData,
+        data: &'event EventData,
         target: NodeId,
         current: NodeId,
-        state: &'e mut EventState,
+        state: &'event mut EventState,
     ) -> Self {
         Self {
             data,

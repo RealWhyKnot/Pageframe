@@ -13,7 +13,15 @@ from typing import TYPE_CHECKING
 from style_configs import LINT_DIR, check_config
 from style_imports import check_imports
 from style_scan import Finding
-from style_sources import RustExpect, check_generated, check_source, language_of, rust_expects
+from style_sources import (
+    RustExpect,
+    check_dashes,
+    check_generated,
+    check_source,
+    decode_text,
+    language_of,
+    rust_expects,
+)
 
 if TYPE_CHECKING:
     from types import TracebackType
@@ -192,14 +200,6 @@ def vendored_paths(entries: list[str]) -> VendoredPaths:
     return VendoredPaths(frozenset(names), prefixes, files)
 
 
-def unfolded(shared: list[str], local: list[str]) -> list[Finding]:
-    return [
-        Finding(f"{LINT_DIR}/{LOCAL_FILE}", 0, f"{entry} isn't in {VENDORED_FILE} yet. Run Install-Lint again (GEN-1)")
-        for entry in local
-        if entry not in shared
-    ]
-
-
 def tracked_files(root: Path) -> list[str]:
     git = shutil.which("git")
     if git is None:
@@ -210,6 +210,7 @@ def tracked_files(root: Path) -> list[str]:
         capture_output=True,
         check=True,
         timeout=120,
+        creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
     )
     return [entry for entry in result.stdout.decode("utf-8", errors="replace").split("\0") if entry]
 
@@ -226,11 +227,12 @@ def check_repo(root: Path, vendored: VendoredPaths) -> list[Finding]:
         findings.extend(check_config(path, root))
         findings.extend(check_generated(path, tracked))
         try:
-            text = full.read_text(encoding="utf-8-sig", errors="replace")
+            text = decode_text(full.read_bytes())
         except OSError as error:
             findings.append(Finding(path, 0, f"can't read: {error.strerror}"))
             continue
         findings.extend(check_source(path, text))
+        findings.extend(check_dashes(path, text))
         if language_of(path, text) == "python":
             python[path] = text
     findings.extend(check_imports(python))
@@ -283,9 +285,7 @@ def main() -> int:
         sys.stderr.write(f"can't list the files in {root} with git: {error}\n")
         return 2
     findings = apply_approvals(root, findings, approvals)
-    findings += unslashed(root, local_path, local)
-    if list_path.parent == lint:
-        findings = sorted(findings + unfolded(shared, local))
+    findings = sorted(findings + unslashed(root, local_path, local))
     for finding in findings:
         sys.stdout.write(finding.render() + "\n")
     if findings:

@@ -32,21 +32,21 @@ impl PaintScene for Recorder {
 
     fn pop_layer(&mut self) {}
 
-    fn stroke<'a>(
+    fn stroke<'paint>(
         &mut self,
         _: &kurbo::Stroke,
         _: Affine,
-        _: impl Into<PaintRef<'a>>,
+        _: impl Into<PaintRef<'paint>>,
         _: Option<Affine>,
         _: &impl Shape,
     ) {
     }
 
-    fn fill<'a>(
+    fn fill<'paint>(
         &mut self,
         _: Fill,
         _: Affine,
-        paint: impl Into<PaintRef<'a>>,
+        paint: impl Into<PaintRef<'paint>>,
         _: Option<Affine>,
         _: &impl Shape,
     ) {
@@ -55,15 +55,15 @@ impl PaintScene for Recorder {
         }
     }
 
-    fn draw_glyphs<'a, 's: 'a>(
-        &'s mut self,
-        font: &'a FontData,
+    fn draw_glyphs<'paint, 'scene: 'paint>(
+        &'scene mut self,
+        font: &'paint FontData,
         font_size: f32,
         _: bool,
-        _: &'a [anyrender::NormalizedCoord],
+        _: &'paint [anyrender::NormalizedCoord],
         _: kurbo::Vec2,
-        _: impl Into<StyleRef<'a>>,
-        paint: impl Into<PaintRef<'a>>,
+        _: impl Into<StyleRef<'paint>>,
+        paint: impl Into<PaintRef<'paint>>,
         _: f32,
         transform: Affine,
         _: Option<Affine>,

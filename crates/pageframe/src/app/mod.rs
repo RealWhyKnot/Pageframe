@@ -17,16 +17,16 @@ use crate::ui::Ui;
 #[cfg(any(feature = "gpu", feature = "software"))]
 mod window;
 
-type Start<S> = Box<dyn FnOnce(&mut S, &mut Ui<'_>)>;
+type Start<State> = Box<dyn FnOnce(&mut State, &mut Ui<'_>)>;
 
-struct PendingHandler<S> {
+struct PendingHandler<State> {
     selector: String,
     kind: EventKind,
-    callback: Callback<S>,
+    callback: Callback<State>,
 }
 
-pub struct App<S> {
-    state: S,
+pub struct App<State> {
+    state: State,
     html: String,
     base_url: String,
     stylesheets: Vec<String>,
@@ -34,12 +34,12 @@ pub struct App<S> {
     title: String,
     width: u32,
     height: u32,
-    handlers: Vec<PendingHandler<S>>,
-    starts: Vec<Start<S>>,
+    handlers: Vec<PendingHandler<State>>,
+    starts: Vec<Start<State>>,
 }
 
-impl<S: 'static> App<S> {
-    pub fn new(state: S, html: &str) -> Self {
+impl<State: 'static> App<State> {
+    pub fn new(state: State, html: &str) -> Self {
         Self {
             state,
             html: html.to_owned(),
@@ -54,7 +54,7 @@ impl<S: 'static> App<S> {
         }
     }
 
-    pub fn from_file(state: S, path: &Path) -> Result<Self, Error> {
+    pub fn from_file(state: State, path: &Path) -> Result<Self, Error> {
         let read_error = |source| Error::Read {
             path: path.to_owned(),
             source,
@@ -100,7 +100,7 @@ impl<S: 'static> App<S> {
         mut self,
         selector: &str,
         kind: EventKind,
-        callback: impl FnMut(&mut S, &mut Ui<'_>, &mut Event<'_>) + 'static,
+        callback: impl FnMut(&mut State, &mut Ui<'_>, &mut Event<'_>) + 'static,
     ) -> Self {
         self.handlers.push(PendingHandler {
             selector: selector.to_owned(),
@@ -111,17 +111,17 @@ impl<S: 'static> App<S> {
     }
 
     #[must_use]
-    pub fn on_start(mut self, start: impl FnOnce(&mut S, &mut Ui<'_>) + 'static) -> Self {
+    pub fn on_start(mut self, start: impl FnOnce(&mut State, &mut Ui<'_>) + 'static) -> Self {
         self.starts.push(Box::new(start));
         self
     }
 
-    pub fn page(self, width: u32, height: u32) -> Result<Page<S>, Error> {
+    pub fn page(self, width: u32, height: u32) -> Result<Page<State>, Error> {
         let viewport = Viewport::new(width, height, 1.0, ColorScheme::Light);
         self.build(Some(viewport))
     }
 
-    fn build(self, viewport: Option<Viewport>) -> Result<Page<S>, Error> {
+    fn build(self, viewport: Option<Viewport>) -> Result<Page<State>, Error> {
         let config = DocumentConfig {
             viewport,
             base_url: Some(self.base_url),

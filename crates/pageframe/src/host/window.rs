@@ -23,16 +23,16 @@ enum RetryReason {
     Backoff,
 }
 
-pub struct PageframeHost<W> {
+pub struct PageframeHost<Window> {
     session: HostSession,
-    window: Arc<W>,
+    window: Arc<Window>,
     renderer: Renderer,
     #[cfg(feature = "gpu")]
     retry_redraw: Option<(Instant, RetryReason)>,
 }
 
-impl<W: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static> PageframeHost<W> {
-    pub fn new(window: Arc<W>, config: HostConfig) -> Result<Self, Error> {
+impl<Window: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static> PageframeHost<Window> {
+    pub fn new(window: Arc<Window>, config: HostConfig) -> Result<Self, Error> {
         let session = HostSession::new(config)?;
         #[cfg(feature = "gpu")]
         let mut renderer = Renderer::new();
@@ -54,7 +54,7 @@ impl<W: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static> PageframeHos
         Ok(host)
     }
 
-    pub fn window(&self) -> &Arc<W> {
+    pub fn window(&self) -> &Arc<Window> {
         &self.window
     }
 
