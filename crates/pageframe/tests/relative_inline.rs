@@ -149,8 +149,7 @@ fn relative_inline_offsets_measure_from_the_first_fragment_like_chrome() {
                 .get_node(node)
                 .and_then(|node| node.offset_parent())
                 .and_then(|parent| parent.element_data())
-                .map(|data| data.name.local.to_string())
-                .unwrap_or_default();
+                .map_or_default(|data| data.name.local.to_string());
             (id, [rect.x.round(), rect.y.round()], parent)
         })
         .collect();
@@ -460,7 +459,7 @@ i{position:absolute;background:#000;width:10px;height:6px}div{position:relative;
 <p style=\"margin:0;height:16px\"><span style=\"opacity:.5\">a<i style=\"left:80px;top:70px\"></i></span></p>";
     let mut harness = open(App::new((), page));
     let frame = render(&mut harness);
-    let shade = |x: usize, y: usize| pixel(&frame, x, y)[0];
+    let shade = |column: usize, row: usize| pixel(&frame, column, row)[0];
     let faded = |value: u8| (126..=129).contains(&value);
     assert!(faded(shade(5, 11)), "block is the containing block");
     assert!(

@@ -8,6 +8,10 @@ use pageframe_traits::events::{
 };
 
 #[derive(Clone, Debug)]
+#[expect(
+    clippy::min_ident_chars,
+    reason = "public host input coordinate fields"
+)]
 pub enum HostInputEvent {
     Resized {
         width: u32,
@@ -40,8 +44,8 @@ pub enum HostInputEvent {
 
 #[derive(Default)]
 pub(super) struct PointerState {
-    x: f64,
-    y: f64,
+    pos_x: f64,
+    pos_y: f64,
     buttons: MouseEventButtons,
     mods: Modifiers,
 }
@@ -55,10 +59,11 @@ impl PointerState {
         self.mods = mods;
     }
 
-    pub(super) fn moved(&mut self, x: f64, y: f64) -> bool {
-        let changed = (self.x - x).abs() > f64::EPSILON || (self.y - y).abs() > f64::EPSILON;
-        self.x = x;
-        self.y = y;
+    pub(super) fn moved(&mut self, pos_x: f64, pos_y: f64) -> bool {
+        let changed =
+            (self.pos_x - pos_x).abs() > f64::EPSILON || (self.pos_y - pos_y).abs() > f64::EPSILON;
+        self.pos_x = pos_x;
+        self.pos_y = pos_y;
         changed
     }
 
@@ -76,8 +81,8 @@ impl PointerState {
         } else {
             1.0
         };
-        let client_x = self.x / scale;
-        let client_y = self.y / scale;
+        let client_x = self.pos_x / scale;
+        let client_y = self.pos_y / scale;
         PointerCoords {
             screen_x: narrow(client_x),
             screen_y: narrow(client_y),

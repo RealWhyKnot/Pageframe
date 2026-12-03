@@ -1,5 +1,7 @@
 mod support;
 
+use std::fmt::Write as _;
+
 use pageframe::App;
 use support::{open, pixel, render};
 
@@ -51,10 +53,10 @@ const CHROME: &[(&str, [u8; 3], [u8; 3])] = &[
 const PER_ROW: usize = 12;
 
 fn swatches(scheme: &str) -> Vec<[u8; 3]> {
-    let cells: String = CHROME
-        .iter()
-        .map(|(name, _, _)| format!("<i style=\"background:{name}\"></i>"))
-        .collect();
+    let mut cells = String::new();
+    for (name, _, _) in CHROME {
+        let _ = write!(cells, "<i style=\"background:{name}\"></i>");
+    }
     let html = format!(
         "<html style=\"color-scheme:{scheme}\"><head><style>html,body{{margin:0;background:white}}\
          i{{display:block;float:left;width:10px;height:10px}}</style></head>\

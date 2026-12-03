@@ -27,6 +27,7 @@ pub struct Gradient {
 }
 
 impl Gradient {
+    #[must_use]
     pub fn linear(from: (f64, f64), to: (f64, f64)) -> Self {
         let valid = finite(&[from.0, from.1, to.0, to.1]) && from != to;
         let shape = valid.then(|| Shape::Linear {
@@ -39,11 +40,12 @@ impl Gradient {
         }
     }
 
+    #[must_use]
     pub fn radial(start: (f64, f64), start_radius: f64, end: (f64, f64), end_radius: f64) -> Self {
         let valid = finite(&[start.0, start.1, start_radius, end.0, end.1, end_radius])
             && start_radius >= 0.0
             && end_radius >= 0.0
-            && (start != end || start_radius != end_radius);
+            && (start != end || (start_radius - end_radius).abs() > 0.0);
         let shape = valid.then(|| Shape::Radial {
             start: Point::from(start),
             start_radius,

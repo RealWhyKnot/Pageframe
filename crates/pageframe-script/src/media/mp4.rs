@@ -34,8 +34,8 @@ fn boxes(mut bytes: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
     })
 }
 
-fn child<'a>(bytes: &'a [u8], name: &[u8; 4]) -> Option<&'a [u8]> {
-    boxes(bytes).find_map(|(kind, body)| (kind == name).then_some(body))
+fn child(bytes: &[u8], name: [u8; 4]) -> Option<&[u8]> {
+    boxes(bytes).find_map(|(kind, body)| (kind == name.as_slice()).then_some(body))
 }
 
 fn video_offset(movie: &[u8]) -> Option<f64> {
@@ -43,19 +43,19 @@ fn video_offset(movie: &[u8]) -> Option<f64> {
         if kind != b"trak" {
             continue;
         }
-        let Some(media) = child(track, b"mdia") else {
+        let Some(media) = child(track, *b"mdia") else {
             continue;
         };
-        if child(media, b"hdlr").and_then(|handler| handler.get(8..12)) != Some(b"vide") {
+        if child(media, *b"hdlr").and_then(|handler| handler.get(8..12)) != Some(b"vide") {
             continue;
         }
-        let header = child(media, b"mdhd")?;
+        let header = child(media, *b"mdhd")?;
         let time_scale = match header.first()? {
             0 => integer(header, 12, 4)?,
             1 => integer(header, 20, 4)?,
             _ => return None,
         };
-        let edits = child(child(track, b"edts")?, b"elst")?;
+        let edits = child(child(track, *b"edts")?, *b"elst")?;
         if time_scale == 0 || integer(edits, 4, 4)? != 1 {
             return None;
         }

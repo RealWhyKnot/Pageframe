@@ -88,7 +88,7 @@ fn node_type(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<J
     let node_type = match doc.get_node(node_id).map(|node| &node.data) {
         Some(NodeData::Document(_)) => 9,
         Some(NodeData::Element(_)) if is_fragment(&doc, node_id) => 11,
-        Some(NodeData::Element(_)) | Some(NodeData::AnonymousBlock(_)) => 1,
+        Some(NodeData::Element(_) | NodeData::AnonymousBlock(_)) => 1,
         Some(NodeData::Text(_)) => 3,
         Some(NodeData::Comment { .. }) => 8,
         None => 0,
@@ -104,7 +104,7 @@ fn node_name(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<J
         Some(NodeData::Document(_)) => "#document".to_string(),
         // Fragments' special `#document-fragment` name is not uppercased
         Some(NodeData::Element(data)) if is_fragment(&doc, node_id) => data.name.local.to_string(),
-        Some(NodeData::Element(data)) | Some(NodeData::AnonymousBlock(data)) => {
+        Some(NodeData::Element(data) | NodeData::AnonymousBlock(data)) => {
             data.name.local.to_uppercase()
         }
         Some(NodeData::Text(_)) => "#text".to_string(),
@@ -129,8 +129,7 @@ fn child_ids(ctx: &crate::state::DomCtx, node_id: NodeId) -> Vec<NodeId> {
     ctx.doc
         .borrow()
         .get_node(node_id)
-        .map(|node| node.children.to_vec())
-        .unwrap_or_default()
+        .map_or_default(|node| node.children.to_vec())
 }
 
 fn child_nodes(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
@@ -219,8 +218,7 @@ pub(crate) fn text_content(
     let doc = ctx.doc.borrow();
     let text = doc
         .get_node(node_id)
-        .map(|node| node.text_content())
-        .unwrap_or_default();
+        .map_or_default(pageframe_dom::Node::text_content);
     Ok(js_str(&text))
 }
 
@@ -237,7 +235,7 @@ pub(crate) fn set_text_content(
         let doc = ctx.doc.borrow();
         matches!(
             doc.get_node(node_id).map(|node| &node.data),
-            Some(NodeData::Text(_)) | Some(NodeData::Comment { .. })
+            Some(NodeData::Text(_) | NodeData::Comment { .. })
         )
     };
 
@@ -407,7 +405,7 @@ fn remove(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsVa
 
 // === DocumentFragment support ===
 
-/// Is the node a DocumentFragment (e.g. a `<template>`'s contents, or created
+/// Is the node a `DocumentFragment` (e.g. a `<template>`'s contents, or created
 /// with `document.createDocumentFragment()`)? Fragments are represented as
 /// detached elements with the special name `#document-fragment`.
 pub(crate) fn is_fragment(doc: &pageframe_dom::BaseDocument, node_id: NodeId) -> bool {
@@ -417,7 +415,7 @@ pub(crate) fn is_fragment(doc: &pageframe_dom::BaseDocument, node_id: NodeId) ->
 }
 
 /// Resolve a node argument for insertion, per the DOM spec's "insert a node"
-/// steps: DocumentFragments are expanded into (and their children detached
+/// steps: `DocumentFragment`s are expanded into (and their children detached
 /// from) their children; other nodes insert as themselves.
 fn insertable_node_ids(ctx: &crate::state::DomCtx, node_id: NodeId) -> Vec<NodeId> {
     let mut doc = ctx.doc.borrow_mut();
@@ -426,8 +424,7 @@ fn insertable_node_ids(ctx: &crate::state::DomCtx, node_id: NodeId) -> Vec<NodeI
     }
     let child_ids: Vec<NodeId> = doc
         .get_node(node_id)
-        .map(|node| node.children.to_vec())
-        .unwrap_or_default();
+        .map_or_default(|node| node.children.to_vec());
     let mut mutr = doc.mutate();
     for child_id in &child_ids {
         mutr.remove_node(*child_id);
@@ -440,9 +437,9 @@ fn insertable_node_ids(ctx: &crate::state::DomCtx, node_id: NodeId) -> Vec<NodeI
 // These accept any number of arguments, each either a node or a string
 // (strings are converted to text nodes).
 
-/// Convert the arguments of a ParentNode/ChildNode mutation method into node
+/// Convert the arguments of a `ParentNode`/`ChildNode` mutation method into node
 /// ids, creating (detached) text nodes for string arguments and expanding
-/// DocumentFragments into their children
+/// `DocumentFragment`s into their children
 fn arg_node_ids(
     ctx: &crate::state::DomCtx,
     args: &[JsValue],
@@ -450,13 +447,12 @@ fn arg_node_ids(
 ) -> JsResult<Vec<NodeId>> {
     let mut node_ids = Vec::with_capacity(args.len());
     for arg in args {
-        match node_id_of_value(arg) {
-            Some(node_id) => node_ids.extend(insertable_node_ids(ctx, node_id)),
-            None => {
-                let text = to_rust_string(arg, context)?;
-                node_ids.push(ctx.doc.borrow_mut().mutate().create_text_node(&text));
-            }
-        };
+        if let Some(node_id) = node_id_of_value(arg) {
+            node_ids.extend(insertable_node_ids(ctx, node_id));
+        } else {
+            let text = to_rust_string(arg, context)?;
+            node_ids.push(ctx.doc.borrow_mut().mutate().create_text_node(&text));
+        }
     }
     Ok(node_ids)
 }
@@ -564,15 +560,15 @@ fn contains(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult
 }
 
 fn clone_node(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let ctx = dom_ctx(context)?;
-    let node_id = this_node_id(this)?;
-    let deep = args.first().map(JsValue::to_boolean).unwrap_or(false);
-
     enum CloneSrc {
         Element(pageframe_dom::QualName, Vec<pageframe_dom::Attribute>),
         Text(String),
         Other,
     }
+
+    let ctx = dom_ctx(context)?;
+    let node_id = this_node_id(this)?;
+    let deep = args.first().is_some_and(JsValue::to_boolean);
 
     let new_node_id = {
         let mut doc = ctx.doc.borrow_mut();
@@ -589,7 +585,7 @@ fn clone_node(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResu
             let mut mutr = doc.mutate();
             match src {
                 CloneSrc::Element(name, attrs) => mutr.create_element(name, attrs),
-                CloneSrc::Text(content) => mutr.create_text_node(&content),
+                CloneSrc::Text(text) => mutr.create_text_node(&text),
                 CloneSrc::Other => mutr.create_comment_node(""),
             }
         }

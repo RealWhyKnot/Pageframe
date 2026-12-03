@@ -36,8 +36,7 @@ impl VideoFormat {
                 .ok_or_else(invalid)?;
             let stride = media_type
                 .GetUINT32(&MF_MT_DEFAULT_STRIDE)
-                .map(u32::cast_signed)
-                .unwrap_or(packed);
+                .map_or(packed, u32::cast_signed);
             let mut area = [0_u8; 16];
             let crop = match media_type.GetBlob(&MF_MT_MINIMUM_DISPLAY_APERTURE, &mut area, None) {
                 Ok(()) => aperture(&area, width, height),
@@ -54,18 +53,18 @@ impl VideoFormat {
 }
 
 fn aperture(area: &[u8; 16], width: u32, height: u32) -> (u32, u32, u32, u32) {
-    let x = i16::from_le_bytes([area[2], area[3]]);
-    let y = i16::from_le_bytes([area[6], area[7]]);
-    let w = i32::from_le_bytes([area[8], area[9], area[10], area[11]]);
-    let h = i32::from_le_bytes([area[12], area[13], area[14], area[15]]);
-    let x = u32::try_from(x).unwrap_or(0).min(width);
-    let y = u32::try_from(y).unwrap_or(0).min(height);
-    let w = u32::try_from(w).unwrap_or(0).min(width - x);
-    let h = u32::try_from(h).unwrap_or(0).min(height - y);
-    if w == 0 || h == 0 {
+    let left = i16::from_le_bytes([area[2], area[3]]);
+    let top = i16::from_le_bytes([area[6], area[7]]);
+    let crop_width = i32::from_le_bytes([area[8], area[9], area[10], area[11]]);
+    let crop_height = i32::from_le_bytes([area[12], area[13], area[14], area[15]]);
+    let left = u32::try_from(left).unwrap_or(0).min(width);
+    let top = u32::try_from(top).unwrap_or(0).min(height);
+    let crop_width = u32::try_from(crop_width).unwrap_or(0).min(width - left);
+    let crop_height = u32::try_from(crop_height).unwrap_or(0).min(height - top);
+    if crop_width == 0 || crop_height == 0 {
         (0, 0, width, height)
     } else {
-        (x, y, w, h)
+        (left, top, crop_width, crop_height)
     }
 }
 
@@ -91,9 +90,9 @@ fn convert_rows(
     format: &VideoFormat,
     bgra: &mut Vec<u8>,
 ) -> Option<()> {
-    let (x, y, width, height) = format.crop;
+    let (crop_x, crop_y, width, height) = format.crop;
     let row_bytes = usize::try_from(width).ok()?.checked_mul(4)?;
-    let left = usize::try_from(x).ok()?.checked_mul(4)?;
+    let left = usize::try_from(crop_x).ok()?.checked_mul(4)?;
     let stride = pitch.unsigned_abs();
     if stride < usize::try_from(format.width).ok()?.checked_mul(4)? {
         return None;
@@ -102,8 +101,8 @@ fn convert_rows(
         let offset = isize::try_from(row).ok()?.checked_mul(pitch)?;
         first_row.checked_add_signed(offset)?.checked_add(left)
     };
-    let first = row_at(y)?;
-    let last = row_at(y.checked_add(height.checked_sub(1)?)?)?;
+    let first = row_at(crop_y)?;
+    let last = row_at(crop_y.checked_add(height.checked_sub(1)?)?)?;
     bytes.get(first.min(last)..first.max(last).checked_add(row_bytes)?)?;
     let size = row_bytes.checked_mul(usize::try_from(height).ok()?)?;
     bgra.truncate(size);
@@ -115,7 +114,7 @@ fn convert_rows(
         copy_opaque_bgra(bytes.get(first..first.checked_add(size)?)?, bgra);
     } else {
         let mut dst_offset = 0;
-        for row in y..y.checked_add(height)? {
+        for row in crop_y..crop_y.checked_add(height)? {
             let start = row_at(row)?;
             let src = bytes.get(start..start + row_bytes)?;
             copy_opaque_bgra(src, &mut bgra[dst_offset..dst_offset + row_bytes]);

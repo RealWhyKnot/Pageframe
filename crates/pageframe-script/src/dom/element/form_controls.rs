@@ -57,7 +57,7 @@ pub(super) fn set_autofocus(
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
-    let value = args.first().map(JsValue::to_boolean).unwrap_or(false);
+    let value = args.first().is_some_and(JsValue::to_boolean);
     if value {
         write_attr(context, &ctx, node_id, "autofocus", "true");
     } else {
@@ -79,7 +79,7 @@ pub(super) fn get_value(this: &JsValue, _: &[JsValue], context: &mut Context) ->
         }
         doc.get_node(node_id)
             .and_then(|node| node.element_data())
-            .map(|element| match element.text_input_data() {
+            .map_or_default(|element| match element.text_input_data() {
                 Some(input_data) => input_data.value().to_string(),
                 None if element.is_range_input() => {
                     pageframe_dom::format_input_number(element.range_value())
@@ -88,10 +88,8 @@ pub(super) fn get_value(this: &JsValue, _: &[JsValue], context: &mut Context) ->
                     .attrs()
                     .iter()
                     .find(|attr| &*attr.name.local == "value")
-                    .map(|attr| attr.value.clone())
-                    .unwrap_or_default(),
+                    .map_or_default(|attr| attr.value.clone()),
             })
-            .unwrap_or_default()
     };
     Ok(js_str(&value))
 }
@@ -133,7 +131,7 @@ fn input_kind(ctx: &crate::state::DomCtx, node_id: NodeId) -> Option<String> {
     Some(
         element
             .input_type()
-            .map_or_else(String::new, |kind| kind.into_owned()),
+            .map_or_else(String::new, std::borrow::Cow::into_owned),
     )
 }
 
@@ -212,14 +210,13 @@ pub(super) fn get_checked(
         let doc = ctx.doc.borrow();
         doc.get_node(node_id)
             .and_then(|node| node.element_data())
-            .map(|element| {
+            .is_some_and(|element| {
                 element.checkbox_input_checked().unwrap_or_else(|| {
                     element
                         .attr(pageframe_dom::local_name!("checked"))
                         .is_some()
                 })
             })
-            .unwrap_or(false)
     };
     Ok(JsValue::from(checked))
 }
@@ -231,7 +228,7 @@ pub(super) fn set_checked(
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
-    let checked = args.first().map(JsValue::to_boolean).unwrap_or(false);
+    let checked = args.first().is_some_and(JsValue::to_boolean);
     // pageframe-dom's checked handling parses the value as a boolean
     store_attr(
         &ctx,
@@ -283,7 +280,7 @@ fn selection_utf16_range(
         let value_byte = value
             .char_indices()
             .nth(chars)
-            .map_or(value.len(), |(b, _)| b);
+            .map_or(value.len(), |(byte_idx, _)| byte_idx);
         byte_to_utf16(value, value_byte)
     };
     Some((to_utf16(range.start), to_utf16(range.end)))
@@ -310,7 +307,7 @@ fn set_selection_utf16_range(
             let chars = value[..utf16_to_byte(&value, utf16)].chars().count();
             text.char_indices()
                 .nth(chars)
-                .map_or(text.len(), |(b, _)| b)
+                .map_or(text.len(), |(byte_idx, _)| byte_idx)
         };
         let start_byte = to_byte(start);
         let end_byte = to_byte(start.max(end));

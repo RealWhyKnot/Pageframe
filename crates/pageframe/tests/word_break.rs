@@ -42,7 +42,13 @@ fn break_all_splits_words_where_chrome_does() {
                 .final_layout()
                 .size
                 .height;
-            (ours != height).then(|| format!("{selector} is {ours}px tall, Chrome has {height}px"))
+            if (ours - height).abs() < f32::EPSILON {
+                None
+            } else {
+                Some(format!(
+                    "{selector} is {ours}px tall, Chrome has {height}px"
+                ))
+            }
         })
         .collect();
     drop(base);

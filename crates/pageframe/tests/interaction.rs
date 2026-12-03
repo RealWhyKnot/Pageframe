@@ -15,8 +15,8 @@ fn open<State: 'static>(app: App<State>) -> Harness<Page<State>> {
 }
 
 fn click_button_text<State: 'static>(harness: &mut Harness<Page<State>>) {
-    let (x, y) = harness.center_of("#inc");
-    harness.click_at(x, y);
+    let (left, top) = harness.center_of("#inc");
+    harness.click_at(left, top);
 }
 
 #[test]
@@ -95,7 +95,10 @@ fn template_rows_are_cloned_into_a_list() {
     let app = App::new(vec!["one", "two", "three"], html).on_start(|items, ui| {
         for item in items.iter() {
             let nodes = ui.instantiate("#row");
-            let Some(&row) = nodes.iter().find(|&&n| ui.find_in(n, ".label").is_some()) else {
+            let Some(&row) = nodes
+                .iter()
+                .find(|&&node_id| ui.find_in(node_id, ".label").is_some())
+            else {
                 continue;
             };
             if let Some(label) = ui.find_in(row, ".label") {
@@ -180,10 +183,10 @@ fn click_data_uses_pageframe_event_types() {
         }
     });
     let mut harness = open(app);
-    let (x, y) = harness.center_of("#inc");
-    harness.click_at(x, y);
+    let (left, top) = harness.center_of("#inc");
+    harness.click_at(left, top);
     assert_eq!(
         *harness.doc.state(),
-        Some((MouseEventButton::Main, x.round()))
+        Some((MouseEventButton::Main, left.round()))
     );
 }

@@ -52,14 +52,22 @@ fn press_space(session: &mut HostSession) {
     session.handle_input(HostInputEvent::KeyUp(key(Key::Character(" ".into()))));
 }
 
-fn pointer_down(session: &mut HostSession, x: f64, y: f64) {
+fn pointer_down(session: &mut HostSession, left: f64, top: f64) {
     let button = MouseEventButton::Main;
-    session.handle_input(HostInputEvent::PointerDown { x, y, button });
+    session.handle_input(HostInputEvent::PointerDown {
+        x: left,
+        y: top,
+        button,
+    });
 }
 
-fn pointer_up(session: &mut HostSession, x: f64, y: f64) {
+fn pointer_up(session: &mut HostSession, left: f64, top: f64) {
     let button = MouseEventButton::Main;
-    session.handle_input(HostInputEvent::PointerUp { x, y, button });
+    session.handle_input(HostInputEvent::PointerUp {
+        x: left,
+        y: top,
+        button,
+    });
 }
 
 const SELECTS: &str = r#"<body style="margin:0">

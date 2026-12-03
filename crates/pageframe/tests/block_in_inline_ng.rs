@@ -104,14 +104,14 @@ fn block_margins_and_span_padding_shape_the_block_line() {
 fn a_sized_block_follows_its_margins_and_direction_not_text_align() {
     let sized =
         |style: &str| format!("ab<span>x<div id='d' style='width:50px;{style}'>y</div>z</span>cd");
-    let x = |container: &str, style: &str| rects(container, &sized(style), &["#d"])[0][0];
-    assert_eq!(x("", ""), 0.0);
-    assert_eq!(x("text-align:center", ""), 0.0);
-    assert_eq!(x("", "margin:0 auto"), 25.0);
-    assert_eq!(x("direction:rtl", ""), 50.0);
-    assert_eq!(x("", "margin-left:auto"), 50.0);
-    assert_eq!(x("direction:rtl", "margin-right:auto"), 0.0);
-    assert_eq!(x("direction:rtl", "margin-left:auto"), 50.0);
+    let left_of = |container: &str, style: &str| rects(container, &sized(style), &["#d"])[0][0];
+    assert_eq!(left_of("", ""), 0.0);
+    assert_eq!(left_of("text-align:center", ""), 0.0);
+    assert_eq!(left_of("", "margin:0 auto"), 25.0);
+    assert_eq!(left_of("direction:rtl", ""), 50.0);
+    assert_eq!(left_of("", "margin-left:auto"), 50.0);
+    assert_eq!(left_of("direction:rtl", "margin-right:auto"), 0.0);
+    assert_eq!(left_of("direction:rtl", "margin-left:auto"), 50.0);
 }
 
 #[test]
@@ -170,7 +170,7 @@ fn the_span_background_and_border_skip_the_block_line() {
     assert_eq!(pixel(&frame, 24, 8), RED);
     assert_eq!(pixel(&frame, 12, 45), BLUE);
     assert_eq!(pixel(&frame, 3, 45), RED);
-    for x in [1, 8, 40, 98] {
-        assert_eq!(pixel(&frame, x, 29), WHITE, "x {x}");
+    for column in [1, 8, 40, 98] {
+        assert_eq!(pixel(&frame, column, 29), WHITE, "x {column}");
     }
 }

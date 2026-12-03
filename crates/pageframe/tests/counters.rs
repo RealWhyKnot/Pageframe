@@ -1,5 +1,7 @@
 mod support;
 
+use std::fmt::Write as _;
+
 use pageframe::{App, Page};
 use pageframe_test_harness::Harness;
 use support::{open, pixel, render};
@@ -36,10 +38,11 @@ fn assert_same(generated: &[u8], literal: &[u8]) {
 }
 
 fn rows(labels: &[&str]) -> String {
-    labels
-        .iter()
-        .map(|label| format!("<p class=\"t\" data-b=\"{label}\">x</p>"))
-        .collect()
+    let mut out = String::new();
+    for label in labels {
+        let _ = write!(out, "<p class=\"t\" data-b=\"{label}\">x</p>");
+    }
+    out
 }
 
 #[test]
@@ -219,9 +222,9 @@ fn inline_background_covers_nested_inlines_and_quotes() {
         "p{font:20px/20px monospace;color:transparent}.bg{background:rgb(255,0,0)}",
         "<p><span class=\"bg\"><b>ab</b></span></p><p><q class=\"bg\"><i>cd</i></q></p>",
     );
-    for (x, y) in [(6, 10), (18, 10), (6, 30), (18, 30), (30, 30), (42, 30)] {
-        let [red, green, blue, _] = pixel(&buffer, x, y);
-        assert_eq!([red, green, blue], [255, 0, 0], "pixel ({x}, {y})");
+    for (column, row) in [(6, 10), (18, 10), (6, 30), (18, 30), (30, 30), (42, 30)] {
+        let [red, green, blue, _] = pixel(&buffer, column, row);
+        assert_eq!([red, green, blue], [255, 0, 0], "pixel ({column}, {row})");
     }
 }
 
@@ -232,8 +235,12 @@ fn inline_background_stops_at_the_block() {
         "<div class=\"bg\"><span>ab</span><div>c</div></div>",
     );
     let block = pixel(&buffer, 60, 30);
-    for (x, y) in [(6, 10), (18, 10)] {
-        assert_eq!(pixel(&buffer, x, y), block, "pixel ({x}, {y})");
+    for (column, row) in [(6, 10), (18, 10)] {
+        assert_eq!(
+            pixel(&buffer, column, row),
+            block,
+            "pixel ({column}, {row})"
+        );
     }
 }
 

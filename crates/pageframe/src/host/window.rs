@@ -177,7 +177,7 @@ impl<Window: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static> Pagefra
             #[cfg(feature = "gpu")]
             {
                 status = self.renderer.render_frame(|scene| {
-                    paint_scene(scene, &mut inner, scale, width, height, 0, 0)
+                    paint_scene(scene, &mut inner, scale, width, height, 0, 0);
                 });
             }
             #[cfg(not(feature = "gpu"))]

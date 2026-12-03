@@ -158,11 +158,11 @@ fn disconnect_stops_delivery_and_options_are_validated() {
 fn moving_a_node_reports_removal_then_insertion() {
     let messages = observe(
         "<div id='left'><p id='p'></p></div><div id='right'></div>",
-        r#"
+        r"
         new MutationObserver((records) => records.forEach((record) => say(describe(record))))
             .observe(document.body, { childList: true, subtree: true });
         right.appendChild(p);
-    "#,
+    ",
     );
     assert_eq!(
         messages,

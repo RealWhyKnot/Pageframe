@@ -32,21 +32,21 @@ fn ink(buffer: &[u8]) -> Option<Ink> {
     let width = usize::try_from(WIDTH).expect("test width fits in usize");
     let height = usize::try_from(HEIGHT).expect("test height fits in usize");
     let mut found: Option<Ink> = None;
-    for y in 0..height {
-        for x in 0..width {
-            if pixel(buffer, x, y) == WHITE {
+    for row in 0..height {
+        for column in 0..width {
+            if pixel(buffer, column, row) == WHITE {
                 continue;
             }
             let ink = found.get_or_insert(Ink {
-                left: x,
-                top: y,
-                right: x,
-                bottom: y,
+                left: column,
+                top: row,
+                right: column,
+                bottom: row,
             });
-            ink.left = ink.left.min(x);
-            ink.top = ink.top.min(y);
-            ink.right = ink.right.max(x);
-            ink.bottom = ink.bottom.max(y);
+            ink.left = ink.left.min(column);
+            ink.top = ink.top.min(row);
+            ink.right = ink.right.max(column);
+            ink.bottom = ink.bottom.max(row);
         }
     }
     found
@@ -83,8 +83,8 @@ fn text_takes_the_fill_colour() {
     let ink = ink(&buffer).expect("text leaves ink");
     let middle = pixel(
         &buffer,
-        (ink.left + ink.right) / 2,
-        (ink.top + ink.bottom) / 2,
+        usize::midpoint(ink.left, ink.right),
+        usize::midpoint(ink.top, ink.bottom),
     );
     assert_eq!(middle, [255, 0, 0, 255]);
 }
@@ -107,7 +107,7 @@ fn alignment_moves_text_around_its_anchor() {
             .fill_text("HHH", 60.0, 50.0);
     });
     let center = ink(&center).expect("text leaves ink");
-    let middle = (center.left + center.right) / 2;
+    let middle = usize::midpoint(center.left, center.right);
     assert!((59..=61).contains(&middle), "middle {middle}");
 }
 

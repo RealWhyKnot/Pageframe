@@ -130,14 +130,13 @@ fn read_attrs(ctx: &DomCtx, node_id: NodeId) -> Vec<(String, String)> {
     let doc = ctx.doc.borrow();
     doc.get_node(node_id)
         .and_then(|node| node.element_data())
-        .map(|element| {
+        .map_or_default(|element| {
             element
                 .attrs()
                 .iter()
                 .map(|attr| (attr.name.local.to_string(), attr.value.clone()))
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 pub(super) fn get_attribute_names(
@@ -284,7 +283,7 @@ pub(super) fn set_disabled(
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
-    let disabled = args.first().map(JsValue::to_boolean).unwrap_or(false);
+    let disabled = args.first().is_some_and(JsValue::to_boolean);
     if let Some(tag) = element_local_name(&ctx, node_id)
         && is_stylesheet_owner_tag(&tag)
     {
@@ -320,7 +319,7 @@ pub(super) fn set_hidden(
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
-    let hidden = args.first().map(JsValue::to_boolean).unwrap_or(false);
+    let hidden = args.first().is_some_and(JsValue::to_boolean);
     if hidden {
         write_attr(context, &ctx, node_id, "hidden", "");
     } else {
@@ -362,7 +361,7 @@ fn parse_unsigned_long_attr(value: Option<&str>, default: u32) -> u32 {
                 .unwrap_or("");
             digits.parse::<u32>().ok()
         })
-        .filter(|value| *value <= 2147483647)
+        .filter(|value| *value <= 2_147_483_647)
         .unwrap_or(default)
 }
 
@@ -409,8 +408,12 @@ fn dimension_setter(
         .unwrap_or(&JsValue::undefined())
         .to_number(context)?;
     let value = if number.is_finite() {
-        let value: u32 = saturate(number.trunc().rem_euclid(4294967296.0));
-        if value > 2147483647 { default } else { value }
+        let value: u32 = saturate(number.trunc().rem_euclid(4_294_967_296.0));
+        if value > 2_147_483_647 {
+            default
+        } else {
+            value
+        }
     } else {
         0
     };

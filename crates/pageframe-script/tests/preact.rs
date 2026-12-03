@@ -1,4 +1,4 @@
-//! End-to-end test: run the vendored Preact TodoMVC example (tests/preact_app)
+//! End-to-end test: run the vendored Preact `TodoMVC` example (`tests/preact_app`)
 //! headlessly and interact with it.
 
 use std::path::PathBuf;

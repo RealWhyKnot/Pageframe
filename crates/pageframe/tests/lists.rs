@@ -55,33 +55,33 @@ fn size() -> (usize, usize) {
     )
 }
 
-fn is_marker_ink(buffer: &[u8], x: usize, y: usize) -> bool {
-    let [red, green, blue, _] = pixel(buffer, x, y);
+fn is_marker_ink(buffer: &[u8], column: usize, row: usize) -> bool {
+    let [red, green, blue, _] = pixel(buffer, column, row);
     red == 255 && green == blue && green < 255
 }
 
 fn marker_ink(buffer: &[u8], row: usize) -> Option<Ink> {
     let (width, _) = size();
     let mut ink: Option<Ink> = None;
-    for y in row * LINE..(row + 1) * LINE {
-        for x in 0..width {
-            if !is_marker_ink(buffer, x, y) {
+    for row_idx in row * LINE..(row + 1) * LINE {
+        for column in 0..width {
+            if !is_marker_ink(buffer, column, row_idx) {
                 continue;
             }
-            let solid = usize::from(pixel(buffer, x, y)[1] == 0);
+            let solid = usize::from(pixel(buffer, column, row_idx)[1] == 0);
             ink = Some(match ink {
                 None => Ink {
-                    left: x,
-                    top: y,
-                    right: x + 1,
-                    bottom: y + 1,
+                    left: column,
+                    top: row_idx,
+                    right: column + 1,
+                    bottom: row_idx + 1,
                     solid,
                 },
                 Some(found) => Ink {
-                    left: found.left.min(x),
+                    left: found.left.min(column),
                     top: found.top,
-                    right: found.right.max(x + 1),
-                    bottom: y + 1,
+                    right: found.right.max(column + 1),
+                    bottom: row_idx + 1,
                     solid: found.solid + solid,
                 },
             });
@@ -90,10 +90,10 @@ fn marker_ink(buffer: &[u8], row: usize) -> Option<Ink> {
     ink
 }
 
-fn first_blue_column(buffer: &[u8], y: usize) -> Option<usize> {
+fn first_blue_column(buffer: &[u8], row: usize) -> Option<usize> {
     let (width, _) = size();
-    (0..width).find(|x| {
-        let [red, _, blue, _] = pixel(buffer, *x, y);
+    (0..width).find(|column| {
+        let [red, _, blue, _] = pixel(buffer, *column, row);
         blue == 255 && red == 0
     })
 }
@@ -279,14 +279,20 @@ fn items_in_a_wrapper_count_with_their_list() {
 
 fn marker_box(buffer: &[u8], line_left: usize) -> Option<[usize; 4]> {
     let mut found: Option<[usize; 4]> = None;
-    for y in 0..60 {
-        for x in line_left..line_left + LINE {
-            if is_marker_ink(buffer, x, y) {
-                found = Some(
-                    found.map_or([x, y, x + 1, y + 1], |[left, top, right, bottom]| {
-                        [left.min(x), top.min(y), right.max(x + 1), bottom.max(y + 1)]
-                    }),
-                );
+    for row in 0..60 {
+        for column in line_left..line_left + LINE {
+            if is_marker_ink(buffer, column, row) {
+                found = Some(found.map_or(
+                    [column, row, column + 1, row + 1],
+                    |[left, top, right, bottom]| {
+                        [
+                            left.min(column),
+                            top.min(row),
+                            right.max(column + 1),
+                            bottom.max(row + 1),
+                        ]
+                    },
+                ));
             }
         }
     }

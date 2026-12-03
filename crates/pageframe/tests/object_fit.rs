@@ -21,10 +21,10 @@ fn page(source: &str, fit: &str) -> String {
 fn painted_size(source: &str, fit: &str) -> (usize, usize) {
     let buffer = render(&mut open(App::new((), &page(source, fit))));
     let width = (0..100)
-        .take_while(|&x| pixel(&buffer, x, 5) != WHITE)
+        .take_while(|&column| pixel(&buffer, column, 5) != WHITE)
         .count();
     let height = (0..60)
-        .take_while(|&y| pixel(&buffer, 5, y) != WHITE)
+        .take_while(|&row| pixel(&buffer, 5, row) != WHITE)
         .count();
     (width, height)
 }
@@ -32,9 +32,11 @@ fn painted_size(source: &str, fit: &str) -> (usize, usize) {
 fn painted_size_at_scale_two(source: &str, fit: &str) -> (usize, usize) {
     let buffer = render_at_scale(&mut open(App::new((), &page(source, fit))), 2);
     let stride = usize::try_from(WIDTH).expect("test width fits in usize") * 2 * 4;
-    let white = |x: usize, y: usize| buffer[y * stride + x * 4..y * stride + x * 4 + 4] == WHITE;
-    let width = (0..200).take_while(|&x| !white(x, 10)).count();
-    let height = (0..120).take_while(|&y| !white(10, y)).count();
+    let white = |column: usize, row: usize| {
+        buffer[row * stride + column * 4..row * stride + column * 4 + 4] == WHITE
+    };
+    let width = (0..200).take_while(|&column| !white(column, 10)).count();
+    let height = (0..120).take_while(|&row| !white(10, row)).count();
     (width, height)
 }
 

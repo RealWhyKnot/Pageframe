@@ -59,6 +59,13 @@ pub(super) const BOOTSTRAP_JS: &str = concat!(
 );
 
 pub(super) fn register_globals(ctx: &DomCtx, context: &mut Context) {
+    register_window_globals(ctx, context);
+    register_timer_and_event_globals(context);
+    register_platform_globals(context);
+    register_css_and_viewport_globals(context);
+}
+
+fn register_window_globals(ctx: &DomCtx, context: &mut Context) {
     register_global_fn(
         context,
         "__pageframe_parse_search_params",
@@ -101,7 +108,9 @@ pub(super) fn register_globals(ctx: &DomCtx, context: &mut Context) {
         )
         .build();
     register_global(context, "navigator", navigator.into());
+}
 
+fn register_timer_and_event_globals(context: &mut Context) {
     // Timers and window event listeners
     register_global_fn(context, "setTimeout", 2, timers::set_timeout);
     register_global_fn(context, "clearTimeout", 1, timers::clear_timer);
@@ -126,7 +135,6 @@ pub(super) fn register_globals(ctx: &DomCtx, context: &mut Context) {
         2,
         events::window_remove_event_listener,
     );
-
     register_global_fn(
         context,
         "dispatchEvent",
@@ -139,12 +147,12 @@ pub(super) fn register_globals(ctx: &DomCtx, context: &mut Context) {
         4,
         crate::dom::event::new_event,
     );
-    register_global_fn(
-        context,
-        "__pageframe_event_flags",
-        1,
-        crate::dom::event::event_flags,
-    );
+    register_global_fn(context, "__pageframe_event_flags", 1, |_, args, _| {
+        Ok(crate::dom::event::event_flags(args))
+    });
+}
+
+fn register_platform_globals(context: &mut Context) {
     register_global_fn(
         context,
         "__pageframe_performance_now",
@@ -206,13 +214,15 @@ pub(super) fn register_globals(ctx: &DomCtx, context: &mut Context) {
         1,
         net::event_source_close,
     );
+}
 
+fn register_css_and_viewport_globals(context: &mut Context) {
     // CSS property support check, used by the style Proxy's `has` trap
     register_global_fn(
         context,
         "__pageframe_css_property_names",
         0,
-        css::css_property_names,
+        |_, _, context| Ok(css::css_property_names(context)),
     );
     register_global_fn(
         context,

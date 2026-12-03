@@ -39,10 +39,12 @@ pub struct HostConfig {
 }
 
 impl HostConfig {
+    #[must_use]
     pub fn url(url: Url) -> Self {
         Self::new(HostSource::Url(url))
     }
 
+    #[must_use]
     pub fn html(html: &str, base_url: Option<Url>) -> Self {
         Self::new(HostSource::Html {
             html: html.to_owned(),
@@ -116,6 +118,7 @@ pub enum IpcReply {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[expect(clippy::min_ident_chars, reason = "public host API coordinate fields")]
 pub enum HostEvent {
     Navigated(Url),
     UrlChanged(Url),
@@ -138,6 +141,7 @@ pub enum HostEvent {
     },
 }
 
+#[must_use]
 pub fn same_origin(base: &Url, target: &Url) -> bool {
     target.as_str() == "about:blank" || base.origin() == target.origin()
 }

@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use anyrender::render_to_buffer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use pageframe::{App, Page};
@@ -24,9 +26,11 @@ fn page(body: &str) -> Harness<Page<()>> {
 }
 
 fn blocks(count: usize) -> String {
-    (0..count)
-        .map(|index| format!("<div id=\"b{index}\" class=\"b\"></div>"))
-        .collect()
+    let mut out = String::new();
+    for index in 0..count {
+        let _ = write!(out, "<div id=\"b{index}\" class=\"b\"></div>");
+    }
+    out
 }
 
 fn rect(harness: &Harness<Page<()>>, id: &str) -> [f64; 4] {
@@ -54,9 +58,9 @@ fn check(harness: &Harness<Page<()>>, expected: &[(&str, [f64; 4])]) {
     }
 }
 
-fn hit_id(harness: &Harness<Page<()>>, x: f32, y: f32) -> Option<String> {
+fn hit_id(harness: &Harness<Page<()>>, left: f32, top: f32) -> Option<String> {
     let doc = harness.base();
-    let hit = doc.hit(x, y)?;
+    let hit = doc.hit(left, top)?;
     let mut node = doc.get_node(hit.node_id)?;
     loop {
         if let Some(id) = node.element_data().and_then(|element| element.id.as_ref()) {
@@ -75,9 +79,9 @@ fn draw(harness: &mut Harness<Page<()>>) -> Vec<u8> {
     )
 }
 
-fn pixel(buffer: &[u8], x: usize, y: usize) -> [u8; 4] {
+fn pixel(buffer: &[u8], column: usize, row: usize) -> [u8; 4] {
     let width = usize::try_from(WIDTH).expect("test width fits in usize");
-    let start = (y * width + x) * 4;
+    let start = (row * width + column) * 4;
     let mut rgba = [0; 4];
     rgba.copy_from_slice(&buffer[start..start + 4]);
     rgba
@@ -205,10 +209,10 @@ fn text_lines_move_whole_to_the_next_column() {
         (115.0, 1.0),
         (115.0, 21.0),
     ];
-    for (line, (x, y)) in lines.iter().zip(expected) {
+    for (line, (left, top)) in lines.iter().zip(expected) {
         assert!(
-            (line[0] - x).abs() < 0.5 && (line[1] - y).abs() < 1.5,
-            "{line:?}, expected {x} {y}"
+            (line[0] - left).abs() < 0.5 && (line[1] - top).abs() < 1.5,
+            "{line:?}, expected {left} {top}"
         );
     }
     assert_eq!(hit_id(&harness, 120.0, 8.0).as_deref(), Some("l3"));
@@ -292,10 +296,10 @@ fn column_rules_sit_between_filled_columns() {
         blocks(6)
     ));
     let buffer = draw(&mut harness);
-    let row = |y: usize| -> Vec<usize> {
+    let row = |row_idx: usize| -> Vec<usize> {
         (0..WIDTH)
-            .map(|x| usize::try_from(x).expect("test width fits in usize"))
-            .filter(|&x| pixel(&buffer, x, y) == RED)
+            .map(|col_u32| usize::try_from(col_u32).expect("test width fits in usize"))
+            .filter(|&column| pixel(&buffer, column, row_idx) == RED)
             .collect()
     };
     let both = vec![103, 104, 105, 106, 213, 214, 215, 216];
@@ -352,16 +356,14 @@ fn padded_text_columns_balance_like_chrome() {
 }
 
 fn paragraphs(prefix: &str, sizes: &[usize]) -> String {
-    sizes
-        .iter()
-        .enumerate()
-        .map(|(paragraph, &size)| {
-            let words: Vec<String> = (0..size)
-                .map(|line| format!("<span id=\"{prefix}{paragraph}_{line}\">w{line}</span>"))
-                .collect();
-            format!("<p>{}</p>", words.join("<br>"))
-        })
-        .collect()
+    let mut out = String::new();
+    for (paragraph, &size) in sizes.iter().enumerate() {
+        let words: Vec<String> = (0..size)
+            .map(|line| format!("<span id=\"{prefix}{paragraph}_{line}\">w{line}</span>"))
+            .collect();
+        let _ = write!(out, "<p>{}</p>", words.join("<br>"));
+    }
+    out
 }
 
 #[test]
@@ -584,6 +586,6 @@ fn balanced_columns_keep_a_full_column_at_twice_the_scale() {
         ));
     }
     harness.pump();
-    let [x, _, _, _] = rect(&harness, "last");
-    assert_eq!(x, 124.0);
+    let [left, _, _, _] = rect(&harness, "last");
+    assert_eq!(left, 124.0);
 }

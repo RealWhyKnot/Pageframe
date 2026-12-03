@@ -68,6 +68,7 @@ pub trait ScriptFetcher: 'static {
 /// Whether a document at `document_url` may load `url` (via `<script src>`,
 /// `import` or `fetch()`). `file:` URLs may only be loaded by `file:` documents,
 /// so that remote pages cannot read local files.
+#[must_use]
 pub fn document_may_load(document_url: Option<&Url>, url: &Url) -> bool {
     url.scheme() != "file"
         || document_url.is_some_and(|document_url| document_url.scheme() == "file")

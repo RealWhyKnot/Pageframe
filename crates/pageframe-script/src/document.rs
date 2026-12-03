@@ -52,6 +52,7 @@ impl ScriptDocument {
     /// Note: this does *not* execute any scripts yet. Call
     /// [`execute_scripts`](Self::execute_scripts) to do so (or rely on the
     /// first `poll` doing it automatically).
+    #[must_use]
     pub fn from_html(html: &str, mut config: DocumentConfig) -> Self {
         if config.html_parser_provider.is_none() {
             config.html_parser_provider = Some(Arc::new(HtmlProvider));
@@ -103,6 +104,7 @@ impl ScriptDocument {
     /// Useful for embedders which drive timers manually by polling
     /// [`next_timer_deadline`](Self::next_timer_deadline) and calling
     /// [`poll`](pageframe_traits::Document::poll), and therefore don't need wakeups.
+    #[must_use]
     pub fn without_timer_thread(mut self) -> Self {
         self.timer_thread_enabled = false;
         self
@@ -119,12 +121,14 @@ impl ScriptDocument {
     /// ordering without wall-clock waiting. Should be combined with
     /// [`without_timer_thread`](Self::without_timer_thread) (the timer thread
     /// sleeps in real time).
+    #[must_use]
     pub fn with_virtual_time(self) -> Self {
         self.runtime.ctx.state.borrow().clock.make_virtual();
         self
     }
 
     /// The current time according to the document's clock (virtual or real)
+    #[must_use]
     pub fn clock_now(&self) -> Instant {
         self.runtime.ctx.state.borrow().clock.now()
     }
@@ -137,6 +141,7 @@ impl ScriptDocument {
 
     /// Override the [`ScriptFetcher`] used to load external (`src="..."`) scripts
     /// and ES module imports. The default fetcher supports `file:` and `data:` URLs.
+    #[must_use]
     pub fn with_fetcher(self, fetcher: impl ScriptFetcher) -> Self {
         *self.fetcher.borrow_mut() = Box::new(fetcher);
         self
@@ -189,8 +194,7 @@ impl ScriptDocument {
             } else {
                 let description = url
                     .as_ref()
-                    .map(Url::as_str)
-                    .unwrap_or("<inline script>")
+                    .map_or("<inline script>", Url::as_str)
                     .to_string();
                 self.runtime.eval(&code, &description);
             }
@@ -216,6 +220,7 @@ impl ScriptDocument {
     /// networking can use this to prefetch script sources before calling
     /// [`execute_scripts`](Self::execute_scripts), and then serve them from memory
     /// via a custom fetcher (see [`with_fetcher`](Self::with_fetcher)).
+    #[must_use]
     pub fn external_script_urls(&self) -> Vec<Url> {
         self.collect_scripts()
             .iter()
@@ -241,6 +246,7 @@ impl ScriptDocument {
         self.arm_timer_thread();
     }
 
+    #[must_use]
     pub fn pending_network_requests(&self) -> usize {
         self.runtime.pending_network_requests()
     }
@@ -285,6 +291,7 @@ impl ScriptDocument {
         changed
     }
 
+    #[must_use]
     pub fn is_hidden(&self) -> bool {
         self.runtime.ctx.doc.borrow().is_page_hidden()
     }
@@ -318,6 +325,7 @@ impl ScriptDocument {
     /// Embedders which drive the document manually (rather than through an
     /// event loop `Waker`) can sleep until this deadline and then call
     /// [`poll`](Document::poll) to run due timers.
+    #[must_use]
     pub fn next_timer_deadline(&self) -> Option<Instant> {
         self.runtime.next_timer_deadline()
     }
@@ -482,10 +490,7 @@ impl Document for ScriptDocument {
         // Store the waker so the timer thread can wake the event loop
         if let Some(cx) = &task_context {
             let mut waker = self.waker.lock().unwrap_or_else(PoisonError::into_inner);
-            let stale = waker
-                .as_ref()
-                .map(|old| !old.will_wake(cx.waker()))
-                .unwrap_or(true);
+            let stale = waker.as_ref().is_none_or(|old| !old.will_wake(cx.waker()));
             if stale {
                 *waker = Some(cx.waker().clone());
             }

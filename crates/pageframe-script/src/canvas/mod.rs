@@ -60,7 +60,7 @@ pub(crate) fn init(ctx: &DomCtx, context: &mut Context) {
         .borrow()
         .protos
         .as_ref()
-        .map(|p| p.element.clone());
+        .map(|protos| protos.element.clone());
     if let Some(proto) = element_proto {
         define_method(&proto, "getContext", 1, get_context, context);
     }
@@ -135,7 +135,7 @@ pub(crate) fn canvas_of(value: &JsValue) -> JsResult<Rc<RefCell<Canvas2D>>> {
         .as_object()
         .and_then(|obj| {
             obj.downcast_ref::<ContextData>()
-                .map(|d| Rc::clone(&d.canvas))
+                .map(|data| Rc::clone(&data.canvas))
         })
         .ok_or_else(|| {
             JsNativeError::typ()
@@ -181,11 +181,15 @@ fn new_context(
 
 fn dimension(ctx: &DomCtx, node_id: NodeId, name: &str, default: u32) -> u32 {
     read_attr(ctx, node_id, name)
-        .and_then(|v| {
-            let digits: String = v.trim().chars().take_while(char::is_ascii_digit).collect();
+        .and_then(|val| {
+            let digits: String = val
+                .trim()
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
             digits.parse::<u32>().ok()
         })
-        .filter(|v| *v <= 2_147_483_647)
+        .filter(|val| *val <= 2_147_483_647)
         .unwrap_or(default)
 }
 
@@ -205,8 +209,8 @@ fn get_context(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsRes
         .doc
         .borrow()
         .get_node(node_id)
-        .and_then(|n| n.element_data())
-        .is_some_and(|e| e.name.local == local_name!("canvas"));
+        .and_then(|node| node.element_data())
+        .is_some_and(|elem| elem.name.local == local_name!("canvas"));
     if !is_canvas {
         return Ok(JsValue::undefined());
     }
@@ -220,8 +224,8 @@ fn get_context(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsRes
     if let Some((object, _)) = ctx.state.borrow().canvas.contexts.get(&node_id) {
         return Ok(object.clone().into());
     }
-    let (w, h) = bitmap_size(&ctx, node_id);
-    let canvas = Rc::new(RefCell::new(Canvas2D::new(w, h)));
+    let (width, height) = bitmap_size(&ctx, node_id);
+    let canvas = Rc::new(RefCell::new(Canvas2D::new(width, height)));
     let owner = node_wrapper(&ctx, node_id, context);
     let object = new_context(&ctx, Rc::clone(&canvas), owner.into(), context);
     ctx.state
@@ -251,16 +255,16 @@ fn size_args(args: &[JsValue], context: &mut Context) -> JsResult<(u32, u32)> {
 
 fn create_detached(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    let (w, h) = size_args(args, context)?;
-    let canvas = Rc::new(RefCell::new(Canvas2D::new(w, h)));
+    let (width, height) = size_args(args, context)?;
+    let canvas = Rc::new(RefCell::new(Canvas2D::new(width, height)));
     let owner = args.first().cloned().unwrap_or_default();
     Ok(new_context(&ctx, canvas, owner, context).into())
 }
 
 fn resize_detached(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let canvas = canvas_of(&args.first().cloned().unwrap_or_default())?;
-    let (w, h) = size_args(args, context)?;
-    canvas.borrow_mut().resize(w, h);
+    let (width, height) = size_args(args, context)?;
+    canvas.borrow_mut().resize(width, height);
     Ok(JsValue::undefined())
 }
 
@@ -284,8 +288,8 @@ pub(crate) fn reset_for_attribute(ctx: &DomCtx, node_id: NodeId, name: &str) {
         .get(&node_id)
         .map(|(_, canvas)| Rc::clone(canvas));
     if let Some(canvas) = canvas {
-        let (w, h) = bitmap_size(ctx, node_id);
-        canvas.borrow_mut().resize(w, h);
+        let (width, height) = bitmap_size(ctx, node_id);
+        canvas.borrow_mut().resize(width, height);
     }
 }
 

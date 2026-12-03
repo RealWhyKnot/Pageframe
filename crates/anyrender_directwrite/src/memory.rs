@@ -1,7 +1,9 @@
 use peniko::{Blob, WeakBlob};
 use std::collections::HashMap;
 use std::rc::Rc;
-use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::Graphics::DirectWrite::{
+    IDWriteFactory, IDWriteFactory5, IDWriteFontFile, IDWriteInMemoryFontFileLoader,
+};
 use windows::core::Interface as _;
 
 struct Registration {

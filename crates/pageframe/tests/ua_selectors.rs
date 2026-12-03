@@ -43,9 +43,9 @@ fn rect(harness: &Harness<Page<()>>, id: &str) -> Option<[f64; 4]> {
     let node_id = doc
         .query_selector_all(&format!("#{id}"))
         .expect("selector is valid")[0];
-    let r = doc.get_client_bounding_rect(node_id);
+    let bounds = doc.get_client_bounding_rect(node_id);
     drop(doc);
-    r.map(|r| [r.x, r.y, r.width, r.height])
+    bounds.map(|rect| [rect.x, rect.y, rect.width, rect.height])
 }
 
 fn without_comments(css: &str) -> String {
@@ -56,7 +56,7 @@ fn without_comments(css: &str) -> String {
         let end = rest[start..]
             .find("*/")
             .map_or(rest.len(), |end| start + end + 2);
-        out.extend(rest[start..end].chars().filter(|&c| c == '\n'));
+        out.extend(rest[start..end].chars().filter(|&ch| ch == '\n'));
         rest = &rest[end..];
     }
     out.push_str(rest);

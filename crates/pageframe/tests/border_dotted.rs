@@ -32,15 +32,15 @@ fn a_three_pixel_dotted_border_has_chromes_square_dots_and_end_dots() {
         (62, BLUE),
         (65, BLUE),
     ];
-    for (x, color) in expected {
-        assert_eq!(pixel(&buffer, x, 1), color, "({x},1)");
+    for (column, color) in expected {
+        assert_eq!(pixel(&buffer, column, 1), color, "({column},1)");
     }
 }
 
 #[test]
 fn a_one_pixel_dotted_border_alternates_after_a_two_pixel_start_dot() {
     let buffer = dotted("1px");
-    for (x, color) in [
+    for (column, color) in [
         (0, BLUE),
         (1, BLUE),
         (2, LIME),
@@ -48,7 +48,7 @@ fn a_one_pixel_dotted_border_alternates_after_a_two_pixel_start_dot() {
         (4, LIME),
         (5, BLUE),
     ] {
-        assert_eq!(pixel(&buffer, x, 0), color, "({x},0)");
+        assert_eq!(pixel(&buffer, column, 0), color, "({column},0)");
     }
 }
 
@@ -56,9 +56,9 @@ fn a_one_pixel_dotted_border_alternates_after_a_two_pixel_start_dot() {
 fn a_wide_dotted_border_draws_round_dots() {
     let buffer = dotted("6px");
     let mut covered = 0.0;
-    for y in 0..6 {
-        for x in 10..18 {
-            covered += 1.0 - f64::from(pixel(&buffer, x, y)[1]) / 255.0;
+    for row in 0..6 {
+        for column in 10..18 {
+            covered += 1.0 - f64::from(pixel(&buffer, column, row)[1]) / 255.0;
         }
     }
     let circle = std::f64::consts::PI * 9.0;

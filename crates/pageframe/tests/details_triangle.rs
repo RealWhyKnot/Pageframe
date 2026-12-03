@@ -24,10 +24,10 @@ impl Marker {
         let device = |css: u32| css * u32::from(ratio.0) / u32::from(ratio.1);
         let width = device(WIDTH);
         let rows = (0..device(HEIGHT / 4))
-            .map(|y| {
+            .map(|row| {
                 (device(css_columns.start)..device(css_columns.end))
-                    .map(|x| {
-                        let offset = usize::try_from((y * width + x) * 4)
+                    .map(|column| {
+                        let offset = usize::try_from((row * width + column) * 4)
                             .expect("pixel offset fits in usize");
                         buffer[offset]
                     })

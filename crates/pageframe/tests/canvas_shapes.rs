@@ -314,12 +314,13 @@ fn an_odd_dash_list_repeats_itself() {
 
 #[test]
 fn bad_dash_lists_are_ignored_and_an_empty_one_clears() {
+    let long_dash = vec![3.0; 5_000];
     let buffer = drawn(|canvas| {
         canvas
             .set_line_dash(&[10.0, 10.0])
             .set_line_dash(&[5.0, -1.0])
             .set_line_dash(&[f64::NAN, 5.0])
-            .set_line_dash(&[3.0; 5_000])
+            .set_line_dash(&long_dash)
             .set_line_dash_offset(f64::INFINITY);
         red_line(canvas);
     });

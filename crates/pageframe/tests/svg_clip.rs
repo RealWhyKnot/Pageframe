@@ -16,7 +16,7 @@ fn clipped(clip: &str, style: &str) -> Vec<u8> {
 
 fn colors(clip: &str, points: [(usize, usize); 3]) -> [[u8; 4]; 3] {
     let buffer = clipped(clip, "");
-    points.map(|(x, y)| pixel(&buffer, x, y))
+    points.map(|(column, row)| pixel(&buffer, column, row))
 }
 
 #[test]

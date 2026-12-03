@@ -14,12 +14,12 @@ fn transformed_extent(transform: &str) -> (usize, usize) {
     let buffer = render(&mut open(App::new((), &page)));
     let width = usize::try_from(WIDTH).expect("test width fits in usize");
     let height = usize::try_from(HEIGHT).expect("test height fits in usize");
-    let blue = |x: usize, y: usize| pixel(&buffer, x, y)[0] < 128;
+    let blue = |column: usize, row: usize| pixel(&buffer, column, row)[0] < 128;
     let columns = (0..width)
-        .filter(|&x| (0..height).any(|y| blue(x, y)))
+        .filter(|&column| (0..height).any(|row| blue(column, row)))
         .count();
     let rows = (0..height)
-        .filter(|&y| (0..width).any(|x| blue(x, y)))
+        .filter(|&row| (0..width).any(|column| blue(column, row)))
         .count();
     (columns, rows)
 }
@@ -49,14 +49,18 @@ fn painted(page: &str) -> Vec<Vec<bool>> {
     let width = usize::try_from(WIDTH).expect("test width fits in usize");
     let height = usize::try_from(HEIGHT).expect("test height fits in usize");
     (0..height)
-        .map(|y| (0..width).map(|x| pixel(&buffer, x, y)[0] < 128).collect())
+        .map(|row| {
+            (0..width)
+                .map(|column| pixel(&buffer, column, row)[0] < 128)
+                .collect()
+        })
         .collect()
 }
 
 fn column_heights(rows: &[Vec<bool>]) -> Vec<usize> {
     let width = rows.first().map_or(0, Vec::len);
     (0..width)
-        .map(|x| rows.iter().filter(|row| row[x]).count())
+        .map(|column| rows.iter().filter(|row| row[column]).count())
         .filter(|&count| count > 0)
         .collect()
 }
@@ -95,17 +99,18 @@ fn perspective_leaves_no_seams_in_translucent_boxes() {
     let buffer = render(&mut open(App::new((), page)));
     let width = usize::try_from(WIDTH).expect("test width fits in usize");
     let height = usize::try_from(HEIGHT).expect("test height fits in usize");
-    let red = |x: usize, y: usize| pixel(&buffer, x, y)[0];
+    let red = |column: usize, row: usize| pixel(&buffer, column, row)[0];
     let mut inside = 0;
-    for y in 1..height - 1 {
-        for x in 1..width - 1 {
-            let surrounded = (y - 1..=y + 1).all(|ny| (x - 1..=x + 1).all(|nx| red(nx, ny) < 200));
+    for row in 1..height - 1 {
+        for column in 1..width - 1 {
+            let surrounded =
+                (row - 1..=row + 1).all(|ny| (column - 1..=column + 1).all(|nx| red(nx, ny) < 200));
             if surrounded {
                 inside += 1;
                 assert!(
-                    red(x, y).abs_diff(127) <= 3,
-                    "red {} at ({x}, {y})",
-                    red(x, y)
+                    red(column, row).abs_diff(127) <= 3,
+                    "red {} at ({column}, {row})",
+                    red(column, row)
                 );
             }
         }
@@ -120,7 +125,7 @@ fn perspective_draws_the_part_in_front_of_the_viewer() {
 <div style="position:absolute;left:20px;top:20px;width:80px;height:40px;background:rgb(0,0,200);transform:perspective(30px) rotateY(70deg)"></div>
 </body></html>"#,
     );
-    let height = |x: usize| rows.iter().filter(|row| row[x]).count();
+    let height = |column: usize| rows.iter().filter(|row| row[column]).count();
     assert_eq!(height(2), rows.len());
     assert!(
         (50..=54).contains(&height(56)),
@@ -132,7 +137,7 @@ fn perspective_draws_the_part_in_front_of_the_viewer() {
         "column 64 is {}",
         height(64)
     );
-    assert!((68..rows[0].len()).all(|x| height(x) == 0));
+    assert!((68..rows[0].len()).all(|column| height(column) == 0));
 }
 
 #[test]
@@ -201,9 +206,9 @@ fn perspective_scales_with_the_display() {
     let buffer = render_at_scale(&mut open(App::new((), page)), 2);
     let width = usize::try_from(WIDTH * 2).expect("test width fits in usize");
     let height = buffer.len() / 4 / width;
-    let inked = |x: usize, y: usize| buffer[(y * width + x) * 4] < 128;
+    let inked = |column: usize, row: usize| buffer[(row * width + column) * 4] < 128;
     let heights: Vec<usize> = (0..width)
-        .map(|x| (0..height).filter(|&y| inked(x, y)).count())
+        .map(|column| (0..height).filter(|&row| inked(column, row)).count())
         .filter(|&count| count > 0)
         .collect();
     assert!(
@@ -225,14 +230,18 @@ fn rotation_keeps_its_origin_when_the_display_scale_changes() {
     let buffer = render_at_scale(&mut open(App::new((), page)), 2);
     let width = usize::try_from(WIDTH * 2).expect("test width fits in usize");
     let height = buffer.len() / 4 / width;
-    let inked = |x: usize, y: usize| buffer[(y * width + x) * 4] < 128;
+    let inked = |column: usize, row: usize| buffer[(row * width + column) * 4] < 128;
     let columns: Vec<usize> = (0..width)
-        .filter(|&x| (0..height).any(|y| inked(x, y)))
+        .filter(|&column| (0..height).any(|row| inked(column, row)))
         .collect();
     let rows: Vec<usize> = (0..height)
-        .filter(|&y| (0..width).any(|x| inked(x, y)))
+        .filter(|&row| (0..width).any(|column| inked(column, row)))
         .collect();
-    let middle = |span: &[usize]| span.first().zip(span.last()).map(|(a, b)| a + b);
+    let middle = |span: &[usize]| {
+        span.first()
+            .zip(span.last())
+            .map(|(first, last)| first + last)
+    };
     assert_eq!(
         middle(&columns).map(|sum| sum.abs_diff(239) <= 2),
         Some(true),

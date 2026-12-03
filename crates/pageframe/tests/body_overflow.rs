@@ -23,9 +23,9 @@ fn node(harness: &Harness<Page<()>>, selector: &str) -> pageframe_dom::NodeId {
         .expect("the element exists")
 }
 
-fn hit_id(harness: &Harness<Page<()>>, x: f32, y: f32) -> Option<String> {
+fn hit_id(harness: &Harness<Page<()>>, left: f32, top: f32) -> Option<String> {
     let doc = harness.base();
-    let hit = doc.hit(x, y)?;
+    let hit = doc.hit(left, top)?;
     let mut node = doc.get_node(hit.node_id)?;
     loop {
         if let Some(id) = node.element_data().and_then(|element| element.id.as_ref()) {
@@ -36,11 +36,11 @@ fn hit_id(harness: &Harness<Page<()>>, x: f32, y: f32) -> Option<String> {
 }
 
 fn scrolls(harness: &mut Harness<Page<()>>) -> ((f64, f64), f64) {
-    for (selector, x, y) in [("html", 30.0, 40.0), ("body", 0.0, 5.0)] {
+    for (selector, left, top) in [("html", 30.0, 40.0), ("body", 0.0, 5.0)] {
         let target = node(harness, selector);
         harness
             .base_mut()
-            .scroll_to(target, x, y, pageframe_dom::ScrollBehavior::Instant);
+            .scroll_to(target, left, top, pageframe_dom::ScrollBehavior::Instant);
     }
     let doc = harness.base();
     let viewport = doc.viewport_scroll();

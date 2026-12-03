@@ -16,8 +16,7 @@ pub(super) fn get_inner_text(
     doc.resolve(0.0);
     let text = doc
         .get_node(node_id)
-        .map(crate::inner_text::inner_text)
-        .unwrap_or_default();
+        .map_or_default(crate::inner_text::inner_text);
     Ok(js_str(&text))
 }
 
@@ -123,7 +122,6 @@ pub(super) fn get_outer_html(
     let doc = ctx.doc.borrow();
     let html = doc
         .get_node(node_id)
-        .map(|node| node.outer_html())
-        .unwrap_or_default();
+        .map_or_default(pageframe_dom::Node::outer_html);
     Ok(js_str(&html))
 }

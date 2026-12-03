@@ -55,8 +55,9 @@ fn display(node: &Node) -> Option<Display> {
 /// Whether `element` has a box. Stylo drops the styles of `display: none` subtrees, so the
 /// only other unrendered elements are the descendants of replaced elements.
 fn is_rendered(element: &Node) -> bool {
-    let has_box = display(element)
-        .is_some_and(|d| !matches!(d.inside(), DisplayInside::None | DisplayInside::Contents));
+    let has_box = display(element).is_some_and(|disp| {
+        !matches!(disp.inside(), DisplayInside::None | DisplayInside::Contents)
+    });
     let mut ancestors = std::iter::successors(element.parent, |&id| element.with(id).parent);
     element.flags.is_in_document()
         && has_box
@@ -90,11 +91,11 @@ fn is_generated_pseudo(node: &Node) -> bool {
 
 fn is_inclusive_descendant_of(node: &Node, ancestor: NodeId) -> bool {
     let mut current = Some(node);
-    while let Some(n) = current {
-        if n.id == ancestor {
+    while let Some(curr) = current {
+        if curr.id == ancestor {
             return true;
         }
-        current = n.parent.map(|id| node.with(id));
+        current = curr.parent.map(|id| node.with(id));
     }
     false
 }
@@ -107,8 +108,8 @@ struct InnerTextCollector {
 }
 
 impl InnerTextCollector {
-    fn push_str(&mut self, s: &str) {
-        if s.is_empty() {
+    fn push_str(&mut self, text: &str) {
+        if text.is_empty() {
             return;
         }
         if !self.text.is_empty() {
@@ -117,7 +118,7 @@ impl InnerTextCollector {
             }
         }
         self.pending_line_breaks = 0;
-        self.text.push_str(s);
+        self.text.push_str(text);
     }
 
     fn require_line_breaks(&mut self, count: usize) {
@@ -139,12 +140,12 @@ impl InnerTextCollector {
 
         let is_visible = node
             .primary_styles()
-            .is_some_and(|s| s.clone_visibility() == Visibility::Visible);
+            .is_some_and(|style| style.clone_visibility() == Visibility::Visible);
         let line_breaks = match (display.outside(), display.inside()) {
             _ if !is_visible => 0,
             _ if node.data.is_element_with_tag_name(&local_name!("p")) => 2,
-            (DisplayOutside::Block | DisplayOutside::TableCaption, _) => 1,
-            (_, DisplayInside::TableRow) => 1,
+            (DisplayOutside::Block | DisplayOutside::TableCaption, _)
+            | (_, DisplayInside::TableRow) => 1,
             _ => 0,
         };
         self.require_line_breaks(line_breaks);
@@ -200,7 +201,7 @@ impl InnerTextCollector {
                 && filter.is_none_or(|target| is_inclusive_descendant_of(node, target))
                 && node
                     .primary_styles()
-                    .is_none_or(|s| s.clone_visibility() == Visibility::Visible);
+                    .is_none_or(|style| style.clone_visibility() == Visibility::Visible);
             cached_brush = Some((brush.id, included));
             included
         };
@@ -260,9 +261,11 @@ fn is_last_table_cell(cell: &Node) -> bool {
         return true;
     };
     let position = row.children.iter().position(|&id| id == cell.id);
-    row.children[position.map_or(0, |p| p + 1)..]
+    row.children[position.map_or(0, |pos| pos + 1)..]
         .iter()
-        .all(|&id| display(cell.with(id)).is_none_or(|d| d.inside() != DisplayInside::TableCell))
+        .all(|&id| {
+            display(cell.with(id)).is_none_or(|disp| disp.inside() != DisplayInside::TableCell)
+        })
 }
 
 /// The byte length of a `list-style-position: inside` marker at the start of `text`.

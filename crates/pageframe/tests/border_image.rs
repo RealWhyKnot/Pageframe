@@ -29,7 +29,7 @@ fn close(actual: [u8; 4], expected: [u8; 4]) -> bool {
     actual
         .iter()
         .zip(expected)
-        .all(|(&a, e)| a.abs_diff(e) <= 2)
+        .all(|(&got, want)| got.abs_diff(want) <= 2)
 }
 
 #[test]

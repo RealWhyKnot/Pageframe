@@ -89,9 +89,7 @@ fn get_href(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<Js
     let Some(href) = read_attr(&ctx, node_id, "href") else {
         return Ok(js_str(""));
     };
-    let href = resolved_url(&ctx, node_id)
-        .map(|url| url.to_string())
-        .unwrap_or(href);
+    let href = resolved_url(&ctx, node_id).map_or(href, |url| url.to_string());
     Ok(js_str(&href))
 }
 
@@ -131,7 +129,7 @@ fn component_getter(
             (None, _) => String::new(),
         },
         Component::Hostname => url.host_str().unwrap_or_default().to_string(),
-        Component::Port => url.port().map(|p| p.to_string()).unwrap_or_default(),
+        Component::Port => url.port().map_or_default(|port| port.to_string()),
         Component::Pathname => url.path().to_string(),
         Component::Search => match url.query() {
             Some(query) if !query.is_empty() => format!("?{query}"),

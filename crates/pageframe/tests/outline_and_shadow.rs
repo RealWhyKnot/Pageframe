@@ -75,8 +75,8 @@ fn a_negative_outline_offset_draws_over_the_fill() {
 #[test]
 fn an_outline_pulled_past_the_middle_is_not_drawn() {
     let buffer = page("outline:2px solid blue;outline-offset:-30px");
-    for x in 14..54 {
-        assert!(is_lime(pixel(&buffer, x, 24)), "({x},24) is fill");
+    for column in 14..54 {
+        assert!(is_lime(pixel(&buffer, column, 24)), "({column},24) is fill");
     }
 }
 
@@ -111,11 +111,11 @@ fn near(found: u8, expected: u8) -> bool {
 #[test]
 fn a_blurred_shadow_fades_like_chromes() {
     let buffer = page("box-shadow:0 0 6px red");
-    for (x, green) in [(13, 143), (11, 201), (8, 246), (5, 254)] {
-        let found = pixel(&buffer, x, 24)[1];
+    for (column, green) in [(13, 143), (11, 201), (8, 246), (5, 254)] {
+        let found = pixel(&buffer, column, 24)[1];
         assert!(
             near(found, green),
-            "({x},24) is {found}, Chrome has {green}"
+            "({column},24) is {found}, Chrome has {green}"
         );
     }
 }
@@ -123,9 +123,12 @@ fn a_blurred_shadow_fades_like_chromes() {
 #[test]
 fn a_blurred_inset_shadow_fades_like_chromes() {
     let buffer = page("box-shadow:inset 0 0 6px red");
-    for (x, red) in [(14, 108), (16, 57), (18, 20), (22, 0)] {
-        let found = pixel(&buffer, x, 24)[0];
-        assert!(near(found, red), "({x},24) is {found}, Chrome has {red}");
+    for (column, red) in [(14, 108), (16, 57), (18, 20), (22, 0)] {
+        let found = pixel(&buffer, column, 24)[0];
+        assert!(
+            near(found, red),
+            "({column},24) is {found}, Chrome has {red}"
+        );
     }
 }
 
@@ -135,11 +138,11 @@ fn a_blurred_shadow_doubles_its_reach_at_double_scale() {
     let mut harness = open(App::new((), html));
     let buffer = render_at_scale(&mut harness, 2);
     let width = usize::try_from(support::WIDTH).expect("test width fits in usize") * 2;
-    for (x, green) in [(27, 135), (25, 166), (21, 217), (15, 248)] {
-        let found = buffer[(48 * width + x) * 4 + 1];
+    for (column, green) in [(27, 135), (25, 166), (21, 217), (15, 248)] {
+        let found = buffer[(48 * width + column) * 4 + 1];
         assert!(
             near(found, green),
-            "({x},48) is {found}, Chrome has {green}"
+            "({column},48) is {found}, Chrome has {green}"
         );
     }
 }

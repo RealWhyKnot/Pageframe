@@ -45,7 +45,7 @@ fn dispatch_error_event(ctx: &DomCtx, context: &mut Context, error: &JsError) {
         match state.window_listeners.get_mut("error") {
             Some(listeners) => {
                 let cloned = listeners.clone();
-                listeners.retain(|l| !l.once);
+                listeners.retain(|listener| !listener.once);
                 cloned
             }
             None => Vec::new(),
@@ -80,7 +80,7 @@ fn dispatch_error_event(ctx: &DomCtx, context: &mut Context, error: &JsError) {
     let message = error_value
         .as_object()
         .and_then(|obj| obj.get(js_string!("message"), context).ok())
-        .filter(|message| message.is_string())
+        .filter(JsValue::is_string)
         .unwrap_or_else(|| js_str(&error.to_string()));
     crate::dom::define_value(&event_obj, "message", message.clone(), context);
     crate::dom::define_value(&event_obj, "filename", js_str(""), context);
@@ -251,10 +251,7 @@ impl ScriptRuntime {
             .and_then(|node| node.element_data())
             .is_some_and(|element| {
                 element.name.local == pageframe_dom::local_name!("input")
-                    && matches!(
-                        element.input_type().as_deref(),
-                        Some("checkbox") | Some("radio")
-                    )
+                    && matches!(element.input_type().as_deref(), Some("checkbox" | "radio"))
             })
     }
 
@@ -312,11 +309,10 @@ impl ScriptRuntime {
             .get(JsString::from("event"), context)
             .unwrap_or(JsValue::undefined());
         crate::dom::define_value(&window, "event", event_obj.clone().into(), context);
-        let event_ref = |event_obj: &JsObject, f: &dyn Fn(&EventRef) -> bool| -> bool {
+        let event_ref = |event_obj: &JsObject, read_fn: &dyn Fn(&EventRef) -> bool| -> bool {
             event_obj
                 .downcast_ref::<EventRef>()
-                .map(|event| f(&event))
-                .unwrap_or(false)
+                .is_some_and(|event| read_fn(&event))
         };
 
         let mut any_called = dispatch_to_chain(&ctx, context, chain, name, bubbles, &event_obj);
@@ -387,8 +383,8 @@ pub(super) fn window_add_event_listener(
         crate::dom::to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
     let Some(callback) = args
         .get(1)
-        .and_then(|value| value.as_object())
-        .filter(|obj| obj.is_callable())
+        .and_then(JsValue::as_object)
+        .filter(JsObject::is_callable)
     else {
         return Ok(JsValue::undefined());
     };
@@ -401,7 +397,7 @@ pub(super) fn window_add_event_listener(
     let listeners = state.window_listeners.entry(event_type).or_default();
     if !listeners
         .iter()
-        .any(|l| !l.handler && JsObject::equals(&l.callback, &callback))
+        .any(|listener| !listener.handler && JsObject::equals(&listener.callback, &callback))
     {
         listeners.push(Listener {
             callback,
@@ -421,13 +417,15 @@ pub(super) fn window_remove_event_listener(
     let ctx = dom_ctx(context)?;
     let event_type =
         crate::dom::to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
-    let Some(callback) = args.get(1).and_then(|value| value.as_object()) else {
+    let Some(callback) = args.get(1).and_then(JsValue::as_object) else {
         return Ok(JsValue::undefined());
     };
 
     let mut state = ctx.state.borrow_mut();
     if let Some(listeners) = state.window_listeners.get_mut(&event_type) {
-        listeners.retain(|l| l.handler || !JsObject::equals(&l.callback, &callback));
+        listeners.retain(|listener| {
+            listener.handler || !JsObject::equals(&listener.callback, &callback)
+        });
     }
     Ok(JsValue::undefined())
 }

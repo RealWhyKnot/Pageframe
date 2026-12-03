@@ -43,9 +43,9 @@ fn set_style(harness: &mut Harness<Page<()>>, selector: &str, style: &str) {
     harness.pump();
 }
 
-fn hit_id(harness: &Harness<Page<()>>, x: f32, y: f32) -> Option<String> {
+fn hit_id(harness: &Harness<Page<()>>, left: f32, top: f32) -> Option<String> {
     let doc = harness.base();
-    let hit = doc.hit(x, y)?;
+    let hit = doc.hit(left, top)?;
     let mut node = doc.get_node(hit.node_id)?;
     loop {
         if let Some(id) = node.element_data().and_then(|element| element.id.as_ref()) {
@@ -63,7 +63,7 @@ fn hits(harness: &Harness<Page<()>>) -> Vec<Option<String>> {
         (30.25, 70.25),
     ]
     .iter()
-    .map(|&(x, y)| hit_id(harness, x, y))
+    .map(|&(left, top)| hit_id(harness, left, top))
     .collect()
 }
 
@@ -115,11 +115,11 @@ fn scroll(harness: &Harness<Page<()>>) -> (f64, f64) {
     (offset.x, offset.y)
 }
 
-fn script_scroll(harness: &mut Harness<Page<()>>, selector: &str, (x, y): (f64, f64)) {
+fn script_scroll(harness: &mut Harness<Page<()>>, selector: &str, (left, top): (f64, f64)) {
     let node = node(harness, selector);
     harness
         .base_mut()
-        .scroll_to(node, x, y, pageframe_dom::ScrollBehavior::Instant);
+        .scroll_to(node, left, top, pageframe_dom::ScrollBehavior::Instant);
 }
 
 #[test]

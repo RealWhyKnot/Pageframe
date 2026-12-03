@@ -31,34 +31,46 @@ pub(crate) struct EventRef {
 }
 
 pub(crate) fn init_event_proto(proto: &JsObject, context: &mut Context) {
-    define_method(proto, "preventDefault", 0, prevent_default, context);
-    define_method(proto, "stopPropagation", 0, stop_propagation, context);
+    define_method(
+        proto,
+        "preventDefault",
+        0,
+        |this, _, _| Ok(prevent_default(this)),
+        context,
+    );
+    define_method(
+        proto,
+        "stopPropagation",
+        0,
+        |this, _, _| Ok(stop_propagation(this)),
+        context,
+    );
     define_method(proto, "composedPath", 0, composed_path, context);
     define_accessor(
         proto,
         "cancelBubble",
-        Some(cancel_bubble),
-        Some(set_cancel_bubble),
+        Some(|this, _, _| Ok(cancel_bubble(this))),
+        Some(|this, args, _| Ok(set_cancel_bubble(this, args))),
         context,
     );
     define_accessor(
         proto,
         "returnValue",
-        Some(return_value),
-        Some(set_return_value),
+        Some(|this, _, _| Ok(return_value(this))),
+        Some(|this, args, _| Ok(set_return_value(this, args))),
         context,
     );
     define_method(
         proto,
         "stopImmediatePropagation",
         0,
-        stop_immediate_propagation,
+        |this, _, _| Ok(stop_immediate_propagation(this)),
         context,
     );
     define_accessor(
         proto,
         "defaultPrevented",
-        Some(default_prevented),
+        Some(|this, _, _| Ok(default_prevented(this))),
         None,
         context,
     );
@@ -85,49 +97,45 @@ fn get_modifier_state(
     let state = this
         .as_object()
         .and_then(|obj| obj.get(boa_engine::JsString::from(prop), context).ok())
-        .map(|value| value.to_boolean())
-        .unwrap_or(false);
+        .as_ref()
+        .is_some_and(JsValue::to_boolean);
     Ok(JsValue::from(state))
 }
 
-fn event_ref<T>(this: &JsValue, f: impl FnOnce(&EventRef) -> T) -> Option<T> {
+fn event_ref<T>(this: &JsValue, read_fn: impl FnOnce(&EventRef) -> T) -> Option<T> {
     this.as_object()
-        .and_then(|obj| obj.downcast_ref::<EventRef>().map(|event| f(&event)))
+        .and_then(|obj| obj.downcast_ref::<EventRef>().map(|event| read_fn(&event)))
 }
 
-fn prevent_default(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+fn prevent_default(this: &JsValue) -> JsValue {
     event_ref(this, |event| {
         if event.cancelable.get() {
             event.prevented.set(true);
         }
     });
-    Ok(JsValue::undefined())
+    JsValue::undefined()
 }
 
-fn cancel_bubble(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    Ok(JsValue::from(
-        event_ref(this, |event| event.stopped.get()).unwrap_or(false),
-    ))
+fn cancel_bubble(this: &JsValue) -> JsValue {
+    JsValue::from(event_ref(this, |event| event.stopped.get()).unwrap_or(false))
 }
 
-fn set_cancel_bubble(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+fn set_cancel_bubble(this: &JsValue, args: &[JsValue]) -> JsValue {
     if args.first().is_some_and(JsValue::to_boolean) {
         event_ref(this, |event| event.stopped.set(true));
     }
-    Ok(JsValue::undefined())
+    JsValue::undefined()
 }
 
-fn return_value(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    Ok(JsValue::from(
-        !event_ref(this, |event| event.prevented.get()).unwrap_or(false),
-    ))
+fn return_value(this: &JsValue) -> JsValue {
+    JsValue::from(!event_ref(this, |event| event.prevented.get()).unwrap_or(false))
 }
 
-fn set_return_value(this: &JsValue, args: &[JsValue], c: &mut Context) -> JsResult<JsValue> {
+fn set_return_value(this: &JsValue, args: &[JsValue]) -> JsValue {
     if !args.first().is_some_and(JsValue::to_boolean) {
-        prevent_default(this, args, c)?;
+        prevent_default(this);
     }
-    Ok(JsValue::undefined())
+    JsValue::undefined()
 }
 
 fn composed_path(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
@@ -175,7 +183,7 @@ pub(crate) fn new_event(_: &JsValue, args: &[JsValue], context: &mut Context) ->
     Ok(event.into())
 }
 
-pub(crate) fn event_flags(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+pub(crate) fn event_flags(args: &[JsValue]) -> JsValue {
     let value = args.first().cloned().unwrap_or_default();
     let bits = event_ref(&value, |event| {
         u8::from(event.prevented.get())
@@ -184,7 +192,7 @@ pub(crate) fn event_flags(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsR
             | (u8::from(event.dispatching.get()) << 3)
     })
     .unwrap_or(0);
-    Ok(JsValue::from(bits))
+    JsValue::from(bits)
 }
 
 pub(crate) fn adopt_interface(event: &JsObject, name: &str, context: &mut Context) {
@@ -200,23 +208,21 @@ pub(crate) fn adopt_interface(event: &JsObject, name: &str, context: &mut Contex
     }
 }
 
-fn stop_propagation(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+fn stop_propagation(this: &JsValue) -> JsValue {
     event_ref(this, |event| event.stopped.set(true));
-    Ok(JsValue::undefined())
+    JsValue::undefined()
 }
 
-fn stop_immediate_propagation(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+fn stop_immediate_propagation(this: &JsValue) -> JsValue {
     event_ref(this, |event| {
         event.stopped.set(true);
         event.stopped_immediate.set(true);
     });
-    Ok(JsValue::undefined())
+    JsValue::undefined()
 }
 
-fn default_prevented(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    Ok(JsValue::from(
-        event_ref(this, |event| event.prevented.get()).unwrap_or(false),
-    ))
+fn default_prevented(this: &JsValue) -> JsValue {
+    JsValue::from(event_ref(this, |event| event.prevented.get()).unwrap_or(false))
 }
 
 #[derive(Clone, Copy)]
@@ -460,8 +466,8 @@ pub(crate) fn create_event_for_dom_event(
 
         DomEventData::Wheel(wheel) => {
             let (delta_x, delta_y, delta_mode) = match wheel.delta {
-                PageframeWheelDelta::Lines(x, y) => (x, y, 1),
-                PageframeWheelDelta::Pixels(x, y) => (x, y, 0),
+                PageframeWheelDelta::Lines(dx, dy) => (dx, dy, 1),
+                PageframeWheelDelta::Pixels(dx, dy) => (dx, dy, 0),
             };
             define_value(&event, "deltaX", JsValue::from(delta_x), context);
             define_value(&event, "deltaY", JsValue::from(delta_y), context);

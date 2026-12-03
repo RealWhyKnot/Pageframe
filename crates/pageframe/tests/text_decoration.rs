@@ -26,12 +26,11 @@ fn column(buffer: &[u8], across: usize) -> Vec<(usize, [u8; 4])> {
 
 fn red_columns(buffer: &[u8]) -> Vec<usize> {
     let row = (0..60).find(|down| (0..80).any(|across| pixel(buffer, across, *down) == RED));
-    row.map(|down| {
+    row.map_or_default(|down| {
         (0..80)
             .filter(|across| pixel(buffer, *across, down) == RED)
             .collect()
     })
-    .unwrap_or_default()
 }
 
 #[test]
@@ -299,15 +298,15 @@ fn short_thick_dotted_underlines_draw_one_dot_two_dots_or_a_capsule_like_chrome(
         20,
         "a line exactly two dots long",
     );
-    let dots_edge: &[u8] = &[84, 216, 216, 84, 0, 86, 219, 213, 81];
-    let dots_middle: &[u8] = &[212, 255, 255, 212, 0, 219, 255, 255, 210];
+    let pair_edge: &[u8] = &[84, 216, 216, 84, 0, 86, 219, 213, 81];
+    let pair_middle: &[u8] = &[212, 255, 255, 212, 0, 219, 255, 255, 210];
     assert_ink_near(
         &ink_rows(&short(-1), 0..9),
         &[
-            (41, dots_edge),
-            (42, dots_middle),
-            (43, dots_middle),
-            (44, dots_edge),
+            (41, pair_edge),
+            (42, pair_middle),
+            (43, pair_middle),
+            (44, pair_edge),
         ],
         20,
         "a line between two and three dots long",
@@ -389,7 +388,7 @@ fn double_lines_leave_one_device_pixel_between_them_like_chrome() {
             let thick = thickness * usize::from(scale);
             let first = inked[0];
             let expected: Vec<usize> = (first..first + thick)
-                .chain(first + thick + 1..first + 2 * thick + 1)
+                .chain((first + thick + 1)..=(first + 2 * thick))
                 .collect();
             assert_eq!(inked, expected, "{line} at {scale}x");
         }

@@ -109,10 +109,18 @@ fn press(session: &mut HostSession, named: NamedKey, modifiers: Modifiers) {
     session.poll();
 }
 
-fn click(session: &mut HostSession, x: f64, y: f64) {
+fn click(session: &mut HostSession, left: f64, top: f64) {
     let button = MouseEventButton::Main;
-    session.handle_input(HostInputEvent::PointerDown { x, y, button });
-    session.handle_input(HostInputEvent::PointerUp { x, y, button });
+    session.handle_input(HostInputEvent::PointerDown {
+        x: left,
+        y: top,
+        button,
+    });
+    session.handle_input(HostInputEvent::PointerUp {
+        x: left,
+        y: top,
+        button,
+    });
     session.poll();
 }
 
@@ -128,20 +136,20 @@ fn render(session: &mut HostSession) -> Vec<u8> {
     buffer
 }
 
-fn pixel(buffer: &[u8], x: usize, y: usize) -> [u8; 3] {
-    let start = (y * ROW_PIXELS + x) * 4;
+fn pixel(buffer: &[u8], column: usize, row: usize) -> [u8; 3] {
+    let start = (row * ROW_PIXELS + column) * 4;
     [buffer[start], buffer[start + 1], buffer[start + 2]]
 }
 
-fn assert_near(buffer: &[u8], x: usize, y: usize, expected: [u8; 3]) {
-    let actual = pixel(buffer, x, y);
+fn assert_near(buffer: &[u8], column: usize, row: usize, expected: [u8; 3]) {
+    let actual = pixel(buffer, column, row);
     let close = actual
         .iter()
         .zip(expected)
-        .all(|(&a, e)| a.abs_diff(e) <= 3);
+        .all(|(&got, want)| got.abs_diff(want) <= 3);
     assert!(
         close,
-        "pixel ({x}, {y}) is {actual:?}, expected {expected:?}"
+        "pixel ({column}, {row}) is {actual:?}, expected {expected:?}"
     );
 }
 
@@ -168,8 +176,8 @@ fn a_modal_matches_modal_and_paints_above_everything() {
 
     open_from_opener(&mut session, &posts);
     let after = render(&mut session);
-    for (x, y) in [(100, 75), (72, 92), (128, 57), (95, 60)] {
-        assert_near(&after, x, y, GREEN);
+    for (column, row) in [(100, 75), (72, 92), (128, 57), (95, 60)] {
+        assert_near(&after, column, row, GREEN);
     }
     assert_near(&after, 68, 75, RED_OVER_YELLOW);
     assert_near(&after, 132, 75, RED_OVER_YELLOW);

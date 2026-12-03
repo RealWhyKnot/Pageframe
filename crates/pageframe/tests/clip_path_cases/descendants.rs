@@ -36,7 +36,7 @@ fn effects_clip_descendants_after_filtering() {
             actual
                 .into_iter()
                 .zip(color)
-                .all(|(a, b)| a.abs_diff(b) <= 1),
+                .all(|(got, want)| got.abs_diff(want) <= 1),
             "{effect}: {actual:?}"
         );
         harness.click_at(15.0, 15.0);
@@ -92,7 +92,7 @@ fn reference_boxes_clip_overflowing_children() {
             .on("#under", EventKind::Click, |seen, _, _| seen.push("under"));
         let mut harness = open(app);
         let buffer = render(&mut harness);
-        for ((x, y, click_x, click_y), inside) in [
+        for ((column, row, click_x, click_y), inside) in [
             (2, 2, 2.0, 2.0),
             (9, 9, 9.0, 9.0),
             (16, 16, 16.0, 16.0),
@@ -102,13 +102,17 @@ fn reference_boxes_clip_overflowing_children() {
         .zip(samples)
         {
             let expected = if inside { [0, 136, 204, 255] } else { [255; 4] };
-            assert_eq!(pixel(&buffer, x, y), expected, "{clip} at {x},{y}");
+            assert_eq!(
+                pixel(&buffer, column, row),
+                expected,
+                "{clip} at {column},{row}"
+            );
             harness.click_at(click_x, click_y);
             let target = if inside { "front" } else { "under" };
             assert_eq!(
                 harness.doc.state().last(),
                 Some(&target),
-                "{clip} at {x},{y}"
+                "{clip} at {column},{row}"
             );
         }
     }
@@ -193,11 +197,15 @@ fn a_scrolled_and_scaled_box_is_hit_inside_its_clip() {
         .scroll_offset_mut()
         .y = 20.0;
     let buffer = render(&mut harness);
-    for (y, inside) in [(14_u16, true), (46, true), (54, false), (6, false)] {
-        let p = pixel(&buffer, 30, usize::from(y));
-        assert_eq!(p == [0, 136, 204, 255], inside, "pixel at 30,{y}");
-        harness.click_at(30.0, f32::from(y));
+    for (row, inside) in [(14_u16, true), (46, true), (54, false), (6, false)] {
+        let sample = pixel(&buffer, 30, usize::from(row));
+        assert_eq!(sample == [0, 136, 204, 255], inside, "pixel at 30,{row}");
+        harness.click_at(30.0, f32::from(row));
         let expected = if inside { "front" } else { "under" };
-        assert_eq!(harness.doc.state().last(), Some(&expected), "hit at 30,{y}");
+        assert_eq!(
+            harness.doc.state().last(),
+            Some(&expected),
+            "hit at 30,{row}"
+        );
     }
 }

@@ -13,14 +13,14 @@ fn corners_are_solid(style: &str) {
     let mut harness = open(App::new((), &html));
     let buffer = render(&mut harness);
     for (left, top) in [(0, 0), (42, 0), (0, 26), (42, 26)] {
-        for (x, y) in [
+        for (column, row) in [
             (left, top),
             (left + 1, top),
             (left, top + 1),
             (left + 1, top + 1),
         ] {
-            let found = pixel(&buffer, x, y);
-            assert_eq!(found, [0, 0, 255, 255], "{style} corner ({x},{y})");
+            let found = pixel(&buffer, column, row);
+            assert_eq!(found, [0, 0, 255, 255], "{style} corner ({column},{row})");
         }
     }
 }
@@ -48,11 +48,11 @@ fn a_see_through_dashed_border_paints_its_corners_once_like_chromes() {
     let buffer = render_body(
         "<div style='background:lime;width:40px;height:30px;border:4px dashed rgba(0,0,255,0.5)'></div>",
     );
-    for (x, y) in [(44, 0), (47, 0), (45, 1), (44, 3), (47, 3), (0, 0), (3, 3)] {
-        let [red, green, blue, _] = pixel(&buffer, x, y);
+    for (column, row) in [(44, 0), (47, 0), (45, 1), (44, 3), (47, 3), (0, 0), (3, 3)] {
+        let [red, green, blue, _] = pixel(&buffer, column, row);
         assert!(
             red == 0 && green.abs_diff(126) <= 2 && blue.abs_diff(128) <= 2,
-            "corner ({x},{y}) is {red},{green},{blue}, Chrome has 0,126,128"
+            "corner ({column},{row}) is {red},{green},{blue}, Chrome has 0,126,128"
         );
     }
 }
@@ -62,10 +62,10 @@ fn a_thin_side_of_a_double_border_leaves_the_wide_sides_stripes_whole() {
     let buffer = render_body(
         "<div style='background:lime;width:40px;height:30px;border:1px double blue;border-left-width:6px'></div>",
     );
-    for (x, expected) in [(0, BLUE), (1, BLUE), (2, LIME), (3, BLUE)] {
-        assert_eq!(pixel(&buffer, x, 0), expected, "({x},0)");
+    for (column, expected) in [(0, BLUE), (1, BLUE), (2, LIME), (3, BLUE)] {
+        assert_eq!(pixel(&buffer, column, 0), expected, "({column},0)");
     }
-    for (x, expected) in [
+    for (column, expected) in [
         (0, BLUE),
         (1, BLUE),
         (2, LIME),
@@ -73,6 +73,6 @@ fn a_thin_side_of_a_double_border_leaves_the_wide_sides_stripes_whole() {
         (4, BLUE),
         (5, BLUE),
     ] {
-        assert_eq!(pixel(&buffer, x, 5), expected, "({x},5)");
+        assert_eq!(pixel(&buffer, column, 5), expected, "({column},5)");
     }
 }

@@ -2,7 +2,14 @@ use crate::{coverage, glyphs::MaskKey};
 use peniko::{Blob, Color, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality};
 use std::{mem::ManuallyDrop, sync::Arc};
 use windows::{
-    Win32::Graphics::DirectWrite::*,
+    Win32::Graphics::DirectWrite::{
+        DWRITE_FONT_AXIS_TAG, DWRITE_FONT_AXIS_VALUE, DWRITE_FONT_FACE_TYPE_UNKNOWN,
+        DWRITE_FONT_FILE_TYPE, DWRITE_FONT_SIMULATIONS, DWRITE_FONT_SIMULATIONS_NONE,
+        DWRITE_GLYPH_METRICS, DWRITE_GLYPH_OFFSET, DWRITE_GLYPH_RUN, DWRITE_MATRIX,
+        DWRITE_MEASURING_MODE_GDI_CLASSIC, DWRITE_MEASURING_MODE_NATURAL, DWRITE_RENDERING_MODE,
+        DWRITE_RENDERING_MODE_ALIASED, DWRITE_TEXTURE_ALIASED_1x1, DWRITE_TEXTURE_CLEARTYPE_3x1,
+        IDWriteFactory, IDWriteFontFace, IDWriteFontFace5, IDWriteFontFile,
+    },
     core::{BOOL, Interface as _},
 };
 
@@ -19,10 +26,10 @@ pub(super) fn open(
         let mut face_type = DWRITE_FONT_FACE_TYPE_UNKNOWN;
         let mut count = 0;
         file.Analyze(
-            &mut supported,
+            &raw mut supported,
             &mut DWRITE_FONT_FILE_TYPE::default(),
-            Some(&mut face_type),
-            &mut count,
+            Some(&raw mut face_type),
+            &raw mut count,
         )
         .ok()?;
         if !supported.as_bool() || index >= count {
@@ -91,14 +98,14 @@ impl Mask {
             self.tinted[..=index].rotate_right(1);
             return Some((self.tinted[0].1.clone(), 0));
         }
-        let [r, g, b, alpha] = rgba;
-        let table = coverage::table(r, g, b);
+        let [red, green, blue, alpha] = rgba;
+        let table = coverage::table(red, green, blue);
         let pixels: Vec<_> = self
             .coverage
             .iter()
-            .flat_map(|&v| {
-                let a = (u16::from(table[usize::from(v)]) * u16::from(alpha) + 127) / 255;
-                [r, g, b, u8::try_from(a).unwrap_or(u8::MAX)]
+            .flat_map(|&cov| {
+                let out_alpha = (u16::from(table[usize::from(cov)]) * u16::from(alpha) + 127) / 255;
+                [red, green, blue, u8::try_from(out_alpha).unwrap_or(u8::MAX)]
             })
             .collect();
         let image = ImageBrush::new(ImageData {
@@ -128,7 +135,7 @@ pub(super) fn mask(factory: &IDWriteFactory, face: &IDWriteFontFace, key: MaskKe
         DWRITE_MEASURING_MODE_NATURAL
     };
     let [m11, m12, m21, m22] = key.matrix.map(f32::from_bits);
-    let [dx, dy] = key.quarters.map(|v| f32::from(v) / 4.0);
+    let [dx, dy] = key.quarters.map(|quarter| f32::from(quarter) / 4.0);
     let matrix = DWRITE_MATRIX {
         m11,
         m12,
@@ -144,15 +151,22 @@ pub(super) fn mask(factory: &IDWriteFactory, face: &IDWriteFontFace, key: MaskKe
             fontFace: ManuallyDrop::new(Some(face.clone())),
             fontEmSize: f32::from_bits(key.ppem),
             glyphCount: 1,
-            glyphIndices: &key.glyph,
-            glyphAdvances: &advance,
-            glyphOffsets: &offset,
+            glyphIndices: &raw const key.glyph,
+            glyphAdvances: &raw const advance,
+            glyphOffsets: &raw const offset,
             ..Default::default()
         };
         // SAFETY: The glyph, advance and offset outlive the call, and the run's cloned face is released exactly once.
         unsafe {
-            let result =
-                factory.CreateGlyphRunAnalysis(&run, 1.0, Some(&matrix), mode, measure, 0.0, 0.0);
+            let result = factory.CreateGlyphRunAnalysis(
+                &raw const run,
+                1.0,
+                Some(&raw const matrix),
+                mode,
+                measure,
+                0.0,
+                0.0,
+            );
             ManuallyDrop::drop(&mut run.fontFace);
             result.ok()
         }
@@ -176,7 +190,8 @@ pub(super) fn mask(factory: &IDWriteFactory, face: &IDWriteFontFace, key: MaskKe
     if pixels == 0 {
         let mut metrics = DWRITE_GLYPH_METRICS::default();
         // SAFETY: The input and output pointers each cover the one glyph requested from the live face.
-        unsafe { face.GetDesignGlyphMetrics(&key.glyph, 1, &mut metrics, false) }.ok()?;
+        unsafe { face.GetDesignGlyphMetrics(&raw const key.glyph, 1, &raw mut metrics, false) }
+            .ok()?;
         let ink_width = i64::from(metrics.advanceWidth)
             - i64::from(metrics.leftSideBearing)
             - i64::from(metrics.rightSideBearing);
@@ -196,11 +211,11 @@ pub(super) fn mask(factory: &IDWriteFactory, face: &IDWriteFontFace, key: MaskKe
     let mut coverage = vec![0; count * channels];
     if pixels > 0 {
         // SAFETY: The writable slice holds exactly the bytes required for the texture type and bounds.
-        unsafe { analysis.CreateAlphaTexture(texture, &bounds, &mut coverage) }.ok()?;
+        unsafe { analysis.CreateAlphaTexture(texture, &raw const bounds, &mut coverage) }.ok()?;
         if channels == 3 {
-            for i in 0..count {
-                let rgb = &coverage[3 * i..3 * i + 3];
-                coverage[i] =
+            for index in 0..count {
+                let rgb = &coverage[3 * index..3 * index + 3];
+                coverage[index] =
                     u8::try_from((u16::from(rgb[0]) + u16::from(rgb[1]) + u16::from(rgb[2])) / 3)
                         .unwrap_or(u8::MAX);
             }

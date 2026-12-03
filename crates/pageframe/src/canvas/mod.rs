@@ -36,10 +36,10 @@ const MAX_FLATTENED: usize = 500_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Color {
-    pub r: u8,
-    pub g: u8,
-    pub b: u8,
-    pub a: u8,
+    pub red: u8,
+    pub green: u8,
+    pub blue: u8,
+    pub alpha: u8,
 }
 
 impl Color {
@@ -47,14 +47,27 @@ impl Color {
     pub const WHITE: Self = Self::rgb(255, 255, 255);
     pub const TRANSPARENT: Self = Self::rgba(0, 0, 0, 0);
 
-    pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
-        Self { r, g, b, a: 255 }
+    #[must_use]
+    pub const fn rgb(red: u8, green: u8, blue: u8) -> Self {
+        Self {
+            red,
+            green,
+            blue,
+            alpha: 255,
+        }
     }
 
-    pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
-        Self { r, g, b, a }
+    #[must_use]
+    pub const fn rgba(red: u8, green: u8, blue: u8, alpha: u8) -> Self {
+        Self {
+            red,
+            green,
+            blue,
+            alpha,
+        }
     }
 
+    #[must_use]
     pub fn hex(text: &str) -> Option<Self> {
         let digits = text.strip_prefix('#')?;
         if !digits.is_ascii() {
@@ -75,7 +88,7 @@ impl Color {
     }
 
     fn brush(self, alpha: f32) -> peniko::Color {
-        peniko::Color::from_rgba8(self.r, self.g, self.b, self.a).multiply_alpha(alpha)
+        peniko::Color::from_rgba8(self.red, self.green, self.blue, self.alpha).multiply_alpha(alpha)
     }
 }
 
@@ -168,10 +181,10 @@ impl Canvas {
             let Some(text) = attr else {
                 return fallback;
             };
-            let text = text.trim_start_matches(|c: char| c.is_ascii_whitespace());
+            let text = text.trim_start_matches(|ch: char| ch.is_ascii_whitespace());
             let text = text.strip_prefix('+').unwrap_or(text);
             let digits = text
-                .find(|c: char| !c.is_ascii_digit())
+                .find(|ch: char| !ch.is_ascii_digit())
                 .map_or(text, |end| &text[..end]);
             digits.parse::<u32>().unwrap_or(fallback)
         };
@@ -246,12 +259,12 @@ impl Canvas {
         self
     }
 
-    pub fn translate(&mut self, x: f64, y: f64) -> &mut Self {
-        self.transform(Affine::translate(Vec2::new(x, y)))
+    pub fn translate(&mut self, dx: f64, dy: f64) -> &mut Self {
+        self.transform(Affine::translate(Vec2::new(dx, dy)))
     }
 
-    pub fn scale(&mut self, x: f64, y: f64) -> &mut Self {
-        self.transform(Affine::scale_non_uniform(x, y))
+    pub fn scale(&mut self, sx: f64, sy: f64) -> &mut Self {
+        self.transform(Affine::scale_non_uniform(sx, sy))
     }
 
     pub fn rotate(&mut self, radians: f64) -> &mut Self {
@@ -283,11 +296,11 @@ impl Canvas {
         self
     }
 
-    pub fn fill_rect(&mut self, x: f64, y: f64, width: f64, height: f64) -> &mut Self {
-        if !finite(&[x, y, width, height]) {
+    pub fn fill_rect(&mut self, left: f64, top: f64, width: f64, height: f64) -> &mut Self {
+        if !finite(&[left, top, width, height]) {
             return self;
         }
-        let rect = Rect::new(x, y, x + width, y + height);
+        let rect = Rect::new(left, top, left + width, top + height);
         let Some(brush) = self.state.fill.paint(self.state.alpha, Vec2::ZERO) else {
             return self;
         };
@@ -296,11 +309,11 @@ impl Canvas {
         self
     }
 
-    pub fn stroke_rect(&mut self, x: f64, y: f64, width: f64, height: f64) -> &mut Self {
-        if !finite(&[x, y, width, height]) {
+    pub fn stroke_rect(&mut self, left: f64, top: f64, width: f64, height: f64) -> &mut Self {
+        if !finite(&[left, top, width, height]) {
             return self;
         }
-        let rect = Rect::new(x, y, x + width, y + height);
+        let rect = Rect::new(left, top, left + width, top + height);
         let Some(brush) = self.state.stroke.paint(self.state.alpha, Vec2::ZERO) else {
             return self;
         };
@@ -318,20 +331,20 @@ impl Canvas {
         self
     }
 
-    pub fn move_to(&mut self, x: f64, y: f64) -> &mut Self {
-        if !finite(&[x, y]) {
+    pub fn move_to(&mut self, pos_x: f64, pos_y: f64) -> &mut Self {
+        if !finite(&[pos_x, pos_y]) {
             return self;
         }
-        let point = self.place(x, y);
+        let point = self.place(pos_x, pos_y);
         self.path.move_to(point);
         self
     }
 
-    pub fn line_to(&mut self, x: f64, y: f64) -> &mut Self {
-        if !finite(&[x, y]) {
+    pub fn line_to(&mut self, pos_x: f64, pos_y: f64) -> &mut Self {
+        if !finite(&[pos_x, pos_y]) {
             return self;
         }
-        let point = self.place(x, y);
+        let point = self.place(pos_x, pos_y);
         if self.path.elements().is_empty() {
             self.path.move_to(point);
         } else {
@@ -340,12 +353,12 @@ impl Canvas {
         self
     }
 
-    pub fn quad_to(&mut self, cx: f64, cy: f64, x: f64, y: f64) -> &mut Self {
-        if !finite(&[cx, cy, x, y]) {
+    pub fn quad_to(&mut self, cx: f64, cy: f64, end_x: f64, end_y: f64) -> &mut Self {
+        if !finite(&[cx, cy, end_x, end_y]) {
             return self;
         }
         let control = self.place(cx, cy);
-        let end = self.place(x, y);
+        let end = self.place(end_x, end_y);
         if self.path.elements().is_empty() {
             self.path.move_to(control);
         }
@@ -367,14 +380,14 @@ impl Canvas {
         self
     }
 
-    pub fn rect(&mut self, x: f64, y: f64, width: f64, height: f64) -> &mut Self {
-        if !finite(&[x, y, width, height]) {
+    pub fn rect(&mut self, left: f64, top: f64, width: f64, height: f64) -> &mut Self {
+        if !finite(&[left, top, width, height]) {
             return self;
         }
-        self.move_to(x, y)
-            .line_to(x + width, y)
-            .line_to(x + width, y + height)
-            .line_to(x, y + height)
+        self.move_to(left, top)
+            .line_to(left + width, top)
+            .line_to(left + width, top + height)
+            .line_to(left, top + height)
             .close_path()
     }
 
@@ -442,8 +455,8 @@ impl Canvas {
         self
     }
 
-    fn place(&self, x: f64, y: f64) -> Point {
-        self.state.transform * Point::new(x, y)
+    fn place(&self, pos_x: f64, pos_y: f64) -> Point {
+        self.state.transform * Point::new(pos_x, pos_y)
     }
 
     fn stroke_style(&self, length: f64) -> Stroke {

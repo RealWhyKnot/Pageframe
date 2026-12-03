@@ -138,6 +138,7 @@ pub struct HttpRequest {
 }
 
 impl HttpRequest {
+    #[must_use]
     pub fn get(url: Url) -> Self {
         Self {
             method: "GET".to_string(),
@@ -163,6 +164,7 @@ pub struct HttpResponse {
 }
 
 impl HttpResponse {
+    #[must_use]
     pub fn ok(url: Url, body: Vec<u8>) -> Self {
         Self {
             status: 200,
@@ -174,6 +176,7 @@ impl HttpResponse {
         }
     }
 
+    #[must_use]
     pub fn header(&self, name: &str) -> Option<&str> {
         find_header(&self.headers, name)
     }
@@ -206,20 +209,24 @@ impl Default for HttpClient {
 }
 
 impl HttpClient {
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
+    #[must_use]
     pub fn with_read_timeout(mut self, timeout: Duration) -> Self {
         self.read_timeout = timeout.max(Duration::from_millis(1));
         self
     }
 
+    #[must_use]
     pub fn with_max_response_bytes(mut self, limit: u64) -> Self {
         self.max_response_bytes = limit;
         self
     }
 
+    #[must_use]
     pub fn cookie_header(&self, url: &Url) -> Option<String> {
         self.jar.lock().ok()?.header_for(url)
     }

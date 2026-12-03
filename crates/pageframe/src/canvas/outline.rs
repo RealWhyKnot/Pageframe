@@ -26,8 +26,8 @@ const COLOUR_TABLES: [&[u8; 4]; 4] = [b"COLR", b"CBDT", b"sbix", b"SVG "];
 
 pub(super) struct Placed {
     pub(super) id: u32,
-    pub(super) x: f64,
-    pub(super) y: f64,
+    pub(super) pos_x: f64,
+    pub(super) pos_y: f64,
 }
 
 struct Pen {
@@ -37,9 +37,9 @@ struct Pen {
 }
 
 impl Pen {
-    fn at(&self, x: f32, y: f32) -> Point {
-        let (x, y) = (f64::from(x), f64::from(y));
-        Point::new(self.origin.x + x + self.skew * y, self.origin.y - y)
+    fn at(&self, px: f32, py: f32) -> Point {
+        let (dx, dy) = (f64::from(px), f64::from(py));
+        Point::new(self.origin.x + dx + self.skew * dy, self.origin.y - dy)
     }
 }
 
@@ -102,7 +102,7 @@ pub(super) fn glyph_path(
         let Some(outline) = outlines.get(GlyphId::new(glyph.id)) else {
             continue;
         };
-        pen.origin = Point::new(glyph.x, glyph.y);
+        pen.origin = Point::new(glyph.pos_x, glyph.pos_y);
         let settings = match &hinting {
             Some(instance) => DrawSettings::hinted(instance, false),
             None => DrawSettings::unhinted(Size::new(size), location),

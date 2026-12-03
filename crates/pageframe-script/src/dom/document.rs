@@ -166,8 +166,7 @@ fn title(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsVal
         .doc
         .borrow()
         .find_title_node()
-        .map(|node| node.text_content())
-        .unwrap_or_default();
+        .map_or_default(pageframe_dom::Node::text_content);
     Ok(super::js_str(&title))
 }
 
@@ -175,19 +174,18 @@ fn set_title(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResul
     let ctx = dom_ctx(context)?;
     let _ = this_node_id(this)?;
     let existing = ctx.doc.borrow().find_title_node().map(|node| node.id);
-    let title_id = match existing {
-        Some(id) => id,
-        None => {
-            let head_id = ctx.doc.borrow().find_head_node().map(|node| node.id);
-            let Some(head_id) = head_id else {
-                return Ok(JsValue::undefined());
-            };
-            let mut doc = ctx.doc.borrow_mut();
-            let mut mutator = doc.mutate();
-            let id = mutator.create_element(qual_name("title"), Vec::new());
-            mutator.append_children(head_id, &[id]);
-            id
-        }
+    let title_id = if let Some(id) = existing {
+        id
+    } else {
+        let head_id = ctx.doc.borrow().find_head_node().map(|node| node.id);
+        let Some(head_id) = head_id else {
+            return Ok(JsValue::undefined());
+        };
+        let mut doc = ctx.doc.borrow_mut();
+        let mut mutator = doc.mutate();
+        let id = mutator.create_element(qual_name("title"), Vec::new());
+        mutator.append_children(head_id, &[id]);
+        id
     };
     let wrapper: JsValue = node_wrapper(&ctx, title_id, context).into();
     super::node::set_text_content(&wrapper, args, context)
@@ -326,15 +324,15 @@ fn get_elements_by_class_name(
 // === Hit testing ===
 
 fn point_args(args: &[JsValue], context: &mut Context) -> JsResult<(f32, f32)> {
-    let x = args
+    let px = args
         .first()
         .unwrap_or(&JsValue::undefined())
         .to_number(context)?;
-    let y = args
+    let py = args
         .get(1)
         .unwrap_or(&JsValue::undefined())
         .to_number(context)?;
-    Ok((to_f32(x), to_f32(y)))
+    Ok((to_f32(px), to_f32(py)))
 }
 
 fn element_from_point(
@@ -344,13 +342,13 @@ fn element_from_point(
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let _ = this_node_id(this)?;
-    let (x, y) = point_args(args, context)?;
+    let (px, py) = point_args(args, context)?;
 
     let element_id = {
         let mut doc = ctx.doc.borrow_mut();
         // Hit testing consults layout, so make sure it is up to date
         doc.resolve(0.0);
-        doc.element_from_point(x, y)
+        doc.element_from_point(px, py)
     };
     Ok(node_or_null(&ctx, element_id, context))
 }
@@ -362,12 +360,12 @@ fn elements_from_point(
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let _ = this_node_id(this)?;
-    let (x, y) = point_args(args, context)?;
+    let (px, py) = point_args(args, context)?;
 
     let element_ids: Vec<NodeId> = {
         let mut doc = ctx.doc.borrow_mut();
         doc.resolve(0.0);
-        doc.elements_from_point(x, y)
+        doc.elements_from_point(px, py)
     };
 
     let wrappers: Vec<JsValue> = element_ids
@@ -391,9 +389,8 @@ fn query_selector(this: &JsValue, args: &[JsValue], context: &mut Context) -> Js
     let ctx = dom_ctx(context)?;
     let _ = this_node_id(this)?;
     let selector = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
-    let node_id = match ctx.doc.borrow().query_selector(&selector) {
-        Ok(node_id) => node_id,
-        Err(_) => return Err(invalid_selector_error(context, &selector)),
+    let Ok(node_id) = ctx.doc.borrow().query_selector(&selector) else {
+        return Err(invalid_selector_error(context, &selector));
     };
     Ok(node_or_null(&ctx, node_id, context))
 }
@@ -406,9 +403,8 @@ fn query_selector_all(
     let ctx = dom_ctx(context)?;
     let _ = this_node_id(this)?;
     let selector = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
-    let matches = match ctx.doc.borrow().query_selector_all(&selector) {
-        Ok(matches) => matches,
-        Err(_) => return Err(invalid_selector_error(context, &selector)),
+    let Ok(matches) = ctx.doc.borrow().query_selector_all(&selector) else {
+        return Err(invalid_selector_error(context, &selector));
     };
     let wrappers: Vec<JsValue> = matches
         .into_iter()

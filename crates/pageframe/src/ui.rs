@@ -55,21 +55,25 @@ impl<'doc> Ui<'doc> {
         }
     }
 
+    #[must_use]
     pub fn parent(&self, node: NodeId) -> Option<NodeId> {
         self.doc.get_node(node)?.parent
     }
 
+    #[must_use]
     pub fn children(&self, node: NodeId) -> Vec<NodeId> {
-        self.doc
-            .get_node(node)
-            .map(|n| {
-                n.children
-                    .iter()
-                    .copied()
-                    .filter(|&child| self.doc.get_node(child).is_some_and(|c| c.is_element()))
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.doc.get_node(node).map_or_default(|parent| {
+            parent
+                .children
+                .iter()
+                .copied()
+                .filter(|&child| {
+                    self.doc
+                        .get_node(child)
+                        .is_some_and(pageframe_dom::Node::is_element)
+                })
+                .collect()
+        })
     }
 
     pub fn select(&mut self, selector: &str) -> Selection<'_> {
@@ -119,14 +123,17 @@ fn qual(name: &str) -> QualName {
 }
 
 impl Selection<'_> {
+    #[must_use]
     pub fn ids(&self) -> &[NodeId] {
         &self.nodes
     }
 
+    #[must_use]
     pub fn len(&self) -> usize {
         self.nodes.len()
     }
 
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.nodes.is_empty()
     }
@@ -155,13 +162,15 @@ impl Selection<'_> {
         }
     }
 
+    #[must_use]
     pub fn checked(&self) -> Option<bool> {
         self.first()?.element_data()?.checkbox_input_checked()
     }
 
+    #[must_use]
     pub fn has_class(&self, class: &str) -> bool {
         self.attr("class")
-            .is_some_and(|classes| classes.split_ascii_whitespace().any(|c| c == class))
+            .is_some_and(|classes| classes.split_ascii_whitespace().any(|token| token == class))
     }
 
     pub fn set_text(&mut self, text: &str) -> &mut Self {
@@ -237,11 +246,11 @@ impl Selection<'_> {
     pub fn set_checked(&mut self, checked: bool) -> &mut Self {
         for &node in &self.nodes {
             self.doc
-                .snapshot_node_and(node, ElementState::CHECKED, |n| {
-                    if let Some(element) = n.element_data_mut() {
+                .snapshot_node_and(node, ElementState::CHECKED, |target| {
+                    if let Some(element) = target.element_data_mut() {
                         element.set_checkbox_input_checked(checked);
                     }
-                    n.mark_ancestors_dirty();
+                    target.mark_ancestors_dirty();
                 });
         }
         self.doc.shell_provider.request_redraw();
@@ -294,14 +303,14 @@ impl Selection<'_> {
 
     pub fn add_class(&mut self, class: &str) -> &mut Self {
         self.edit_classes(|classes| {
-            if !classes.iter().any(|c| c == class) {
+            if !classes.iter().any(|token| token == class) {
                 classes.push(class.to_owned());
             }
         })
     }
 
     pub fn remove_class(&mut self, class: &str) -> &mut Self {
-        self.edit_classes(|classes| classes.retain(|c| c != class))
+        self.edit_classes(|classes| classes.retain(|token| token != class))
     }
 
     pub fn set_class(&mut self, class: &str, enabled: bool) -> &mut Self {

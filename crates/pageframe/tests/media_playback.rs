@@ -129,8 +129,8 @@ impl Page {
     }
 }
 
-fn pixel(buffer: &[u8], x: u32, y: u32) -> [u8; 3] {
-    let start = usize::try_from((y * WIDTH + x) * 4).expect("the pixel offset fits");
+fn pixel(buffer: &[u8], column: u32, row: u32) -> [u8; 3] {
+    let start = usize::try_from((row * WIDTH + column) * 4).expect("the pixel offset fits");
     [buffer[start], buffer[start + 1], buffer[start + 2]]
 }
 
@@ -516,10 +516,11 @@ fn an_http_page_cannot_load_local_media_files() {
     page.pump();
     assert_eq!(page.query("log.at(-1)"), "rejected:NotSupportedError");
     assert!(
-        !server
-            .requests()
-            .iter()
-            .any(|(path, _)| path.ends_with(".mp4")),
+        !server.requests().iter().any(|(path, _)| {
+            std::path::Path::new(path)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"))
+        }),
         "refused media never falls back to the network: {:?}",
         server.requests()
     );

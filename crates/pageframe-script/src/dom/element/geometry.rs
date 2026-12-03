@@ -16,13 +16,13 @@ use boa_engine::{Context, JsResult, JsValue};
 fn layout_value(
     this: &JsValue,
     context: &mut Context,
-    f: impl FnOnce(&pageframe_dom::Node) -> f32,
+    read_fn: impl FnOnce(&pageframe_dom::Node) -> f32,
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
     let mut doc = ctx.doc.borrow_mut();
     doc.resolve(0.0);
-    let value = doc.get_node(node_id).map(f).unwrap_or(0.0);
+    let value = doc.get_node(node_id).map_or(0.0, read_fn);
     Ok(JsValue::from(f64::from(value)))
 }
 
@@ -33,13 +33,13 @@ fn layout_value(
 fn offset_value(
     this: &JsValue,
     context: &mut Context,
-    f: impl FnOnce(&pageframe_dom::BoundingRect) -> f64,
+    read_fn: impl FnOnce(&pageframe_dom::BoundingRect) -> f64,
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
     let mut doc = ctx.doc.borrow_mut();
     doc.resolve(0.0);
-    let value = doc.offset_rect(node_id).map(|rect| f(&rect)).unwrap_or(0.0);
+    let value = doc.offset_rect(node_id).map_or(0.0, |rect| read_fn(&rect));
     Ok(JsValue::from(value.round()))
 }
 
@@ -112,8 +112,8 @@ pub(super) fn client_width(
     client_size(
         this,
         context,
-        |node| node.client_width(),
-        |node, (w, _)| w - node.final_layout().scrollbar_size.width,
+        pageframe_dom::Node::client_width,
+        |node, (width, _)| width - node.final_layout().scrollbar_size.width,
     )
 }
 
@@ -165,8 +165,8 @@ pub(super) fn client_height(
     client_size(
         this,
         context,
-        |node| node.client_height(),
-        |node, (_, h)| h - node.final_layout().scrollbar_size.height,
+        pageframe_dom::Node::client_height,
+        |node, (_, height)| height - node.final_layout().scrollbar_size.height,
     )
 }
 
@@ -187,16 +187,22 @@ pub(super) fn scroll_height(
 }
 
 /// Build a `DOMRect`-shaped object
-fn make_rect_object(context: &mut Context, x: f64, y: f64, width: f64, height: f64) -> JsObject {
+fn make_rect_object(
+    context: &mut Context,
+    left: f64,
+    top: f64,
+    width: f64,
+    height: f64,
+) -> JsObject {
     ObjectInitializer::new(context)
-        .property(js_string!("x"), x, PropAttribute::all())
-        .property(js_string!("y"), y, PropAttribute::all())
+        .property(js_string!("x"), left, PropAttribute::all())
+        .property(js_string!("y"), top, PropAttribute::all())
         .property(js_string!("width"), width, PropAttribute::all())
         .property(js_string!("height"), height, PropAttribute::all())
-        .property(js_string!("left"), x, PropAttribute::all())
-        .property(js_string!("top"), y, PropAttribute::all())
-        .property(js_string!("right"), x + width, PropAttribute::all())
-        .property(js_string!("bottom"), y + height, PropAttribute::all())
+        .property(js_string!("left"), left, PropAttribute::all())
+        .property(js_string!("top"), top, PropAttribute::all())
+        .property(js_string!("right"), left + width, PropAttribute::all())
+        .property(js_string!("bottom"), top + height, PropAttribute::all())
         .build()
 }
 
@@ -209,11 +215,11 @@ pub(super) fn get_bounding_client_rect(
     let node_id = this_node_id(this)?;
     ctx.doc.borrow_mut().resolve(0.0);
     let rect = ctx.doc.borrow().get_client_bounding_rect(node_id);
-    let (x, y, width, height) = match rect {
+    let (left, top, width, height) = match rect {
         Some(rect) => (rect.x, rect.y, rect.width, rect.height),
         None => (0.0, 0.0, 0.0, 0.0),
     };
-    Ok(make_rect_object(context, x, y, width, height).into())
+    Ok(make_rect_object(context, left, top, width, height).into())
 }
 
 pub(super) fn get_client_rects(

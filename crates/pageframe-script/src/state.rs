@@ -140,8 +140,7 @@ impl RuntimeState {
     pub(crate) fn high_res_time_at(&self, now: web_time::Instant) -> f64 {
         let elapsed = self
             .time_origin
-            .map(|origin| now.saturating_duration_since(origin))
-            .unwrap_or_default();
+            .map_or_default(|origin| now.saturating_duration_since(origin));
         (elapsed.as_secs_f64() * 10_000.0).floor() / 10.0
     }
 

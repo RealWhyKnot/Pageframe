@@ -11,7 +11,7 @@ fn a_straight_dashed_side_keeps_its_dash_length_and_stretches_the_gaps_like_chro
     let html = "<!DOCTYPE html><html><head><style>html,body{margin:0;background:white}</style></head><body><div style='background:lime;width:40px;height:24px;border:2px dashed blue'></div></body></html>";
     let mut harness = open(App::new((), html));
     let buffer = render(&mut harness);
-    for (x, color) in [
+    for (column, color) in [
         (5, BLUE),
         (6, LIME),
         (8, LIME),
@@ -22,7 +22,7 @@ fn a_straight_dashed_side_keeps_its_dash_length_and_stretches_the_gaps_like_chro
         (24, BLUE),
         (25, LIME),
     ] {
-        assert_eq!(pixel(&buffer, x, 0), color, "({x},0)");
+        assert_eq!(pixel(&buffer, column, 0), color, "({column},0)");
     }
     let half = pixel(&buffer, 9, 0);
     assert!((126..=130).contains(&half[2]), "(9,0) is {half:?}");

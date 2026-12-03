@@ -123,19 +123,25 @@ fn ink(buffer: &[u8], scale: usize, cell: [usize; 4]) -> Option<[usize; 4]> {
     let width = usize::try_from(WIDTH).expect("width fits") * scale;
     let [x0, y0, x1, y1] = cell.map(|edge| edge * scale);
     let mut found: Option<[usize; 4]> = None;
-    for y in y0..y1 {
-        for x in x0..x1 {
-            let start = (y * width + x) * 4;
+    for row in y0..y1 {
+        for column in x0..x1 {
+            let start = (row * width + column) * 4;
             let sum: usize = buffer[start..start + 3]
                 .iter()
-                .map(|&c| usize::from(c))
+                .map(|&channel| usize::from(channel))
                 .sum();
             if sum < 384 {
-                found = Some(
-                    found.map_or([x, y, x + 1, y + 1], |[left, top, right, bottom]| {
-                        [left.min(x), top.min(y), right.max(x + 1), bottom.max(y + 1)]
-                    }),
-                );
+                found = Some(found.map_or(
+                    [column, row, column + 1, row + 1],
+                    |[left, top, right, bottom]| {
+                        [
+                            left.min(column),
+                            top.min(row),
+                            right.max(column + 1),
+                            bottom.max(row + 1),
+                        ]
+                    },
+                ));
             }
         }
     }
@@ -245,7 +251,7 @@ summary::marker { color:black }
 <details open style="left:320px;writing-mode:vertical-lr"><summary>X</summary></details>"#;
     let buffer = render(page, 1);
     let width = usize::try_from(WIDTH).expect("width fits");
-    let dark = |x: usize, y: usize| buffer[(y * width + x) * 4] < 128;
+    let dark = |col_idx: usize, row_idx: usize| buffer[(row_idx * width + col_idx) * 4] < 128;
     let chrome_sizes = [(26, 22), (26, 22), (22, 25), (22, 26)];
     for (column, (chrome_width, chrome_height)) in chrome_sizes.into_iter().enumerate() {
         let cell_left = column * 100;
@@ -261,16 +267,26 @@ summary::marker { color:black }
         );
         let (base, tip) = match column {
             0 | 1 => (
-                (left..right).filter(|&x| dark(x, top + 2)).count(),
-                (left..right).filter(|&x| dark(x, bottom - 1)).count(),
+                (left..right)
+                    .filter(|&col_idx| dark(col_idx, top + 2))
+                    .count(),
+                (left..right)
+                    .filter(|&col_idx| dark(col_idx, bottom - 1))
+                    .count(),
             ),
             2 => (
-                (top..bottom).filter(|&y| dark(right - 3, y)).count(),
-                (top..bottom).filter(|&y| dark(left, y)).count(),
+                (top..bottom)
+                    .filter(|&row_idx| dark(right - 3, row_idx))
+                    .count(),
+                (top..bottom).filter(|&row_idx| dark(left, row_idx)).count(),
             ),
             _ => (
-                (top..bottom).filter(|&y| dark(left + 2, y)).count(),
-                (top..bottom).filter(|&y| dark(right - 1, y)).count(),
+                (top..bottom)
+                    .filter(|&row_idx| dark(left + 2, row_idx))
+                    .count(),
+                (top..bottom)
+                    .filter(|&row_idx| dark(right - 1, row_idx))
+                    .count(),
             ),
         };
         assert!(base > 2 * tip, "base {base}, tip {tip} in column {column}");

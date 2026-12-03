@@ -79,12 +79,8 @@ pub(crate) fn node_wrapper(ctx: &DomCtx, node_id: NodeId, context: &mut Context)
         let node_data = doc.get_node(node_id).map(|node| &node.data);
         let proto = match node_data {
             Some(NodeData::Document(_)) => protos.document.clone(),
-            Some(NodeData::Element(_)) | Some(NodeData::AnonymousBlock(_)) => {
-                protos.element.clone()
-            }
-            Some(NodeData::Text(_)) | Some(NodeData::Comment { .. }) => {
-                protos.character_data.clone()
-            }
+            Some(NodeData::Element(_) | NodeData::AnonymousBlock(_)) => protos.element.clone(),
+            Some(NodeData::Text(_) | NodeData::Comment { .. }) => protos.character_data.clone(),
             None => protos.node.clone(),
         };
         let is_body = matches!(
@@ -205,8 +201,8 @@ pub(crate) fn qual_name_ns(local: &str, ns: &str) -> QualName {
     QualName::new(None, Namespace::from(ns), LocalName::from(local))
 }
 
-pub(crate) fn js_str(s: &str) -> JsValue {
-    JsString::from(s).into()
+pub(crate) fn js_str(text: &str) -> JsValue {
+    JsString::from(text).into()
 }
 
 /// Convert a JS value to a Rust `String` (via ECMAScript `ToString`)
@@ -249,14 +245,14 @@ pub(crate) fn define_accessor(
     setter: Option<NativeFnPtr>,
     context: &mut Context,
 ) {
-    let getter = getter.map(|g| {
-        FunctionObjectBuilder::new(context.realm(), NativeFunction::from_fn_ptr(g))
+    let getter = getter.map(|getter_fn| {
+        FunctionObjectBuilder::new(context.realm(), NativeFunction::from_fn_ptr(getter_fn))
             .name(JsString::from(format!("get {name}")))
             .length(0)
             .build()
     });
-    let setter = setter.map(|s| {
-        FunctionObjectBuilder::new(context.realm(), NativeFunction::from_fn_ptr(s))
+    let setter = setter.map(|setter_fn| {
+        FunctionObjectBuilder::new(context.realm(), NativeFunction::from_fn_ptr(setter_fn))
             .name(JsString::from(format!("set {name}")))
             .length(1)
             .build()
@@ -429,8 +425,7 @@ pub(crate) fn collect_matching_descendants(
     let mut matches = Vec::new();
     let mut stack: Vec<NodeId> = doc
         .get_node(root_id)
-        .map(|root| root.children.iter().rev().copied().collect())
-        .unwrap_or_default();
+        .map_or_default(|root| root.children.iter().rev().copied().collect());
     while let Some(node_id) = stack.pop() {
         let Some(node) = doc.get_node(node_id) else {
             continue;
@@ -474,7 +469,7 @@ pub(crate) fn dom_exception(
         .get(boa_engine::js_string!("DOMException"), context)
         .ok()
         .and_then(|value| value.as_object())
-        .filter(|obj| obj.is_constructor());
+        .filter(JsObject::is_constructor);
     if let Some(constructor) = constructor
         && let Ok(exception) =
             constructor.construct(&[js_str(message), js_str(name)], None, context)
@@ -494,7 +489,7 @@ pub(crate) fn call_js_helper(
     context: &mut Context,
 ) -> JsResult<JsValue> {
     let helper = context.global_object().get(JsString::from(name), context)?;
-    match helper.as_object().filter(|obj| obj.is_callable()) {
+    match helper.as_object().filter(JsObject::is_callable) {
         Some(helper) => helper.call(&JsValue::undefined(), args, context),
         None => Ok(JsValue::undefined()),
     }
@@ -509,7 +504,7 @@ pub(crate) fn wrap_style_object(obj: JsObject, context: &mut Context) -> JsValue
         .get(boa_engine::js_string!("__pageframe_wrap_style"), context)
         .ok()
         .and_then(|value| value.as_object())
-        .filter(|obj| obj.is_callable());
+        .filter(JsObject::is_callable);
     if let Some(wrapper) = wrapper
         && let Ok(wrapped) = wrapper.call(&JsValue::undefined(), &[obj.clone().into()], context)
     {

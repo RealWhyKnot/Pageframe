@@ -24,6 +24,7 @@ pub struct Image {
 }
 
 impl Image {
+    #[must_use]
     pub fn from_rgba(width: u32, height: u32, pixels: Vec<u8>) -> Option<Self> {
         let sized = (1..=MAX_SIDE).contains(&width) && (1..=MAX_SIDE).contains(&height);
         if !sized {
@@ -37,6 +38,7 @@ impl Image {
         })
     }
 
+    #[must_use]
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let mut reader = image::ImageReader::new(Cursor::new(bytes))
             .with_guessed_format()
@@ -53,19 +55,21 @@ impl Image {
             return None;
         }
         let turn = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-        let mut decoded = DynamicImage::from_decoder(decoder).ok()?;
-        decoded.apply_orientation(turn);
+        let mut bitmap = DynamicImage::from_decoder(decoder).ok()?;
+        bitmap.apply_orientation(turn);
         Self::from_rgba(
-            decoded.width(),
-            decoded.height(),
-            decoded.into_rgba8().into_raw(),
+            bitmap.width(),
+            bitmap.height(),
+            bitmap.into_rgba8().into_raw(),
         )
     }
 
+    #[must_use]
     pub fn width(&self) -> u32 {
         self.width
     }
 
+    #[must_use]
     pub fn height(&self) -> u32 {
         self.height
     }
@@ -94,20 +98,20 @@ impl Image {
 }
 
 impl Canvas {
-    pub fn draw_image(&mut self, image: &Image, x: f64, y: f64) -> &mut Self {
+    pub fn draw_image(&mut self, image: &Image, left: f64, top: f64) -> &mut Self {
         let bounds = image.bounds();
-        self.place_image(image, bounds, bounds + Vec2::new(x, y))
+        self.place_image(image, bounds, bounds + Vec2::new(left, top))
     }
 
     pub fn draw_image_scaled(
         &mut self,
         image: &Image,
-        x: f64,
-        y: f64,
+        left: f64,
+        top: f64,
         width: f64,
         height: f64,
     ) -> &mut Self {
-        let target = Rect::new(x, y, x + width, y + height);
+        let target = Rect::new(left, top, left + width, top + height);
         self.place_image(image, image.bounds(), target)
     }
 
@@ -117,8 +121,9 @@ impl Canvas {
         source: (f64, f64, f64, f64),
         target: (f64, f64, f64, f64),
     ) -> &mut Self {
-        let rect =
-            |(x, y, width, height): (f64, f64, f64, f64)| Rect::new(x, y, x + width, y + height);
+        let rect = |(left, top, width, height): (f64, f64, f64, f64)| {
+            Rect::new(left, top, left + width, top + height)
+        };
         self.place_image(image, rect(source), rect(target))
     }
 

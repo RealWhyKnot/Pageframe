@@ -13,13 +13,13 @@ fn selection_identity_and_empty_state() {
     assert_eq!(
         select(
             "<div>x</div>",
-            r#"
+            r"
         const s = window.getSelection();
         __pageframe_send_message(String(s === getSelection() && s === document.getSelection()));
         __pageframe_send_message(String(s));
         s.removeAllRanges();
         __pageframe_send_message(s.toString());
-    "#
+    "
         ),
         ["true", "", ""]
     );
@@ -30,12 +30,12 @@ fn selects_math_auto_transformed_character() {
     assert_eq!(
         select(
             "<span id='test' style='text-transform:math-auto'>h</span>",
-            r#"
+            r"
         const text = test.firstChild;
         getSelection().setBaseAndExtent(text, 0, text, 1);
         __pageframe_send_message(String(getSelection()));
         __pageframe_send_message(text.data);
-    "#
+    "
         ),
         ["ℎ", "h"]
     );
@@ -46,7 +46,7 @@ fn selection_uses_utf16_offsets_in_both_directions() {
     assert_eq!(
         select(
             "<div id='test'>a😀éb</div>",
-            r#"
+            r"
         const text = test.firstChild, s = getSelection();
         s.setBaseAndExtent(text, 1, text, 4);
         __pageframe_send_message(String(s));
@@ -54,7 +54,7 @@ fn selection_uses_utf16_offsets_in_both_directions() {
         __pageframe_send_message(String(s));
         s.setBaseAndExtent(text, 2, text, 2);
         __pageframe_send_message(String(s));
-    "#
+    "
         ),
         ["😀é", "😀é", ""]
     );
@@ -65,7 +65,7 @@ fn maps_multiple_text_nodes_and_element_child_offsets() {
     assert_eq!(
         select(
             "<div id='test'>hello <b id='bold'>world</b>!</div>",
-            r#"
+            r"
         const s = getSelection();
         s.setBaseAndExtent(test.firstChild, 3, bold.firstChild, 3);
         __pageframe_send_message(String(s));
@@ -73,7 +73,7 @@ fn maps_multiple_text_nodes_and_element_child_offsets() {
         __pageframe_send_message(String(s));
         s.setBaseAndExtent(test, 0, test, 3);
         __pageframe_send_message(String(s));
-    "#
+    "
         ),
         ["lo wor", "world", "hello world!"]
     );
@@ -84,13 +84,13 @@ fn maps_collapsed_whitespace_and_case_expansions() {
     assert_eq!(
         select(
             "<div id='test' style='text-transform:uppercase'>  a  ß  b </div>",
-            r#"
+            r"
         const s = getSelection(), text = test.firstChild;
         s.setBaseAndExtent(text, 5, text, 6);
         __pageframe_send_message(String(s));
         s.setBaseAndExtent(text, 0, text, text.data.length);
         __pageframe_send_message(String(s));
-    "#
+    "
         ),
         ["SS", "A SS B"]
     );
@@ -101,7 +101,7 @@ fn selection_is_recomputed_after_style_changes() {
     assert_eq!(
         select(
             "<div id='test'>h</div>",
-            r#"
+            r"
         const s = getSelection(), text = test.firstChild;
         s.setBaseAndExtent(text, 0, text, 1);
         __pageframe_send_message(String(s));
@@ -109,7 +109,7 @@ fn selection_is_recomputed_after_style_changes() {
         __pageframe_send_message(String(s));
         test.remove();
         __pageframe_send_message(String(s));
-    "#
+    "
         ),
         ["h", "ℎ", ""]
     );
@@ -120,7 +120,7 @@ fn invalid_offsets_throw_without_changing_selection() {
     assert_eq!(
         select(
             "<div id='test'>abc</div>",
-            r#"
+            r"
         const s = getSelection(), text = test.firstChild;
         s.setBaseAndExtent(text, 0, text, 1);
         try { s.setBaseAndExtent(text, 0, text, 4); }
@@ -130,7 +130,7 @@ fn invalid_offsets_throw_without_changing_selection() {
         __pageframe_send_message(String(s));
         s.empty();
         __pageframe_send_message(String(s));
-    "#
+    "
         ),
         ["IndexSizeError", "a", ""]
     );
@@ -141,13 +141,13 @@ fn selects_across_inline_roots_and_anonymous_blocks() {
     assert_eq!(
         select(
             "<div id='test'>before<p id='middle'>middle</p>after</div>",
-            r#"
+            r"
         const s = getSelection();
         s.setBaseAndExtent(test.firstChild, 2, test.lastChild, 3);
         __pageframe_send_message(String(s));
         s.setBaseAndExtent(test.lastChild, 3, test.firstChild, 2);
         __pageframe_send_message(String(s));
-    "#
+    "
         ),
         ["fore middle aft", "fore middle aft"]
     );
@@ -158,13 +158,13 @@ fn hidden_content_and_comments_do_not_shift_offsets() {
     assert_eq!(
         select(
             "<div id='test'>a<span style='display:none'>invisible</span><!--comment-->bc</div>",
-            r#"
+            r"
         const s = getSelection();
         s.setBaseAndExtent(test.lastChild, 0, test.lastChild, 1);
         __pageframe_send_message(String(s));
         s.setBaseAndExtent(test.childNodes[2], 3, test.lastChild, 1);
         __pageframe_send_message(String(s));
-    "#
+    "
         ),
         ["b", "b"]
     );
@@ -175,11 +175,11 @@ fn preserves_whitespace_and_forced_line_breaks() {
     assert_eq!(
         select(
             "<div id='test' style='white-space:pre'>a  b<br>c</div>",
-            r#"
+            r"
         const s = getSelection();
         s.setBaseAndExtent(test, 0, test, 3);
         __pageframe_send_message(String(s));
-    "#
+    "
         ),
         ["a  b\nc"]
     );
@@ -190,13 +190,13 @@ fn element_boundaries_map_across_block_children() {
     assert_eq!(
         select(
             "<div id='test'><p>abc</p><p>def</p></div>",
-            r#"
+            r"
         const s = getSelection();
         s.setBaseAndExtent(test, 0, test, 2);
         __pageframe_send_message(String(s));
         s.setBaseAndExtent(test, 1, test, 2);
         __pageframe_send_message(String(s));
-    "#
+    "
         ),
         ["abc def", "def"]
     );
@@ -207,13 +207,13 @@ fn preserves_pre_line_segment_breaks() {
     assert_eq!(
         select(
             "<div id='test' style='white-space:pre-line'>a  \n  b</div>",
-            r#"
+            r"
         const s = getSelection(), text = test.firstChild;
         s.setBaseAndExtent(text, 0, text, text.data.length);
         __pageframe_send_message(String(s));
         s.setBaseAndExtent(text, 6, text, 7);
         __pageframe_send_message(String(s));
-    "#
+    "
         ),
         ["a\nb", "b"]
     );
@@ -241,16 +241,16 @@ fn native_selection_changes_replace_script_selection() {
 fn removed_combining_marks_do_not_consume_the_next_character() {
     assert_eq!(
         select(
-            "<span id='test' lang='el' style='text-transform:uppercase'>Ϊ́Ρ</span>",
-            r#"
+            "<span id='test' lang='el' style='text-transform:uppercase'>Ι\u{308}\u{301}Ρ</span>",
+            r"
         const s = getSelection(), text = test.firstChild;
         s.setBaseAndExtent(text, 0, text, 3);
         __pageframe_send_message(String(s));
         s.setBaseAndExtent(text, 3, text, 4);
         __pageframe_send_message(String(s));
-    "#
+    "
         ),
-        ["Ϊ", "Ρ"]
+        ["Ι\u{308}", "Ρ"]
     );
 }
 
@@ -270,14 +270,14 @@ fn span_padding_does_not_shift_offsets_or_leak_into_text() {
     assert_eq!(
         select(
             "<div id='box'>ab<span style='padding:0 4px;margin:0 2px'>cd</span><i id='tail'>ef</i></div>",
-            r#"
+            r"
         const text = tail.firstChild;
         getSelection().setBaseAndExtent(text, 1, text, 2);
         __pageframe_send_message(String(getSelection()));
         getSelection().setBaseAndExtent(box.firstChild, 1, text, 1);
         __pageframe_send_message(String(getSelection()));
         __pageframe_send_message(box.innerText);
-    "#
+    "
         ),
         ["f", "bcde", "abcdef"]
     );
@@ -289,7 +289,7 @@ fn author_bidi_controls_survive_text_while_css_ones_do_not() {
         select(
             "<div id='t'>a <span dir='rtl' id='s'>b\u{2068}c\u{2069} d</span>\u{2067}e</div>\
              <div id='u' dir='rtl' style='unicode-bidi:bidi-override'>x<br>y</div>",
-            r#"
+            r"
         __pageframe_send_message(t.innerText);
         const text = s.firstChild;
         getSelection().setBaseAndExtent(text, 1, text, 4);
@@ -297,7 +297,7 @@ fn author_bidi_controls_survive_text_while_css_ones_do_not() {
         getSelection().setBaseAndExtent(t, 0, t, t.childNodes.length);
         __pageframe_send_message(String(getSelection()));
         __pageframe_send_message(u.innerText);
-    "#
+    "
         ),
         [
             "a b\u{2068}c\u{2069} d\u{2067}e",

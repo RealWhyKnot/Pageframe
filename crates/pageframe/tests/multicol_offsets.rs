@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use pageframe::{App, Page};
 use pageframe_dom::ScrollBehavior;
 use pageframe_test_harness::Harness;
@@ -18,9 +20,11 @@ fn page(body: &str) -> Harness<Page<()>> {
 }
 
 fn blocks(count: usize) -> String {
-    (0..count)
-        .map(|index| format!("<div id=\"b{index}\" class=\"b\"></div>"))
-        .collect()
+    let mut out = String::new();
+    for index in 0..count {
+        let _ = write!(out, "<div id=\"b{index}\" class=\"b\"></div>");
+    }
+    out
 }
 
 fn offset(harness: &Harness<Page<()>>, id: &str) -> [f64; 4] {
@@ -35,9 +39,10 @@ fn offset(harness: &Harness<Page<()>>, id: &str) -> [f64; 4] {
 
 #[test]
 fn offsets_follow_the_first_column_fragment_like_chrome() {
-    let positioned: String = (0..7)
-        .map(|index| format!("<div id=\"q{index}\" class=\"b\"></div>"))
-        .collect();
+    let mut positioned = String::new();
+    for index in 0..7 {
+        let _ = write!(positioned, "<div id=\"q{index}\" class=\"b\"></div>");
+    }
     let harness = page(&format!(
         "<div class=\"c\">{}</div><div class=\"c\" style=\"position:relative;\
          margin:10px 0 0 5px;border:3px solid\">{positioned}<div id=\"v\" \
@@ -172,17 +177,15 @@ fn hidden_boxes_stay_whole_in_columns_like_chrome() {
     let column = "<div class=\"c\" style=\"width:210px;column-count:2;height:60px;\
                   column-fill:auto;position:relative;margin-bottom:20px\">\
                   <div style=\"height:40px\"></div>";
-    let boxes: String = ["hidden", "clip", "hidden visible"]
-        .iter()
-        .enumerate()
-        .map(|(index, overflow)| {
-            format!(
-                "{column}<div id=\"h{index}\" style=\"height:50px;overflow:{overflow}\">\
-                 <div style=\"height:25px\"></div><div id=\"k{index}\" style=\"height:10px\">\
-                 </div><div style=\"height:100px\"></div></div></div>"
-            )
-        })
-        .collect();
+    let mut boxes = String::new();
+    for (index, overflow) in ["hidden", "clip", "hidden visible"].iter().enumerate() {
+        let _ = write!(
+            boxes,
+            "{column}<div id=\"h{index}\" style=\"height:50px;overflow:{overflow}\">\
+             <div style=\"height:25px\"></div><div id=\"k{index}\" style=\"height:10px\">\
+             </div><div style=\"height:100px\"></div></div></div>"
+        );
+    }
     let harness = page(&boxes);
     for (id, offsets, client) in [
         ("h0", [110.0, 0.0, 100.0, 50.0], [110.0, 0.0, 100.0, 50.0]),
@@ -260,7 +263,7 @@ fn vertical_columns_split_boxes_along_the_inline_axis_like_chrome() {
     }
     let doc = harness.base();
     let id_of = |selector: &str| doc.query_selector_all(selector).expect("valid selector")[0];
-    for (x, y, id) in [
+    for (left, top, id) in [
         (180.0, 30.0, "#b1"),
         (130.0, 30.0, "#b2"),
         (180.0, 100.0, "#b2"),
@@ -271,9 +274,9 @@ fn vertical_columns_split_boxes_along_the_inline_axis_like_chrome() {
         (270.0, 100.0, "#d3"),
     ] {
         assert_eq!(
-            doc.hit(x, y).map(|hit| hit.node_id),
+            doc.hit(left, top).map(|hit| hit.node_id),
             Some(id_of(id)),
-            "{x},{y}"
+            "{left},{top}"
         );
     }
 }
@@ -308,9 +311,9 @@ fn spans_in_vertical_columns_land_in_their_column_like_chrome() {
         let rects = doc.node_client_rects(node_id);
         drop(doc);
         assert_eq!(rects.len(), chrome.len(), "{id}");
-        for (rect, [x, y, width]) in rects.iter().zip(chrome) {
-            assert_eq!(rect.y, y, "{id}");
-            let centre_gap = (rect.x + rect.width / 2.0) - (x + width / 2.0);
+        for (rect, [left, top, width]) in rects.iter().zip(chrome) {
+            assert_eq!(rect.y, top, "{id}");
+            let centre_gap = (rect.x + rect.width / 2.0) - (left + width / 2.0);
             assert!(centre_gap.abs() <= 1.0, "{id} {rect:?}");
             assert!(rect.width <= 20.0, "{id} {rect:?}");
         }
@@ -337,9 +340,9 @@ fn scrollers_in_vertical_columns_move_whole_like_chrome() {
         let rects = doc.node_client_rects(node_id);
         drop(doc);
         assert_eq!(rects.len(), chrome.len(), "{id}");
-        for (rect, [x, y, width]) in rects.iter().zip(chrome) {
-            assert_eq!(rect.y, y, "{id}");
-            let centre_gap = (rect.x + rect.width / 2.0) - (x + width / 2.0);
+        for (rect, [left, top, width]) in rects.iter().zip(chrome) {
+            assert_eq!(rect.y, top, "{id}");
+            let centre_gap = (rect.x + rect.width / 2.0) - (left + width / 2.0);
             assert!(centre_gap.abs() <= 1.0, "{id} {rect:?}");
         }
     }

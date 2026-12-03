@@ -6,9 +6,9 @@ use pageframe_dom::canvas::{Affine, Point, Vec2};
 use pageframe_dom::canvas::{Canvas2D, FillRule, Radii};
 
 use super::content::{
-    context_attributes, create_conic_gradient, create_linear_gradient, create_pattern,
-    create_radial_gradient, draw_image, fill_text, get_line_dash, measure_text, read_pixels,
-    set_line_dash, stroke_text, write_pixels,
+    context_attributes, create_conic_gradient, create_linear_gradient, create_radial_gradient,
+    draw_image, fill_text, get_line_dash, measure_text, read_pixels, set_line_dash, stroke_text,
+    write_pixels,
 };
 use super::{canvas_of, register};
 use crate::dom::{NativeFnPtr, define_method, dom_exception, to_rust_string};
@@ -38,8 +38,8 @@ pub(super) fn init_methods(proto: &JsObject, context: &mut Context) {
         ("fill", 0, fill),
         ("stroke", 0, stroke),
         ("clip", 0, clip),
-        ("isPointInPath", 2, always_false),
-        ("isPointInStroke", 2, always_false),
+        ("isPointInPath", 2, |_, _, _| Ok(JsValue::from(false))),
+        ("isPointInStroke", 2, |_, _, _| Ok(JsValue::from(false))),
         ("fillRect", 4, fill_rect),
         ("strokeRect", 4, stroke_rect),
         ("clearRect", 4, clear_rect),
@@ -51,7 +51,7 @@ pub(super) fn init_methods(proto: &JsObject, context: &mut Context) {
         ("createLinearGradient", 4, create_linear_gradient),
         ("createRadialGradient", 6, create_radial_gradient),
         ("createConicGradient", 3, create_conic_gradient),
-        ("createPattern", 2, create_pattern),
+        ("createPattern", 2, |_, _, _| Ok(JsValue::null())),
         ("drawImage", 3, draw_image),
     ];
     for (name, length, body) in table {
@@ -61,7 +61,7 @@ pub(super) fn init_methods(proto: &JsObject, context: &mut Context) {
         proto,
         "getContextAttributes",
         0,
-        context_attributes,
+        |_, _, context| Ok(context_attributes(context)),
         context,
     );
     register(context, "__pageframe_canvas_read", 5, read_pixels);
@@ -69,23 +69,23 @@ pub(super) fn init_methods(proto: &JsObject, context: &mut Context) {
     register(context, "__pageframe_canvas_matrix", 1, matrix);
 }
 
-pub(super) fn arg(args: &[JsValue], i: usize) -> JsValue {
-    args.get(i).cloned().unwrap_or_default()
+pub(super) fn arg(args: &[JsValue], index: usize) -> JsValue {
+    args.get(index).cloned().unwrap_or_default()
 }
 
 pub(super) fn nums<const N: usize>(args: &[JsValue], context: &mut Context) -> JsResult<[f64; N]> {
     let mut out = [0.0; N];
-    for (i, slot) in out.iter_mut().enumerate() {
-        *slot = arg(args, i).to_number(context)?;
+    for (index, slot) in out.iter_mut().enumerate() {
+        *slot = arg(args, index).to_number(context)?;
     }
     Ok(out)
 }
 
-pub(super) fn required(args: &[JsValue], n: usize, name: &str) -> JsResult<()> {
-    if args.len() < n {
+pub(super) fn required(args: &[JsValue], count: usize, name: &str) -> JsResult<()> {
+    if args.len() < count {
         return Err(JsNativeError::typ()
             .with_message(format!(
-                "Failed to execute '{name}' on 'CanvasRenderingContext2D': {n} arguments required, but only {} present.",
+                "Failed to execute '{name}' on 'CanvasRenderingContext2D': {count} arguments required, but only {} present.",
                 args.len()
             ))
             .into());
@@ -93,9 +93,9 @@ pub(super) fn required(args: &[JsValue], n: usize, name: &str) -> JsResult<()> {
     Ok(())
 }
 
-pub(super) fn apply(this: &JsValue, f: impl FnOnce(&mut Canvas2D)) -> JsResult<JsValue> {
+pub(super) fn apply(this: &JsValue, op: impl FnOnce(&mut Canvas2D)) -> JsResult<JsValue> {
     let canvas = canvas_of(this)?;
-    f(&mut canvas.borrow_mut());
+    op(&mut canvas.borrow_mut());
     Ok(JsValue::undefined())
 }
 
@@ -116,15 +116,15 @@ fn reset(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
 }
 
 pub(super) fn finite(values: &[f64]) -> bool {
-    values.iter().all(|v| v.is_finite())
+    values.iter().all(|val| val.is_finite())
 }
 
 fn scale(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     required(args, 2, "scale")?;
-    let [x, y] = nums(args, context)?;
-    apply(this, |c| {
-        if finite(&[x, y]) {
-            c.transform(Affine::scale_non_uniform(x, y));
+    let [sx, sy] = nums(args, context)?;
+    apply(this, |canvas| {
+        if finite(&[sx, sy]) {
+            canvas.transform(Affine::scale_non_uniform(sx, sy));
         }
     })
 }
@@ -132,29 +132,29 @@ fn scale(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<Js
 fn rotate(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     required(args, 1, "rotate")?;
     let [angle] = nums(args, context)?;
-    apply(this, |c| {
+    apply(this, |canvas| {
         if angle.is_finite() {
-            c.transform(Affine::rotate(angle));
+            canvas.transform(Affine::rotate(angle));
         }
     })
 }
 
 fn translate(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     required(args, 2, "translate")?;
-    let [x, y] = nums(args, context)?;
-    apply(this, |c| {
-        if finite(&[x, y]) {
-            c.transform(Affine::translate((x, y)));
+    let [dx, dy] = nums(args, context)?;
+    apply(this, |canvas| {
+        if finite(&[dx, dy]) {
+            canvas.transform(Affine::translate((dx, dy)));
         }
     })
 }
 
 fn transform(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     required(args, 6, "transform")?;
-    let m: [f64; 6] = nums(args, context)?;
-    apply(this, |c| {
-        if finite(&m) {
-            c.transform(Affine::new(m));
+    let matrix: [f64; 6] = nums(args, context)?;
+    apply(this, |canvas| {
+        if finite(&matrix) {
+            canvas.transform(Affine::new(matrix));
         }
     })
 }
@@ -181,21 +181,21 @@ fn matrix_object(value: &JsValue, context: &mut Context) -> JsResult<Option<[f64
 }
 
 fn set_transform(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let m = if args.len() >= 6 {
+    let matrix = if args.len() >= 6 {
         nums::<6>(args, context)?
-    } else if let Some(m) = matrix_object(&arg(args, 0), context)? {
-        m
+    } else if let Some(matrix) = matrix_object(&arg(args, 0), context)? {
+        matrix
     } else if args.is_empty() || arg(args, 0).is_null_or_undefined() {
         [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
     } else {
         required(args, 6, "setTransform")?;
         return Ok(JsValue::undefined());
     };
-    apply(this, |c| c.set_transform(Affine::new(m)))
+    apply(this, |canvas| canvas.set_transform(Affine::new(matrix)))
 }
 
 fn reset_transform(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    apply(this, |c| c.set_transform(Affine::IDENTITY))
+    apply(this, |canvas| canvas.set_transform(Affine::IDENTITY))
 }
 
 fn matrix(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
@@ -215,14 +215,14 @@ fn close_path(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValu
 
 fn move_to(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     required(args, 2, "moveTo")?;
-    let [x, y] = nums(args, context)?;
-    apply(this, |c| c.move_to(x, y))
+    let [px, py] = nums(args, context)?;
+    apply(this, |canvas| canvas.move_to(px, py))
 }
 
 fn line_to(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     required(args, 2, "lineTo")?;
-    let [x, y] = nums(args, context)?;
-    apply(this, |c| c.line_to(x, y))
+    let [px, py] = nums(args, context)?;
+    apply(this, |canvas| canvas.line_to(px, py))
 }
 
 fn quadratic_curve_to(
@@ -231,25 +231,29 @@ fn quadratic_curve_to(
     context: &mut Context,
 ) -> JsResult<JsValue> {
     required(args, 4, "quadraticCurveTo")?;
-    let [cx, cy, x, y] = nums(args, context)?;
-    apply(this, |c| c.quadratic_curve_to(cx, cy, x, y))
+    let [cx, cy, px, py] = nums(args, context)?;
+    apply(this, |canvas| canvas.quadratic_curve_to(cx, cy, px, py))
 }
 
 fn bezier_curve_to(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     required(args, 6, "bezierCurveTo")?;
-    let [a, b, cx, d, x, y] = nums(args, context)?;
-    apply(this, |c| c.bezier_curve_to(a, b, cx, d, x, y))
+    let [first_x, first_y, second_x, second_y, px, py] = nums(args, context)?;
+    apply(this, |canvas| {
+        canvas.bezier_curve_to(first_x, first_y, second_x, second_y, px, py);
+    })
 }
 
 fn arc(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     required(args, 5, "arc")?;
-    let [x, y, r, start, end] = nums(args, context)?;
+    let [cx, cy, radius, start, end] = nums(args, context)?;
     let ccw = arg(args, 5).to_boolean();
-    let ok = canvas_of(this)?.borrow_mut().arc(x, y, r, start, end, ccw);
+    let ok = canvas_of(this)?
+        .borrow_mut()
+        .arc(cx, cy, radius, start, end, ccw);
     if !ok {
         return Err(index_size(
             context,
-            &format!("The radius provided ({r}) is negative."),
+            &format!("The radius provided ({radius}) is negative."),
         ));
     }
     Ok(JsValue::undefined())
@@ -257,12 +261,12 @@ fn arc(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsVa
 
 fn arc_to(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     required(args, 5, "arcTo")?;
-    let [x1, y1, x2, y2, r] = nums(args, context)?;
-    let ok = canvas_of(this)?.borrow_mut().arc_to(x1, y1, x2, y2, r);
+    let [x1, y1, x2, y2, radius] = nums(args, context)?;
+    let ok = canvas_of(this)?.borrow_mut().arc_to(x1, y1, x2, y2, radius);
     if !ok {
         return Err(index_size(
             context,
-            &format!("The radius provided ({r}) is negative."),
+            &format!("The radius provided ({radius}) is negative."),
         ));
     }
     Ok(JsValue::undefined())
@@ -270,20 +274,20 @@ fn arc_to(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<J
 
 fn ellipse(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     required(args, 7, "ellipse")?;
-    let [x, y, rx, ry, rotation, start, end] = nums(args, context)?;
+    let [cx, cy, rx, ry, rotation, start, end] = nums(args, context)?;
     let ccw = arg(args, 7).to_boolean();
     let ok = canvas_of(this)?.borrow_mut().ellipse(
-        Point::new(x, y),
+        Point::new(cx, cy),
         Vec2::new(rx, ry),
         rotation,
         (start, end),
         ccw,
     );
     if !ok {
-        let r = if rx < 0.0 { rx } else { ry };
+        let radius = if rx < 0.0 { rx } else { ry };
         return Err(index_size(
             context,
-            &format!("The radius provided ({r}) is negative."),
+            &format!("The radius provided ({radius}) is negative."),
         ));
     }
     Ok(JsValue::undefined())
@@ -291,44 +295,47 @@ fn ellipse(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<
 
 fn rect(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     required(args, 4, "rect")?;
-    let [x, y, w, h] = nums(args, context)?;
-    apply(this, |c| c.rect(x, y, w, h))
+    let [left, top, width, height] = nums(args, context)?;
+    apply(this, |canvas| canvas.rect(left, top, width, height))
 }
 
 fn radius(value: &JsValue, context: &mut Context) -> JsResult<Radii> {
     if let Some(object) = value.as_object() {
-        let x = object
+        let rx = object
             .get(JsString::from("x"), context)?
             .to_number(context)?;
-        let y = object
+        let ry = object
             .get(JsString::from("y"), context)?
             .to_number(context)?;
-        let (x, y) = (
-            if x.is_nan() { 0.0 } else { x },
-            if y.is_nan() { 0.0 } else { y },
+        let (rx, ry) = (
+            if rx.is_nan() { 0.0 } else { rx },
+            if ry.is_nan() { 0.0 } else { ry },
         );
-        return Ok(Radii { x, y });
+        return Ok(Radii { x: rx, y: ry });
     }
-    let r = value.to_number(context)?;
-    Ok(Radii { x: r, y: r })
+    let rad = value.to_number(context)?;
+    Ok(Radii { x: rad, y: rad })
 }
 
 fn round_rect(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     required(args, 4, "roundRect")?;
-    let [x, y, w, h] = nums(args, context)?;
+    let [left, top, width, height] = nums(args, context)?;
     let value = arg(args, 4);
     let mut radii = Vec::new();
     if value.is_undefined() {
         radii.push(Radii { x: 0.0, y: 0.0 });
-    } else if let Some(array) = value.as_object().filter(|o| o.is_array()) {
+    } else if let Some(array) = value.as_object().filter(|obj| obj.is_array()) {
         let array = JsArray::from_object(array)?;
-        for i in 0..array.length(context)?.min(5) {
-            radii.push(radius(&array.get(i, context)?, context)?);
+        for index in 0..array.length(context)?.min(5) {
+            radii.push(radius(&array.get(index, context)?, context)?);
         }
     } else {
         radii.push(radius(&value, context)?);
     }
-    if !canvas_of(this)?.borrow_mut().round_rect(x, y, w, h, &radii) {
+    if !canvas_of(this)?
+        .borrow_mut()
+        .round_rect(left, top, width, height, &radii)
+    {
         return Err(JsNativeError::range()
             .with_message(
                 "Failed to execute 'roundRect' on 'CanvasRenderingContext2D': invalid radii.",
@@ -339,16 +346,16 @@ fn round_rect(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResu
 }
 
 fn rule(args: &[JsValue], context: &mut Context) -> JsResult<FillRule> {
-    let value = args.iter().find(|v| v.is_string()).cloned();
+    let value = args.iter().find(|val| val.is_string()).cloned();
     Ok(match value {
-        Some(v) if to_rust_string(&v, context)? == "evenodd" => FillRule::EvenOdd,
+        Some(val) if to_rust_string(&val, context)? == "evenodd" => FillRule::EvenOdd,
         _ => FillRule::NonZero,
     })
 }
 
 fn fill(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let rule = rule(args, context)?;
-    apply(this, |c| c.fill(rule))
+    apply(this, |canvas| canvas.fill(rule))
 }
 
 fn stroke(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
@@ -357,27 +364,23 @@ fn stroke(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
 
 fn clip(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let rule = rule(args, context)?;
-    apply(this, |c| c.clip(rule))
-}
-
-fn always_false(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    Ok(JsValue::from(false))
+    apply(this, |canvas| canvas.clip(rule))
 }
 
 fn fill_rect(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     required(args, 4, "fillRect")?;
-    let [x, y, w, h] = nums(args, context)?;
-    apply(this, |c| c.fill_rect(x, y, w, h))
+    let [left, top, width, height] = nums(args, context)?;
+    apply(this, |canvas| canvas.fill_rect(left, top, width, height))
 }
 
 fn stroke_rect(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     required(args, 4, "strokeRect")?;
-    let [x, y, w, h] = nums(args, context)?;
-    apply(this, |c| c.stroke_rect(x, y, w, h))
+    let [left, top, width, height] = nums(args, context)?;
+    apply(this, |canvas| canvas.stroke_rect(left, top, width, height))
 }
 
 fn clear_rect(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     required(args, 4, "clearRect")?;
-    let [x, y, w, h] = nums(args, context)?;
-    apply(this, |c| c.clear_rect(x, y, w, h))
+    let [left, top, width, height] = nums(args, context)?;
+    apply(this, |canvas| canvas.clear_rect(left, top, width, height))
 }

@@ -13,39 +13,39 @@ div{height:30px}b{display:inline-block;width:20.3px;height:8px;background:#0f0}<
 
 struct Row {
     id: &'static str,
-    y: f32,
+    top: f32,
     changes: &'static [(i16, &'static str)],
 }
 
 const AT_1X: [Row; 6] = [
     Row {
         id: "d4",
-        y: 8.0,
+        top: 8.0,
         changes: &[(934, "b4"), (2233, "t4")],
     },
     Row {
         id: "d5",
-        y: 38.0,
+        top: 38.0,
         changes: &[(934, "i5"), (2233, "t5")],
     },
     Row {
         id: "d6",
-        y: 69.0,
+        top: 69.0,
         changes: &[(961, "g6"), (1382, "b6"), (2681, "t6")],
     },
     Row {
         id: "d7",
-        y: 99.0,
+        top: 99.0,
         changes: &[(934, "b7"), (2241, "p7"), (3264, "d7")],
     },
     Row {
         id: "d8",
-        y: 129.0,
+        top: 129.0,
         changes: &[(961, "g8"), (1382, "b8"), (2689, "g8"), (3201, "d8")],
     },
     Row {
         id: "d9",
-        y: 159.0,
+        top: 159.0,
         changes: &[(934, "b9"), (2296, "t9"), (3293, "d9")],
     },
 ];
@@ -53,32 +53,32 @@ const AT_1X: [Row; 6] = [
 const AT_2X: [Row; 6] = [
     Row {
         id: "d4",
-        y: 8.0,
+        top: 8.0,
         changes: &[(966, "b4"), (2265, "t4"), (3243, "d4")],
     },
     Row {
         id: "d5",
-        y: 37.5,
+        top: 37.5,
         changes: &[(966, "i5"), (2265, "t5"), (3243, "d5")],
     },
     Row {
         id: "d6",
-        y: 68.5,
+        top: 68.5,
         changes: &[(961, "g6"), (1414, "b6"), (2713, "t6")],
     },
     Row {
         id: "d7",
-        y: 98.5,
+        top: 98.5,
         changes: &[(966, "b7"), (2273, "p7"), (3296, "d7")],
     },
     Row {
         id: "d8",
-        y: 128.5,
+        top: 128.5,
         changes: &[(961, "g8"), (1414, "b8"), (2721, "g8"), (3201, "d8")],
     },
     Row {
         id: "d9",
-        y: 158.5,
+        top: 158.5,
         changes: &[(966, "b9"), (2296, "t9")],
     },
 ];
@@ -103,42 +103,42 @@ div{height:30px;width:60px}b{display:inline-block;width:20.3px;height:8px;backgr
 const MIXED_1X: [Row; 8] = [
     Row {
         id: "m1",
-        y: 9.0,
+        top: 9.0,
         changes: &[(1434, "b1"), (1729, "p1"), (2304, "b1"), (2796, "m1")],
     },
     Row {
         id: "m2",
-        y: 39.0,
+        top: 39.0,
         changes: &[(934, "b2"), (1601, "g2")],
     },
     Row {
         id: "m3",
-        y: 69.0,
+        top: 69.0,
         changes: &[(934, "b3"), (2296, "m3")],
     },
     Row {
         id: "m4",
-        y: 100.0,
+        top: 100.0,
         changes: &[(934, "b4"), (961, "s4"), (1984, "t4")],
     },
     Row {
         id: "m5",
-        y: 128.0,
+        top: 128.0,
         changes: &[(934, "b5"), (1473, "t5"), (2496, "m5")],
     },
     Row {
         id: "m6",
-        y: 158.0,
+        top: 158.0,
         changes: &[(2299, "b6"), (3585, "t6")],
     },
     Row {
         id: "m7",
-        y: 188.0,
+        top: 188.0,
         changes: &[(934, "b7"), (1473, "t7"), (2496, "m7")],
     },
     Row {
         id: "m8",
-        y: 218.0,
+        top: 218.0,
         changes: &[(1921, "t8"), (1973, "b8"), (3265, "m8")],
     },
 ];
@@ -146,42 +146,42 @@ const MIXED_1X: [Row; 8] = [
 const MIXED_2X: [Row; 8] = [
     Row {
         id: "m1",
-        y: 9.0,
+        top: 9.0,
         changes: &[(1464, "b1"), (1761, "p1"), (2272, "b1"), (2795, "m1")],
     },
     Row {
         id: "m2",
-        y: 39.0,
+        top: 39.0,
         changes: &[(966, "b2"), (1633, "g2"), (2592, "m2")],
     },
     Row {
         id: "m3",
-        y: 69.0,
+        top: 69.0,
         changes: &[(966, "b3"), (2296, "m3")],
     },
     Row {
         id: "m4",
-        y: 100.0,
+        top: 100.0,
         changes: &[(961, "s4"), (1984, "t4"), (2464, "m4")],
     },
     Row {
         id: "m5",
-        y: 128.0,
+        top: 128.0,
         changes: &[(966, "b5"), (1505, "t5"), (2464, "m5")],
     },
     Row {
         id: "m6",
-        y: 158.0,
+        top: 158.0,
         changes: &[(2331, "b6"), (3617, "t6")],
     },
     Row {
         id: "m7",
-        y: 188.0,
+        top: 188.0,
         changes: &[(966, "b7"), (1505, "t7"), (2528, "m7")],
     },
     Row {
         id: "m8",
-        y: 218.0,
+        top: 218.0,
         changes: &[(1921, "t8"), (2005, "b8"), (3297, "m8")],
     },
 ];
@@ -204,9 +204,9 @@ fn open(html: &str, scale: f32) -> Harness<Page<()>> {
     harness
 }
 
-fn hit_id(harness: &Harness<Page<()>>, x: f32, y: f32) -> Option<String> {
+fn hit_id(harness: &Harness<Page<()>>, left: f32, top: f32) -> Option<String> {
     let doc = harness.base();
-    let hit = doc.hit(x, y)?;
+    let hit = doc.hit(left, top)?;
     let mut node = doc.get_node(hit.node_id)?;
     loop {
         if let Some(id) = node.element_data().and_then(|element| element.id.as_ref()) {
@@ -221,15 +221,15 @@ fn check(html: &str, scale: f32, rows: &[Row]) {
     for row in rows {
         let mut before = row.id;
         for &(at, id) in row.changes {
-            for (x, want) in [(at - 1, before), (at, id)] {
-                let px = f32::from(x) / 64.0;
-                let hit = hit_id(&harness, px, row.y);
+            for (subpixel, want) in [(at - 1, before), (at, id)] {
+                let px = f32::from(subpixel) / 64.0;
+                let hit = hit_id(&harness, px, row.top);
                 assert_eq!(
                     hit.as_deref(),
                     Some(want),
                     "{} at ({px}, {}) {scale}x",
                     row.id,
-                    row.y
+                    row.top
                 );
             }
             before = id;

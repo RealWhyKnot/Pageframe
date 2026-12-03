@@ -93,15 +93,15 @@ pub(super) fn init_accessors(proto: &JsObject, context: &mut Context) {
     }
 }
 
-fn read<R>(this: &JsValue, f: impl FnOnce(&DrawState) -> R) -> JsResult<R> {
+fn read<R>(this: &JsValue, read_fn: impl FnOnce(&DrawState) -> R) -> JsResult<R> {
     let canvas = canvas_of(this)?;
     let canvas = canvas.borrow();
-    Ok(f(canvas.state()))
+    Ok(read_fn(canvas.state()))
 }
 
-fn write(this: &JsValue, f: impl FnOnce(&mut Canvas2D)) -> JsResult<JsValue> {
+fn write(this: &JsValue, write_fn: impl FnOnce(&mut Canvas2D)) -> JsResult<JsValue> {
     let canvas = canvas_of(this)?;
-    f(&mut canvas.borrow_mut());
+    write_fn(&mut canvas.borrow_mut());
     Ok(JsValue::undefined())
 }
 
@@ -117,13 +117,16 @@ fn name_of<T: PartialEq + Copy>(table: &[(&'static str, T)], value: T) -> JsValu
     js_str(
         table
             .iter()
-            .find(|(_, v)| *v == value)
-            .map_or("", |(n, _)| n),
+            .find(|(_, entry)| *entry == value)
+            .map_or("", |(entry_name, _)| entry_name),
     )
 }
 
 fn lookup<T: Copy>(table: &[(&str, T)], name: &str) -> Option<T> {
-    table.iter().find(|(n, _)| *n == name).map(|(_, v)| *v)
+    table
+        .iter()
+        .find(|(entry_name, _)| *entry_name == name)
+        .map(|(_, entry)| *entry)
 }
 
 fn paint_value(paint: &Paint, context: &mut Context) -> JsResult<JsValue> {
@@ -148,29 +151,29 @@ fn paint_arg(args: &[JsValue], context: &mut Context) -> JsResult<Option<Paint>>
 }
 
 fn get_fill(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let paint = read(this, |s| s.fill.clone())?;
+    let paint = read(this, |state| state.fill.clone())?;
     paint_value(&paint, context)
 }
 
 fn set_fill(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let paint = paint_arg(args, context)?;
-    write(this, |c| {
+    write(this, |canvas| {
         if let Some(paint) = paint {
-            c.state_mut().fill = paint;
+            canvas.state_mut().fill = paint;
         }
     })
 }
 
 fn get_stroke(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let paint = read(this, |s| s.stroke.clone())?;
+    let paint = read(this, |state| state.stroke.clone())?;
     paint_value(&paint, context)
 }
 
 fn set_stroke(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let paint = paint_arg(args, context)?;
-    write(this, |c| {
+    write(this, |canvas| {
         if let Some(paint) = paint {
-            c.state_mut().stroke = paint;
+            canvas.state_mut().stroke = paint;
         }
     })
 }
@@ -183,15 +186,15 @@ fn set_number(
     apply: fn(&mut DrawState, f64),
 ) -> JsResult<JsValue> {
     let value = number(args, context)?;
-    write(this, |c| {
+    write(this, |canvas| {
         if value.is_finite() && valid(value) {
-            apply(c.state_mut(), value);
+            apply(canvas.state_mut(), value);
         }
     })
 }
 
 fn get_alpha(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    read(this, |s| JsValue::from(s.global_alpha))
+    read(this, |state| JsValue::from(state.global_alpha))
 }
 
 fn set_alpha(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
@@ -199,166 +202,202 @@ fn set_alpha(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResul
         this,
         args,
         context,
-        |v| (0.0..=1.0).contains(&v),
-        |s, v| s.global_alpha = v,
+        |val| (0.0..=1.0).contains(&val),
+        |state, val| state.global_alpha = val,
     )
 }
 
 fn get_composite(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    read(this, |s| js_str(s.composite_name))
+    read(this, |state| js_str(state.composite_name))
 }
 
 fn set_composite(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let name = string(args, context)?;
-    write(this, |c| {
-        c.set_composite(&name);
+    write(this, |canvas| {
+        canvas.set_composite(&name);
     })
 }
 
 fn get_line_width(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    read(this, |s| JsValue::from(s.line_width))
+    read(this, |state| JsValue::from(state.line_width))
 }
 
 fn set_line_width(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    set_number(this, args, context, |v| v > 0.0, |s, v| s.line_width = v)
+    set_number(
+        this,
+        args,
+        context,
+        |val| val > 0.0,
+        |state, val| state.line_width = val,
+    )
 }
 
 fn get_line_cap(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    read(this, |s| name_of(&CAPS, s.line_cap))
+    read(this, |state| name_of(&CAPS, state.line_cap))
 }
 
 fn set_line_cap(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let value = lookup(&CAPS, &string(args, context)?);
-    write(this, |c| {
+    write(this, |canvas| {
         if let Some(cap) = value {
-            c.state_mut().line_cap = cap;
+            canvas.state_mut().line_cap = cap;
         }
     })
 }
 
 fn get_line_join(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    read(this, |s| name_of(&JOINS, s.line_join))
+    read(this, |state| name_of(&JOINS, state.line_join))
 }
 
 fn set_line_join(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let value = lookup(&JOINS, &string(args, context)?);
-    write(this, |c| {
+    write(this, |canvas| {
         if let Some(join) = value {
-            c.state_mut().line_join = join;
+            canvas.state_mut().line_join = join;
         }
     })
 }
 
 fn get_miter(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    read(this, |s| JsValue::from(s.miter_limit))
+    read(this, |state| JsValue::from(state.miter_limit))
 }
 
 fn set_miter(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    set_number(this, args, context, |v| v > 0.0, |s, v| s.miter_limit = v)
+    set_number(
+        this,
+        args,
+        context,
+        |val| val > 0.0,
+        |state, val| state.miter_limit = val,
+    )
 }
 
 fn get_dash_offset(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    read(this, |s| JsValue::from(s.dash_offset))
+    read(this, |state| JsValue::from(state.dash_offset))
 }
 
 fn set_dash_offset(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    set_number(this, args, context, |_| true, |s, v| s.dash_offset = v)
+    set_number(
+        this,
+        args,
+        context,
+        |_| true,
+        |state, val| state.dash_offset = val,
+    )
 }
 
 fn get_font(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    read(this, |s| js_str(&s.font.serialize()))
+    read(this, |state| js_str(&state.font.serialize()))
 }
 
 fn set_font(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let spec = FontSpec::parse(&string(args, context)?);
-    write(this, |c| {
+    write(this, |canvas| {
         if let Some(spec) = spec {
-            c.state_mut().font = spec;
+            canvas.state_mut().font = spec;
         }
     })
 }
 
 fn get_text_align(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    read(this, |s| name_of(&TEXT_ALIGNS, s.text_align))
+    read(this, |state| name_of(&TEXT_ALIGNS, state.text_align))
 }
 
 fn set_text_align(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let value = lookup(&TEXT_ALIGNS, &string(args, context)?);
-    write(this, |c| {
+    write(this, |canvas| {
         if let Some(align) = value {
-            c.state_mut().text_align = align;
+            canvas.state_mut().text_align = align;
         }
     })
 }
 
 fn get_text_baseline(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    read(this, |s| name_of(&TEXT_BASELINES, s.text_baseline))
+    read(this, |state| name_of(&TEXT_BASELINES, state.text_baseline))
 }
 
 fn set_text_baseline(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let value = lookup(&TEXT_BASELINES, &string(args, context)?);
-    write(this, |c| {
+    write(this, |canvas| {
         if let Some(baseline) = value {
-            c.state_mut().text_baseline = baseline;
+            canvas.state_mut().text_baseline = baseline;
         }
     })
 }
 
 fn get_shadow_color(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    read(this, |s| js_str(&s.shadow_color.serialize()))
+    read(this, |state| js_str(&state.shadow_color.serialize()))
 }
 
 fn set_shadow_color(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let color = Rgba::parse(&string(args, context)?);
-    write(this, |c| {
+    write(this, |canvas| {
         if let Some(color) = color {
-            c.state_mut().shadow_color = color;
+            canvas.state_mut().shadow_color = color;
         }
     })
 }
 
 fn get_shadow_blur(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    read(this, |s| JsValue::from(s.shadow_blur))
+    read(this, |state| JsValue::from(state.shadow_blur))
 }
 
 fn set_shadow_blur(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    set_number(this, args, context, |v| v >= 0.0, |s, v| s.shadow_blur = v)
+    set_number(
+        this,
+        args,
+        context,
+        |val| val >= 0.0,
+        |state, val| state.shadow_blur = val,
+    )
 }
 
 fn get_shadow_x(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    read(this, |s| JsValue::from(s.shadow_offset_x))
+    read(this, |state| JsValue::from(state.shadow_offset_x))
 }
 
 fn set_shadow_x(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    set_number(this, args, context, |_| true, |s, v| s.shadow_offset_x = v)
+    set_number(
+        this,
+        args,
+        context,
+        |_| true,
+        |state, val| state.shadow_offset_x = val,
+    )
 }
 
 fn get_shadow_y(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    read(this, |s| JsValue::from(s.shadow_offset_y))
+    read(this, |state| JsValue::from(state.shadow_offset_y))
 }
 
 fn set_shadow_y(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    set_number(this, args, context, |_| true, |s, v| s.shadow_offset_y = v)
+    set_number(
+        this,
+        args,
+        context,
+        |_| true,
+        |state, val| state.shadow_offset_y = val,
+    )
 }
 
 fn get_smoothing(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    read(this, |s| JsValue::from(s.image_smoothing))
+    read(this, |state| JsValue::from(state.image_smoothing))
 }
 
 fn set_smoothing(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     let value = args.first().is_some_and(JsValue::to_boolean);
-    write(this, |c| c.state_mut().image_smoothing = value)
+    write(this, |canvas| canvas.state_mut().image_smoothing = value)
 }
 
 fn get_quality(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    read(this, |s| name_of(&QUALITIES, s.smoothing_quality))
+    read(this, |state| name_of(&QUALITIES, state.smoothing_quality))
 }
 
 fn set_quality(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let value = lookup(&QUALITIES, &string(args, context)?);
-    write(this, |c| {
+    write(this, |canvas| {
         if let Some(quality) = value {
-            c.state_mut().smoothing_quality = quality;
+            canvas.state_mut().smoothing_quality = quality;
         }
     })
 }

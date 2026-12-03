@@ -84,7 +84,7 @@ fn web_consolas() -> Row {
 
 fn rotated_arial() -> Row {
     Row {
-        html: r#"<!doctype html><style>*{margin:0}body{background:white}div{position:absolute;left:8px;top:0;font:18px/24px Arial;transform-origin:0 0;transform:rotate(7deg)}</style><div>Glyph 0123</div>"#.into(),
+        html: r"<!doctype html><style>*{margin:0}body{background:white}div{position:absolute;left:8px;top:0;font:18px/24px Arial;transform-origin:0 0;transform:rotate(7deg)}</style><div>Glyph 0123</div>".into(),
         viewport_width: 120,
         scale: 1,
         top: 0,
@@ -194,7 +194,7 @@ fn render<Renderer: ImageRenderer>(row: &Row) -> Vec<u8> {
                 height,
                 0,
                 0,
-            )
+            );
         },
         width,
         height,
@@ -210,18 +210,18 @@ fn check_row<Renderer: ImageRenderer>(row: &Row) {
         .to_rgba8();
     let mut mismatches = Vec::new();
     let mut worst = 0;
-    for (x, y, pixel) in expected.enumerate_pixels() {
-        let offset =
-            usize::try_from(((row.top * scale + y) * width + x) * 4).expect("row fits the capture");
+    for (column, row_y, pixel) in expected.enumerate_pixels() {
+        let offset = usize::try_from(((row.top * scale + row_y) * width + column) * 4)
+            .expect("row fits the capture");
         let delta = actual[offset..offset + 4]
             .iter()
             .zip(pixel.0)
-            .map(|(&a, e)| a.abs_diff(e))
+            .map(|(&got, want)| got.abs_diff(want))
             .max()
             .unwrap_or(0);
         worst = worst.max(delta);
         if delta > row.slack.level {
-            mismatches.push((x, y, &actual[offset..offset + 4], pixel.0));
+            mismatches.push((column, row_y, &actual[offset..offset + 4], pixel.0));
         }
     }
     assert!(

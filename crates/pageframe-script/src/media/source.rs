@@ -424,7 +424,7 @@ pub(crate) fn sniff_extension(source: &mut dyn ByteSource, url: &Url) -> &'stati
         return extension;
     }
     let path = url.path().to_ascii_lowercase();
-    let extension = path.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
+    let extension = path.rsplit_once('.').map_or("", |(_, ext)| ext);
     match extension {
         "wav" => ".wav",
         "mp3" => ".mp3",
@@ -725,10 +725,12 @@ mod tests {
     const SESSION: &str = "session=1";
 
     fn reply(status: &str, headers: &[(&str, &str)], body: &str) -> String {
-        let lines: String = headers
-            .iter()
-            .map(|(name, value)| format!("{name}: {value}\r\n"))
-            .collect();
+        use std::fmt::Write as _;
+
+        let mut lines = String::new();
+        for (name, value) in headers {
+            let _ = write!(lines, "{name}: {value}\r\n");
+        }
         format!(
             "HTTP/1.1 {status}\r\n{lines}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()

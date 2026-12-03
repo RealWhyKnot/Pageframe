@@ -706,7 +706,7 @@ fn interface_constructor_globals() {
 #[test]
 fn cssom_stylesheet_rules() {
     let doc = doc_from_html(
-        r##"
+        r#"
         <html><head>
             <style id="first">.a { color: red; } @media (min-width: 10px) { .b { margin: 1px } }</style>
         </head><body>
@@ -743,7 +743,7 @@ fn cssom_stylesheet_rules() {
                 document.getElementById("out").textContent = parts.join("|");
             </script>
         </body></html>
-        "##,
+        "#,
     );
     assert_eq!(
         text_of_selector(&doc, "#out"),
@@ -792,7 +792,7 @@ fn cssom_mutations_restyle() {
 #[test]
 fn cssom_font_face_and_keyframes() {
     let doc = doc_from_html(
-        r##"
+        r#"
         <html><head>
             <style id="sheet">
                 @font-face { font-family: "Foo"; src: url(foo.ttf) }
@@ -816,7 +816,7 @@ fn cssom_font_face_and_keyframes() {
                 document.getElementById("out").textContent = parts.join("|");
             </script>
         </body></html>
-        "##,
+        "#,
     );
     assert_eq!(
         text_of_selector(&doc, "#out"),

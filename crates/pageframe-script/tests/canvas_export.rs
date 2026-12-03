@@ -31,7 +31,7 @@ fn decode(url: &str) -> (String, Vec<u8>) {
     (mime, bytes)
 }
 
-const RED_GREEN: &str = r##"
+const RED_GREEN: &str = r#"
 const c = document.createElement("canvas");
 c.width = 4;
 c.height = 2;
@@ -40,7 +40,7 @@ ctx.fillStyle = "rgb(255, 0, 0)";
 ctx.fillRect(0, 0, 2, 2);
 ctx.fillStyle = "rgba(0, 255, 0, 0.5)";
 ctx.fillRect(2, 0, 2, 2);
-"##;
+"#;
 
 #[test]
 fn to_data_url_round_trips_png_pixels() {
@@ -91,7 +91,7 @@ fn to_data_url_encodes_jpeg_over_black_and_webp() {
 #[test]
 fn to_data_url_without_context_and_zero_size() {
     let mut doc = page(
-        r##"
+        r#"
         const blank = document.createElement("canvas");
         blank.width = 3;
         blank.height = 5;
@@ -101,13 +101,13 @@ fn to_data_url_without_context_and_zero_size() {
         __pageframe_send_message(empty.toDataURL());
         empty.getContext("2d");
         __pageframe_send_message(empty.toDataURL("image/jpeg"));
-        "##,
+        "#,
     );
     let messages = settle(&mut doc);
     let (_, bytes) = decode(&messages[0]);
     let image = image::load_from_memory(&bytes).unwrap().to_rgba8();
     assert_eq!(image.dimensions(), (3, 5));
-    assert!(image.pixels().all(|p| p.0 == [0, 0, 0, 0]));
+    assert!(image.pixels().all(|pixel| pixel.0 == [0, 0, 0, 0]));
     assert_eq!(messages[1..], ["data:,", "data:,"]);
 }
 
@@ -150,7 +150,7 @@ fn convert_to_blob_resolves_readable_png_and_jpeg_blobs() {
 #[test]
 fn convert_to_blob_rejects_zero_sized_canvas() {
     let mut doc = page(
-        r##"
+        r#"
         const results = [];
         const report = (e) => {
             results.push(e.name);
@@ -158,7 +158,7 @@ fn convert_to_blob_rejects_zero_sized_canvas() {
         };
         new OffscreenCanvas(0, 10).convertToBlob().catch(report);
         new OffscreenCanvas(10, 0).convertToBlob({ type: "image/jpeg" }).catch(report);
-        "##,
+        "#,
     );
     assert_eq!(settle(&mut doc), ["IndexSizeError,IndexSizeError"]);
 }

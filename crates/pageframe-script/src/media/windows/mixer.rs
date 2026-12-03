@@ -84,12 +84,12 @@ impl AudioQueue {
         let step = self.rate / f64::from(MIX_RATE) * speed;
         let mut mixed = 0;
         for frame in out.as_chunks_mut::<2>().0 {
-            let (Some(a), Some(b)) = (self.frames.front(), self.frames.get(1)) else {
+            let (Some(first), Some(second)) = (self.frames.front(), self.frames.get(1)) else {
                 break;
             };
-            let t = self.cursor.to_f32().unwrap_or(0.0);
-            frame[0] += (a[0] + (b[0] - a[0]) * t) * gain;
-            frame[1] += (a[1] + (b[1] - a[1]) * t) * gain;
+            let frac = self.cursor.to_f32().unwrap_or(0.0);
+            frame[0] += (first[0] + (second[0] - first[0]) * frac) * gain;
+            frame[1] += (first[1] + (second[1] - first[1]) * frac) * gain;
             mixed += 1;
             self.cursor += step;
             while self.cursor >= 1.0 && !self.frames.is_empty() {
@@ -248,12 +248,12 @@ impl Output {
         };
         let count = frames.to_u32().unwrap_or(free).min(free);
         let written = usize::try_from(count).unwrap_or(0) * 2;
-        // SAFETY: GetBuffer returns space for `count` stereo f32 frames, which is filled before ReleaseBuffer.
+        // SAFETY: GetBuffer returns space for `count` stereo f32 frames (`written * 4` bytes), which is filled before ReleaseBuffer.
         unsafe {
             let data = self.render.GetBuffer(count)?;
-            let out = std::slice::from_raw_parts_mut(data.cast::<f32>(), written);
-            for (target, sample) in out.iter_mut().zip(scratch.iter()) {
-                *target = sample.clamp(-1.0, 1.0);
+            let out = std::slice::from_raw_parts_mut(data, written * 4);
+            for (target, sample) in out.as_chunks_mut::<4>().0.iter_mut().zip(scratch.iter()) {
+                *target = sample.clamp(-1.0, 1.0).to_ne_bytes();
             }
             self.render.ReleaseBuffer(count, 0)
         }

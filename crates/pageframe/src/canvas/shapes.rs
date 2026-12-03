@@ -94,8 +94,8 @@ impl Canvas {
         self.line_to(from.x, from.y);
         let arc = Arc::new(center, radii, start, sweep, rotation);
         let transform = self.state.transform;
-        let [a, b, c, d, ..] = transform.as_coeffs();
-        let scale = a.hypot(b).max(c.hypot(d));
+        let [across, down, lean, drop, ..] = transform.as_coeffs();
+        let scale = across.hypot(down).max(lean.hypot(drop));
         let fine = if scale > 0.0 {
             ARC_TOLERANCE / scale
         } else {

@@ -25,9 +25,9 @@ pub(crate) fn render<State: 'static>(harness: &mut Harness<Page<State>>) -> Vec<
     )
 }
 
-pub(crate) fn pixel(buffer: &[u8], x: usize, y: usize) -> [u8; 4] {
+pub(crate) fn pixel(buffer: &[u8], column: usize, row: usize) -> [u8; 4] {
     let width = usize::try_from(WIDTH).expect("test width fits in usize");
-    let start = (y * width + x) * 4;
+    let start = (row * width + column) * 4;
     let mut rgba = [0; 4];
     rgba.copy_from_slice(&buffer[start..start + 4]);
     rgba

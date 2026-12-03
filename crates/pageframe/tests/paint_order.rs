@@ -17,9 +17,9 @@ fn draw(body: &str) -> Vec<u8> {
 
 fn has_ink(buffer: &[u8], rows: std::ops::Range<usize>) -> bool {
     let width = usize::try_from(WIDTH).expect("test width fits in usize");
-    rows.into_iter().any(|y| {
-        (0..width).any(|x| {
-            let [red, green, blue, _] = pixel(buffer, x, y);
+    rows.into_iter().any(|row| {
+        (0..width).any(|column| {
+            let [red, green, blue, _] = pixel(buffer, column, row);
             red < 128 && green < 128 && blue < 128
         })
     })
@@ -250,8 +250,8 @@ fn a_raised_child_clipped_by_two_boxes_that_miss_each_other_is_not_painted() {
          <b style=\"display:block;width:60px;height:20px;background:red;left:-40px;\
          position:relative;z-index:1\"></b></div></div>",
     );
-    for x in [5, 25, 35, 55] {
-        assert_eq!(pixel(&buffer, x, 10), WHITE);
+    for column in [5, 25, 35, 55] {
+        assert_eq!(pixel(&buffer, column, 10), WHITE);
     }
 }
 
@@ -486,7 +486,7 @@ fn a_span_background_keeps_its_height_around_larger_text() {
 #[test]
 fn a_span_background_has_whole_pixel_edges() {
     let buffer = span("aa");
-    let column: Vec<[u8; 4]> = (0..40).map(|y| pixel(&buffer, 4, y)).collect();
+    let column: Vec<[u8; 4]> = (0..40).map(|row| pixel(&buffer, 4, row)).collect();
     assert!(column.contains(&LIME));
     assert!(
         column
@@ -512,8 +512,8 @@ fn a_span_background_has_whole_pixel_edges_at_a_fractional_offset() {
         "<div style=\"padding:0.5px 0 0 0.5px;line-height:40px\">\
          <span style=\"background:#0f0;color:transparent\">aa</span></div>",
     );
-    let column: Vec<[u8; 4]> = (0..40).map(|y| pixel(&buffer, 4, y)).collect();
-    let row: Vec<[u8; 4]> = (0..30).map(|x| pixel(&buffer, x, 20)).collect();
+    let column: Vec<[u8; 4]> = (0..40).map(|row_idx| pixel(&buffer, 4, row_idx)).collect();
+    let row: Vec<[u8; 4]> = (0..30).map(|col_idx| pixel(&buffer, col_idx, 20)).collect();
     assert!(column.contains(&LIME) && row.contains(&LIME));
     assert!(
         column
@@ -527,7 +527,7 @@ fn a_span_background_has_whole_pixel_edges_at_a_fractional_offset() {
 fn a_span_background_stays_on_the_line_around_lowered_text() {
     let lowered = span("<b style=\"font-weight:400;vertical-align:-12px\">a</b>");
     let level = span("<b style=\"font-weight:400\">a</b>");
-    let top = |buffer: &[u8]| (0..40).find(|y| pixel(buffer, 2, *y) == LIME);
+    let top = |buffer: &[u8]| (0..40).find(|row| pixel(buffer, 2, *row) == LIME);
     assert!(top(&level).is_some());
     assert_eq!(top(&lowered), top(&level));
 }

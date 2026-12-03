@@ -87,10 +87,10 @@ impl HostSession {
         };
         let (width, height) = (physical(width, scale), physical(height, scale));
         let viewport = Viewport::new(width, height, narrow(scale), color_scheme);
-        let loaded = loader.load(&source, viewport, false)?;
+        let initial = loader.load(&source, viewport, false)?;
         Ok(Self {
-            doc: loaded.doc,
-            url: loaded.url,
+            doc: initial.doc,
+            url: initial.url,
             loader,
             waker: waker(&shared),
             shared,
@@ -110,10 +110,12 @@ impl HostSession {
         })
     }
 
+    #[must_use]
     pub fn handle(&self) -> HostHandle {
         HostHandle::new(&self.shared)
     }
 
+    #[must_use]
     pub fn document(&self) -> &ScriptDocument {
         &self.doc
     }
@@ -122,14 +124,17 @@ impl HostSession {
         &mut self.doc
     }
 
+    #[must_use]
     pub fn url(&self) -> Option<&Url> {
         self.url.as_ref()
     }
 
+    #[must_use]
     pub fn size(&self) -> (u32, u32) {
         (self.width, self.height)
     }
 
+    #[must_use]
     pub fn scale_factor(&self) -> f64 {
         self.scale
     }
@@ -173,6 +178,7 @@ impl HostSession {
         changed
     }
 
+    #[must_use]
     pub fn is_hidden(&self) -> bool {
         self.hidden
     }
@@ -231,19 +237,27 @@ impl HostSession {
                 }
                 self.apply_viewport();
             }
-            HostInputEvent::PointerMoved { x, y } => {
-                self.pointer.moved(x, y);
+            HostInputEvent::PointerMoved { x: pos_x, y: pos_y } => {
+                self.pointer.moved(pos_x, pos_y);
                 self.pointer_event(UiEvent::PointerMove, MouseEventButton::Main);
             }
-            HostInputEvent::PointerDown { x, y, button } => {
-                if self.pointer.moved(x, y) {
+            HostInputEvent::PointerDown {
+                x: pos_x,
+                y: pos_y,
+                button,
+            } => {
+                if self.pointer.moved(pos_x, pos_y) {
                     self.pointer_event(UiEvent::PointerMove, MouseEventButton::Main);
                 }
                 self.pointer.press(button);
                 self.pointer_event(UiEvent::PointerDown, button);
             }
-            HostInputEvent::PointerUp { x, y, button } => {
-                if self.pointer.moved(x, y) {
+            HostInputEvent::PointerUp {
+                x: pos_x,
+                y: pos_y,
+                button,
+            } => {
+                if self.pointer.moved(pos_x, pos_y) {
                     self.pointer_event(UiEvent::PointerMove, MouseEventButton::Main);
                 }
                 self.pointer.release(button);
@@ -283,6 +297,7 @@ impl HostSession {
         ran || redraw
     }
 
+    #[must_use]
     pub fn next_wake(&self) -> Option<Instant> {
         if self.fresh || self.shared.has_pending() {
             return Some(Instant::now());

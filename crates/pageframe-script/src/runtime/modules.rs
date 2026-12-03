@@ -53,18 +53,15 @@ impl PageframeModuleLoader {
     fn insert(&self, url: Url, module: Module) {
         self.modules.borrow_mut().insert(url, module);
     }
-}
-
-impl ModuleLoader for PageframeModuleLoader {
-    async fn load_imported_module(
-        self: Rc<Self>,
-        referrer: Referrer,
-        request: ModuleRequest,
+    fn load_imported_module_sync(
+        &self,
+        referrer: &Referrer,
+        request: &ModuleRequest,
         context: &RefCell<&mut Context>,
     ) -> JsResult<Module> {
         let specifier = request.specifier().to_std_string_escaped();
         let url = self
-            .resolve_specifier(&referrer, &specifier)
+            .resolve_specifier(referrer, &specifier)
             .ok_or_else(|| {
                 JsError::from(
                     JsNativeError::typ()
@@ -91,15 +88,23 @@ impl ModuleLoader for PageframeModuleLoader {
     }
 }
 
+impl ModuleLoader for PageframeModuleLoader {
+    fn load_imported_module(
+        self: Rc<Self>,
+        referrer: Referrer,
+        request: ModuleRequest,
+        context: &RefCell<&mut Context>,
+    ) -> impl std::future::Future<Output = JsResult<Module>> {
+        std::future::ready(self.load_imported_module_sync(&referrer, &request, context))
+    }
+}
+
 impl ScriptRuntime {
     /// Evaluate an ES module script: parse it, load its imports (via the module
     /// loader), then link and evaluate it. Uncaught errors are logged (but not
     /// propagated), matching [`eval`](Self::eval).
     pub(crate) fn eval_module(&mut self, code: &str, url: Option<&Url>) {
-        let description = url
-            .map(Url::as_str)
-            .unwrap_or("<inline module>")
-            .to_string();
+        let description = url.map_or("<inline module>", Url::as_str).to_string();
         let path = url.map(|url| Path::new(url.as_str()));
         let source = Source::from_reader(code.as_bytes(), path);
 

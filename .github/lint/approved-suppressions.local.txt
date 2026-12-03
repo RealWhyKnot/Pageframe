@@ -1,0 +1,2 @@
+/crates/pageframe/src/host/input.rs clippy::min_ident_chars
+/crates/pageframe/src/host/mod.rs clippy::min_ident_chars

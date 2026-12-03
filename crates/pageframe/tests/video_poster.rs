@@ -92,8 +92,12 @@ fn object_fit_and_position_apply_to_the_poster() {
             )),
         ));
         let buffer = render(&mut harness);
-        for (x, y, expected) in points {
-            assert_eq!(pixel(&buffer, x, y), expected, "{style} at {x},{y}");
+        for (column, row, expected) in points {
+            assert_eq!(
+                pixel(&buffer, column, row),
+                expected,
+                "{style} at {column},{row}"
+            );
         }
     }
 }

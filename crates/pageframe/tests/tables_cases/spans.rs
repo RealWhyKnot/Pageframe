@@ -7,11 +7,11 @@ fn captions_center_blocks_after_the_table_loses_a_column() {
         let buffer = draw(&format!(
             "<style>caption{{background:white;caption-side:{side}}}td{{padding:0;width:10px}}i{{display:block;width:10px}}</style><table style=\"{width}\"><caption><i style=\"width:6px;background:blue\"></i></caption><col style=\"visibility:collapse\"><col><col><tr><td><i></i></td><td><i></i></td><td><i></i></td></tr></table>"
         ));
-        let y = if side == "top" { 5 } else { 19 };
-        assert_eq!(pixel(&buffer, 0, y), WHITE);
-        let x = if side == "top" { 10 } else { 38 };
-        assert_eq!(pixel(&buffer, x, y), BLUE);
-        assert_eq!(pixel(&buffer, x + 6, y), WHITE);
+        let row_idx = if side == "top" { 5 } else { 19 };
+        assert_eq!(pixel(&buffer, 0, row_idx), WHITE);
+        let col_idx = if side == "top" { 10 } else { 38 };
+        assert_eq!(pixel(&buffer, col_idx, row_idx), BLUE);
+        assert_eq!(pixel(&buffer, col_idx + 6, row_idx), WHITE);
     }
 }
 
@@ -446,8 +446,8 @@ fn a_wide_spanning_cell_grows_a_table_past_its_width() {
         &[
             ("d", [0.0, 0.0, 158.0, 34.0]),
             ("d1", [2.0, 2.0, 154.0, 14.0]),
-            ("d2", [2.0, 18.0, 53.640625, 14.0]),
-            ("d3", [57.640625, 18.0, 98.359375, 14.0]),
+            ("d2", [2.0, 18.0, 53.640_625, 14.0]),
+            ("d3", [57.640_625, 18.0, 98.359_375, 14.0]),
         ],
     );
 }
@@ -461,8 +461,8 @@ fn a_wide_spanning_cell_shares_its_width_by_column_width() {
         &[
             ("e", [0.0, 0.0, 158.0, 34.0]),
             ("e1", [2.0, 2.0, 154.0, 14.0]),
-            ("e2", [2.0, 18.0, 53.640625, 14.0]),
-            ("e3", [57.640625, 18.0, 98.359375, 14.0]),
+            ("e2", [2.0, 18.0, 53.640_625, 14.0]),
+            ("e3", [57.640_625, 18.0, 98.359_375, 14.0]),
         ],
     );
 }

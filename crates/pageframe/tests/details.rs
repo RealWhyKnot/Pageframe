@@ -39,12 +39,12 @@ fn frame(harness: &mut Harness<Page<()>>) -> Vec<u8> {
     render(harness)
 }
 
-fn check(buffer: &[u8], x: usize, y: usize, expected: [u8; 3]) {
-    let actual = pixel(buffer, x, y);
+fn check(buffer: &[u8], column: usize, row: usize, expected: [u8; 3]) {
+    let actual = pixel(buffer, column, row);
     assert_eq!(
         [actual[0], actual[1], actual[2]],
         expected,
-        "pixel ({x}, {y})"
+        "pixel ({column}, {row})"
     );
 }
 
@@ -59,12 +59,12 @@ fn marker_ink(buffer: &[u8]) -> (f32, usize) {
     let (width, height) = size();
     let mut area = 0.0;
     let mut right = 0;
-    for y in 0..height {
-        for x in 0..width {
-            let [red, green, _, _] = pixel(buffer, x, y);
+    for row in 0..height {
+        for column in 0..width {
+            let [red, green, _, _] = pixel(buffer, column, row);
             if red == green && red < 255 {
                 area += 1.0 - f32::from(red) / 255.0;
-                right = right.max(x);
+                right = right.max(column);
             }
         }
     }
@@ -73,8 +73,8 @@ fn marker_ink(buffer: &[u8]) -> (f32, usize) {
 
 fn first_red_column(buffer: &[u8]) -> Option<usize> {
     let (width, _) = size();
-    (0..width).find(|x| {
-        let [red, green, _, _] = pixel(buffer, *x, 20);
+    (0..width).find(|column| {
+        let [red, green, _, _] = pixel(buffer, *column, 20);
         red == 255 && green < 30
     })
 }

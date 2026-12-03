@@ -128,13 +128,13 @@ span{display:inline-block;width:5px;height:5px}</style><input value=text><input 
     render_at_ratio(&mut harness, (1, 1), 640);
     assert_close(
         &[tops_of(&mut harness, selectors)],
-        &[[31.0, 67.703125, 94.296875]],
+        &[[31.0, 67.703_125, 94.296_875]],
         "a top-aligned 30.3px box keeps its fraction at 1x",
     );
     render_at_ratio(&mut harness, (7, 4), 640);
     assert_close(
         &[tops_of(&mut harness, selectors)],
-        &[[31.142858, 67.419647, 94.437508]],
+        &[[31.142_858, 67.419_647, 94.437_508]],
         "Chrome keeps line tops in 1/64 device px at 1.75x",
     );
 }

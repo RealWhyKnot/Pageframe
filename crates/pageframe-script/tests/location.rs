@@ -109,7 +109,7 @@ fn replace_swaps_the_current_entry() {
 fn history_push_and_back_restore_state() {
     let mut doc = page(
         "http://127.0.0.1:8123/start",
-        r##"<div id="out"></div><script>
+        r#"<div id="out"></div><script>
             history.pushState({ page: 2 }, "", "/two#a");
             history.replaceState({ page: 3 }, "");
             const pushed = [location.pathname, location.hash, history.state.page, history.length];
@@ -124,7 +124,7 @@ fn history_push_and_back_restore_state() {
                 }, 20);
             });
             history.back();
-        </script>"##,
+        </script>"#,
     );
     assert_eq!(pump(&mut doc), "/two #a 3 2 SecurityError /start null 0");
     assert_eq!(doc.take_js_errors(), Vec::<String>::new());
@@ -173,11 +173,11 @@ fn push_state_only_rewrites_allowed_urls() {
 fn push_state_rejects_credential_changes() {
     let mut doc = page(
         "http://127.0.0.1:8123/start",
-        r##"<div id="out"></div><script>
+        r#"<div id="out"></div><script>
             let error = "";
             try { history.pushState(null, "", "http://user@127.0.0.1:8123/start"); } catch (e) { error = e.name; }
             document.getElementById("out").textContent = error + " " + location.href;
-        </script>"##,
+        </script>"#,
     );
     assert_eq!(pump(&mut doc), "SecurityError http://127.0.0.1:8123/start");
 }

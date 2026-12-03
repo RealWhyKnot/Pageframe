@@ -43,12 +43,17 @@ fn draw(body: &str) -> Vec<u8> {
     render(&mut harness)
 }
 
-fn row(buffer: &[u8], xs: &[usize], y: usize) -> Vec<[u8; 4]> {
-    xs.iter().map(|&x| pixel(buffer, x, y)).collect()
+fn row(buffer: &[u8], columns: &[usize], row_idx: usize) -> Vec<[u8; 4]> {
+    columns
+        .iter()
+        .map(|&col_idx| pixel(buffer, col_idx, row_idx))
+        .collect()
 }
 
-fn column(buffer: &[u8], x: usize, ys: &[usize]) -> Vec<[u8; 4]> {
-    ys.iter().map(|&y| pixel(buffer, x, y)).collect()
+fn column(buffer: &[u8], col_idx: usize, rows: &[usize]) -> Vec<[u8; 4]> {
+    rows.iter()
+        .map(|&row_idx| pixel(buffer, col_idx, row_idx))
+        .collect()
 }
 
 fn check_row_heights(body: &str, expected: &[(&str, f32, f32)]) {

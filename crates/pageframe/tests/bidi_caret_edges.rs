@@ -16,14 +16,17 @@ p{margin:0;width:600px;height:40px;font:20px/40px "Liberation Sans";white-space:
 <p id="l4" dir="rtl">&#x5d0;&#x5d1;&#x5d2; <span class="i" style="direction:ltr">abc <span class="i" style="direction:rtl">&#x5d3;&#x5d4;&#x5d5;</span> def</span> &#x5d6;&#x5d7;&#x5d8;</p>
 </body></html>"#;
 
-fn is_bidi_control(c: char) -> bool {
-    matches!(u32::from(c), 0x200e | 0x200f | 0x202a..=0x202e | 0x2066..=0x2069)
+fn is_bidi_control(ch: char) -> bool {
+    matches!(
+        u32::from(ch),
+        0x200e | 0x200f | 0x202a..=0x202e | 0x2066..=0x2069
+    )
 }
 
 fn caret_neighbours(
     harness: &Harness<Page<()>>,
     line: usize,
-    x: f32,
+    left: f32,
 ) -> (Option<char>, Option<char>) {
     let doc = harness.base();
     let root = doc
@@ -33,16 +36,19 @@ fn caret_neighbours(
         .get_node(root)
         .and_then(|node| node.element_data())
         .and_then(|element| element.inline_layout_data.as_ref())
-        .map(|layout| layout.text.to_string())
+        .map(|layout| layout.text.clone())
         .expect("paragraph has an inline layout");
-    let y = f32::from(u16::try_from(line).expect("small line")) * 40.0 - 20.0;
+    let top = f32::from(u16::try_from(line).expect("small line")) * 40.0 - 20.0;
     let (id, offset) = doc
-        .find_text_position(x, y)
+        .find_text_position(left, top)
         .expect("point hits the paragraph");
     drop(doc);
     assert_eq!(id, root);
-    let before = text[..offset].chars().rev().find(|c| !is_bidi_control(*c));
-    let after = text[offset..].chars().find(|c| !is_bidi_control(*c));
+    let before = text[..offset]
+        .chars()
+        .rev()
+        .find(|ch| !is_bidi_control(*ch));
+    let after = text[offset..].chars().find(|ch| !is_bidi_control(*ch));
     (before, after)
 }
 
@@ -65,11 +71,11 @@ fn carets_at_embedding_and_isolate_edges_land_in_the_base_run_like_chrome() {
         (4, 500.0, Some('\u{5d5}'), Some(' ')),
         (4, 563.0, Some(' '), Some('a')),
     ];
-    for (line, x, before, after) in cases {
+    for (line, left, before, after) in cases {
         assert_eq!(
-            caret_neighbours(&harness, line, x),
+            caret_neighbours(&harness, line, left),
             (before, after),
-            "line {line} at x {x}"
+            "line {line} at x {left}"
         );
     }
 }

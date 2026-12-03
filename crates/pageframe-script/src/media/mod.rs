@@ -516,32 +516,108 @@ impl Container {
     }
 }
 
+const UPDATE_READY: u8 = 1 << 0;
+const UPDATE_LOOPED: u8 = 1 << 1;
+const UPDATE_ENDED: u8 = 1 << 2;
+const UPDATE_DETACHED: u8 = 1 << 3;
+const UPDATE_TIMEUPDATE: u8 = 1 << 4;
+
 struct Update {
     node_id: NodeId,
     metadata: Option<Metadata>,
-    ready: bool,
     frame: Option<(f64, u32, u32, u64)>,
     seeked: Option<u64>,
-    looped: bool,
-    ended: bool,
     error: Option<Failure>,
-    detached: bool,
-    timeupdate: bool,
+    flags: u8,
     time: f64,
 }
 
 impl Update {
+    fn has(&self, flag: u8) -> bool {
+        self.flags & flag != 0
+    }
+
     fn is_empty(&self) -> bool {
         self.metadata.is_none()
-            && !self.ready
             && self.frame.is_none()
             && self.seeked.is_none()
-            && !self.looped
-            && !self.ended
             && self.error.is_none()
-            && !self.detached
-            && !self.timeupdate
+            && self.flags == 0
     }
+}
+
+fn collect_entry(
+    doc: &BaseDocument,
+    node_id: NodeId,
+    entry: &mut Entry,
+    now: Instant,
+) -> (Update, Option<Frame>) {
+    let alive = is_media(doc, node_id);
+    let connected = alive
+        && doc
+            .get_node(node_id)
+            .is_some_and(|node| node.flags.is_in_document());
+    let detached = !alive || (entry.connected && !connected);
+    entry.connected = connected;
+    let shared = &entry.player.shared;
+    let mut inbox = {
+        let mut inbox = shared.inbox();
+        let presented = inbox.presented;
+        let taken = std::mem::take(&mut *inbox);
+        inbox.presented = presented;
+        taken
+    };
+    let (playing, time) = {
+        let timeline = shared.timeline();
+        (timeline.advancing(), timeline.now())
+    };
+    if inbox.ready {
+        entry.ready = true;
+    }
+    if inbox.error.is_some() {
+        entry.failed = true;
+    }
+    let timeupdate = if playing && !entry.failed && !detached {
+        let due = entry.next_timeupdate.is_none_or(|next| now >= next);
+        if due || inbox.seeked.is_some() || inbox.looped {
+            entry.next_timeupdate = Some(now + TIMEUPDATE_INTERVAL);
+        }
+        due && inbox.seeked.is_none() && !inbox.looped
+    } else {
+        entry.next_timeupdate = None;
+        false
+    };
+    let presented = inbox.presented;
+    let next_frame = inbox.frame.take();
+    let frame = next_frame
+        .as_ref()
+        .map(|frame| (frame.media_time, frame.width, frame.height, presented));
+    let mut flags = 0;
+    if inbox.ready {
+        flags |= UPDATE_READY;
+    }
+    if inbox.looped {
+        flags |= UPDATE_LOOPED;
+    }
+    if inbox.ended {
+        flags |= UPDATE_ENDED;
+    }
+    if detached {
+        flags |= UPDATE_DETACHED;
+    }
+    if timeupdate {
+        flags |= UPDATE_TIMEUPDATE;
+    }
+    let update = Update {
+        node_id,
+        metadata: inbox.metadata,
+        frame,
+        seeked: inbox.seeked,
+        error: inbox.error,
+        flags,
+        time,
+    };
+    (update, next_frame)
 }
 
 fn collect(ctx: &DomCtx) -> (Vec<Update>, bool) {
@@ -553,63 +629,14 @@ fn collect(ctx: &DomCtx) -> (Vec<Update>, bool) {
         let mut state = ctx.state.borrow_mut();
         let now = state.clock.now();
         for (&node_id, entry) in &mut state.media.entries {
-            let alive = is_media(&doc, node_id);
-            let connected = alive
-                && doc
-                    .get_node(node_id)
-                    .is_some_and(|node| node.flags.is_in_document());
-            let detached = !alive || (entry.connected && !connected);
-            entry.connected = connected;
-            let shared = &entry.player.shared;
-            let mut inbox = {
-                let mut inbox = shared.inbox();
-                let presented = inbox.presented;
-                let taken = std::mem::take(&mut *inbox);
-                inbox.presented = presented;
-                taken
-            };
-            let (playing, time) = {
-                let timeline = shared.timeline();
-                (timeline.advancing(), timeline.now())
-            };
-            if inbox.ready {
-                entry.ready = true;
-            }
-            if inbox.error.is_some() {
-                entry.failed = true;
-            }
-            let timeupdate = if playing && !entry.failed && !detached {
-                let due = entry.next_timeupdate.is_none_or(|next| now >= next);
-                if due || inbox.seeked.is_some() || inbox.looped {
-                    entry.next_timeupdate = Some(now + TIMEUPDATE_INTERVAL);
-                }
-                due && inbox.seeked.is_none() && !inbox.looped
-            } else {
-                entry.next_timeupdate = None;
-                false
-            };
-            let presented = inbox.presented;
-            let frame = inbox.frame.take().map(|frame| {
-                let info = (frame.media_time, frame.width, frame.height, presented);
+            let (update, frame) = collect_entry(&doc, node_id, entry, now);
+            if let Some(frame) = frame {
                 frames.push((node_id, frame));
-                info
-            });
-            if detached {
+            }
+            if update.has(UPDATE_DETACHED) {
                 dropped.push(node_id);
             }
-            updates.push(Update {
-                node_id,
-                metadata: inbox.metadata,
-                ready: inbox.ready,
-                frame,
-                seeked: inbox.seeked,
-                looped: inbox.looped,
-                ended: inbox.ended,
-                error: inbox.error,
-                detached,
-                timeupdate,
-                time,
-            });
+            updates.push(update);
         }
     }
     let redraw = !frames.is_empty();
@@ -649,7 +676,7 @@ fn count(value: u64) -> JsValue {
     JsValue::from(u32::try_from(value).map_or(f64::from(u32::MAX), f64::from))
 }
 
-fn update_object(update: Update, context: &mut Context) -> JsObject {
+fn update_object(update: &Update, context: &mut Context) -> JsObject {
     let object = JsObject::with_object_proto(context.intrinsics());
     if let Some(metadata) = update.metadata {
         let value = JsObject::with_object_proto(context.intrinsics());
@@ -675,7 +702,7 @@ fn update_object(update: Update, context: &mut Context) -> JsObject {
         );
         set(&object, "metadata", value.into(), context);
     }
-    if update.ready {
+    if update.has(UPDATE_READY) {
         set(&object, "ready", JsValue::from(true), context);
     }
     if let Some((media_time, width, height, presented)) = update.frame {
@@ -689,22 +716,22 @@ fn update_object(update: Update, context: &mut Context) -> JsObject {
     if let Some(serial) = update.seeked {
         set(&object, "seeked", count(serial), context);
     }
-    if update.looped {
+    if update.has(UPDATE_LOOPED) {
         set(&object, "looped", JsValue::from(true), context);
     }
-    if update.ended {
+    if update.has(UPDATE_ENDED) {
         set(&object, "ended", JsValue::from(true), context);
     }
-    if let Some(error) = update.error {
+    if let Some(error) = &update.error {
         let value = JsObject::with_object_proto(context.intrinsics());
         set(&value, "code", JsValue::from(error.code), context);
         set(&value, "message", js_str(&error.message), context);
         set(&object, "error", value.into(), context);
     }
-    if update.detached {
+    if update.has(UPDATE_DETACHED) {
         set(&object, "detached", JsValue::from(true), context);
     }
-    if update.timeupdate {
+    if update.has(UPDATE_TIMEUPDATE) {
         set(&object, "timeupdate", JsValue::from(true), context);
     }
     set(&object, "time", JsValue::from(update.time), context);
@@ -738,7 +765,7 @@ pub(crate) fn deliver(ctx: &DomCtx, context: &mut Context) -> (bool, bool) {
     }
     for update in updates {
         let element = node_wrapper(ctx, update.node_id, context);
-        let update = update_object(update, context);
+        let update = update_object(&update, context);
         if let Err(error) = listener.call(
             &JsValue::undefined(),
             &[element.into(), update.into()],
@@ -763,7 +790,7 @@ mod tests {
     use pageframe_html::DocumentHtmlParser;
     use url::Url;
 
-    use super::{collect, scan};
+    use super::{UPDATE_ENDED, collect, scan};
     use crate::fetch::DefaultScriptFetcher;
     use crate::runtime::ScriptRuntime;
 
@@ -837,7 +864,7 @@ mod tests {
             let state = runtime.ctx.state.borrow();
             let entry = state.media.entries.get(&node).unwrap();
             assert_eq!(entry.player.shared.inbox().presented, 0);
-            if updates.iter().any(|update| update.ended) {
+            if updates.iter().any(|update| update.has(UPDATE_ENDED)) {
                 assert!((0.75..0.9).contains(&entry.player.shared.timeline().now()));
                 break;
             }

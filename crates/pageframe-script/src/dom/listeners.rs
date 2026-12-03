@@ -199,7 +199,7 @@ pub(crate) fn own_data_handler(
         .get(js_string!("getOwnPropertyDescriptor"), context)
         .ok()?
         .as_object()
-        .filter(|describe| describe.is_callable())?;
+        .filter(JsObject::is_callable)?;
     let descriptor = describe
         .call(
             &constructor.into(),
@@ -218,7 +218,7 @@ pub(crate) fn own_data_handler(
         .get(js_string!("value"), context)
         .ok()?
         .as_object()
-        .filter(|handler| handler.is_callable())
+        .filter(JsObject::is_callable)
 }
 
 pub(crate) fn cancel_if_false(result: &JsValue, event: &JsObject, context: &mut Context) {
@@ -228,7 +228,7 @@ pub(crate) fn cancel_if_false(result: &JsValue, event: &JsObject, context: &mut 
     let Ok(prevent) = event.get(js_string!("preventDefault"), context) else {
         return;
     };
-    if let Some(prevent) = prevent.as_object().filter(|prevent| prevent.is_callable()) {
+    if let Some(prevent) = prevent.as_object().filter(JsObject::is_callable) {
         let _ = prevent.call(&event.clone().into(), &[], context);
     }
 }

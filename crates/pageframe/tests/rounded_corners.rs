@@ -32,9 +32,12 @@ fn a_round_corner_has_chromes_edge_pixels() {
         ((3, 1), 255),
         ((3, 3), 0),
     ];
-    for ((x, y), red) in chrome {
-        let found = pixel(&buffer, x, y)[0];
-        assert!(near(found, red), "({x},{y}) is {found}, Chrome has {red}");
+    for ((column, row), red) in chrome {
+        let found = pixel(&buffer, column, row)[0];
+        assert!(
+            near(found, red),
+            "({column},{row}) is {found}, Chrome has {red}"
+        );
     }
 }
 
@@ -54,12 +57,12 @@ fn a_round_border_matches_chrome_inside_and_out() {
         ((2, 4), [0, 199, 56]),
         ((3, 3), [0, 255, 0]),
     ];
-    for ((x, y), expected) in chrome {
-        let found = pixel(&buffer, x, y);
+    for ((column, row), expected) in chrome {
+        let found = pixel(&buffer, column, row);
         for channel in 0..3 {
             assert!(
                 near(found[channel], expected[channel]),
-                "({x},{y}) is {found:?}, Chrome has {expected:?}"
+                "({column},{row}) is {found:?}, Chrome has {expected:?}"
             );
         }
     }
@@ -70,9 +73,9 @@ fn a_block_keeps_its_fill_inside_an_opaque_round_border() {
     let block = page(
         "<div style='border:2px solid blue;background:lime;border-radius:6px;width:40px;height:18px'></div>",
     );
-    for (x, y) in [(3, 0), (1, 1), (0, 3), (0, 4)] {
-        let [red, green, ..] = pixel(&block, x, y);
-        assert!(red.abs_diff(green) <= 2, "({x},{y}) shows the fill");
+    for (column, row) in [(3, 0), (1, 1), (0, 3), (0, 4)] {
+        let [red, green, ..] = pixel(&block, column, row);
+        assert!(red.abs_diff(green) <= 2, "({column},{row}) shows the fill");
     }
 
     let sheer = page(
@@ -87,9 +90,12 @@ fn a_clip_path_circle_has_chromes_edge_pixels() {
     let buffer =
         page("<div style='background:#0a0;width:60px;height:60px;clip-path:circle(30px)'></div>");
     let chrome = [176, 121, 97, 75, 53, 31, 9];
-    for (x, red) in (23..).zip(chrome) {
-        let found = pixel(&buffer, x, 0)[0];
-        assert!(near(found, red), "({x},0) is {found}, Chrome has {red}");
+    for (column, red) in (23..).zip(chrome) {
+        let found = pixel(&buffer, column, 0)[0];
+        assert!(
+            near(found, red),
+            "({column},0) is {found}, Chrome has {red}"
+        );
     }
 }
 
@@ -99,9 +105,12 @@ fn a_clip_path_inset_round_has_chromes_edge_pixels() {
         "<div style='background:#0a0;width:60px;height:60px;clip-path:inset(0 round 12px)'></div>",
     );
     let chrome = [240, 161, 79, 39, 13];
-    for (x, red) in (7..).zip(chrome) {
-        let found = pixel(&buffer, x, 0)[0];
-        assert!(near(found, red), "({x},0) is {found}, Chrome has {red}");
+    for (column, red) in (7..).zip(chrome) {
+        let found = pixel(&buffer, column, 0)[0];
+        assert!(
+            near(found, red),
+            "({column},0) is {found}, Chrome has {red}"
+        );
     }
 }
 
@@ -119,9 +128,12 @@ fn a_dashed_round_border_spaces_its_dashes_like_chromes() {
         (23, 63),
         (27, 127),
     ];
-    for (x, green) in chrome {
-        let found = pixel(&buffer, x, 1)[1];
-        assert!(near(found, green), "({x},1) is {found}, Chrome has {green}");
+    for (column, green) in chrome {
+        let found = pixel(&buffer, column, 1)[1];
+        assert!(
+            near(found, green),
+            "({column},1) is {found}, Chrome has {green}"
+        );
     }
 }
 
@@ -130,7 +142,7 @@ fn a_dashed_round_border_too_short_for_two_dashes_is_solid() {
     let buffer = page(
         "<div style='background:lime;width:2px;height:2px;border:2px dashed blue;border-radius:3px'></div>",
     );
-    for (x, y) in [
+    for (column, row) in [
         (2, 1),
         (3, 1),
         (1, 2),
@@ -142,8 +154,11 @@ fn a_dashed_round_border_too_short_for_two_dashes_is_solid() {
         (1, 4),
         (4, 4),
     ] {
-        let [red, green, blue, _] = pixel(&buffer, x, y);
-        assert!(red < 30 && green < 30 && blue > 225, "({x},{y}) is blue");
+        let [red, green, blue, _] = pixel(&buffer, column, row);
+        assert!(
+            red < 30 && green < 30 && blue > 225,
+            "({column},{row}) is blue"
+        );
     }
 }
 
@@ -160,13 +175,13 @@ fn a_short_dashed_round_border_is_dashed_at_double_scale_like_chromes() {
         ((7, 2), [0, 0, 255]),
         ((2, 7), [0, 0, 255]),
     ];
-    for ((x, y), expected) in chrome {
-        let start = (y * width + x) * 4;
+    for ((column, row), expected) in chrome {
+        let start = (row * width + column) * 4;
         let found = &buffer[start..start + 3];
         for channel in 0..3 {
             assert!(
                 near(found[channel], expected[channel]),
-                "({x},{y}) is {found:?}, Chrome has {expected:?}"
+                "({column},{row}) is {found:?}, Chrome has {expected:?}"
             );
         }
     }

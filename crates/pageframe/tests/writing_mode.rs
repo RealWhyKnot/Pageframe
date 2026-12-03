@@ -1,5 +1,7 @@
 mod support;
 
+use std::fmt::Write as _;
+
 use pageframe::{App, Page};
 use pageframe_test_harness::Harness;
 use support::{open, pixel, render};
@@ -312,8 +314,8 @@ fn atomic_inlines_centre_on_the_vertical_baseline_like_chrome() {
         ("d8", [156.15625, 18.0]),
         ("b8", [164.15625, 10.0]),
     ] {
-        let [x, _, width, _] = rect(&harness, id);
-        assert_eq!([x, width], expected, "{id}");
+        let [left, _, width, _] = rect(&harness, id);
+        assert_eq!([left, width], expected, "{id}");
     }
 }
 
@@ -364,14 +366,14 @@ fn vertical_spans_report_rotated_rects_and_hits_like_chrome() {
             ours.x,
             ours.width
         );
-        let (x, y) = point;
+        let (point_left, point_top) = point;
         assert_eq!(
-            doc.hit(x, y).map(|hit| hit.node_id),
+            doc.hit(point_left, point_top).map(|hit| hit.node_id),
             Some(id_of(span)),
             "{span}"
         );
         assert_eq!(
-            doc.find_text_position(x, y),
+            doc.find_text_position(point_left, point_top),
             Some((id_of(root), offset)),
             "{span}"
         );
@@ -382,7 +384,8 @@ fn vertical_spans_report_rotated_rects_and_hits_like_chrome() {
 fn absolute_boxes_keep_their_static_line_in_vertical_text_like_chrome() {
     let rl = "writing-mode:vertical-rl";
     let lr = "writing-mode:vertical-lr";
-    let rows: String = [
+    let mut rows = String::new();
+    for (id, style, tail) in [
         (
             "d1",
             rl,
@@ -406,10 +409,12 @@ fn absolute_boxes_keep_their_static_line_in_vertical_text_like_chrome() {
             "writing-mode:vertical-lr;align-content:end;width:80px",
             " ccc ddd<b id=\"a10\"></b> eee",
         ),
-    ]
-    .iter()
-    .map(|(id, style, tail)| format!("<div id=\"{id}\" style=\"{style}\">aaa bbb{tail}</div>"))
-    .collect();
+    ] {
+        let _ = write!(
+            rows,
+            "<div id=\"{id}\" style=\"{style}\">aaa bbb{tail}</div>"
+        );
+    }
     let html = format!(
         "<html><head><style>html,body{{margin:0;font:16px/20px Arial}}\
          div{{float:left;margin:10px;height:120px;border:2px solid #999;padding:3px 5px;\
@@ -528,16 +533,14 @@ fn upright_cjk_glyphs_start_where_chrome_puts_them() {
         ("Malgun Gothic", "あ", "40px", 42),
         ("Malgun Gothic", "漢", "40.75px", 43),
     ];
-    let boxes: String = cases
-        .iter()
-        .enumerate()
-        .map(|(index, (font, glyph, top, _))| {
-            format!(
-                "<div style=\"left:{}px;top:{top};font-family:'{font}'\">{glyph}</div>",
-                2 + 17 * index
-            )
-        })
-        .collect();
+    let mut boxes = String::new();
+    for (index, (font, glyph, top, _)) in cases.iter().enumerate() {
+        let _ = write!(
+            boxes,
+            "<div style=\"left:{}px;top:{top};font-family:'{font}'\">{glyph}</div>",
+            2 + 17 * index
+        );
+    }
     for mode in ["vertical-rl", "vertical-lr"] {
         let html = format!(
             "<!doctype html><meta charset=utf-8><style>html,body{{margin:0;background:#fff;\

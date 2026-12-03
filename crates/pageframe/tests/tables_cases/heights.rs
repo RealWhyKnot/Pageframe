@@ -88,8 +88,8 @@ fn two_body_sections_share_spare_height_in_proportion() {
         &[
             ("d", 0.0, 122.0),
             ("d1", 1.0, 12.0),
-            ("d2", 13.0, 29.453125),
-            ("d3", 42.453125, 78.546875),
+            ("d2", 13.0, 29.453_125),
+            ("d3", 42.453_125, 78.546_875),
         ],
     );
 }
@@ -116,8 +116,8 @@ fn a_table_max_height_limits_spare_row_height() {
          <tr><td id=\"h2\"><i style=\"height:30px\"></i></td></tr></table>",
         &[
             ("h", 0.0, 80.0),
-            ("h1", 1.0, 21.265625),
-            ("h2", 22.265625, 56.734375),
+            ("h1", 1.0, 21.265_625),
+            ("h2", 22.265_625, 56.734_375),
         ],
     );
 }
@@ -130,8 +130,8 @@ fn table_padding_and_borders_are_outside_spare_row_height() {
          <tr><td id=\"k2\"><i style=\"height:30px\"></i></td></tr></table>",
         &[
             ("k", 0.0, 122.0),
-            ("k1", 9.0, 30.328125),
-            ("k2", 39.328125, 73.671875),
+            ("k1", 9.0, 30.328_125),
+            ("k2", 39.328_125, 73.671_875),
         ],
     );
 }
@@ -273,8 +273,8 @@ fn a_percent_header_without_a_body_uses_its_section_height() {
          <tr><td id=\"g2\"><i style=\"height:10px\"></i></td></tr></tfoot></table>",
         &[
             ("g", 0.0, 122.0),
-            ("g1", 1.0, 17.140625),
-            ("g2", 18.140625, 102.859375),
+            ("g1", 1.0, 17.140_625),
+            ("g2", 18.140_625, 102.859_375),
         ],
     );
 }
@@ -311,8 +311,8 @@ fn overflowing_percent_rows_scale_their_growth_above_minimum() {
          <tr><td id=\"d3\"><i style=\"height:10px\"></i></td></tr></table>",
         &[
             ("d", 0.0, 122.0),
-            ("d1", 1.0, 86.265625),
-            ("d2", 87.265625, 21.734375),
+            ("d1", 1.0, 86.265_625),
+            ("d2", 87.265_625, 21.734_375),
             ("d3", 109.0, 12.0),
         ],
     );
@@ -340,8 +340,8 @@ fn overflowing_percent_rows_leave_room_for_border_spacing() {
          <tr><td id=\"b2\" style=\"height:70%\"></td></tr></table>",
         &[
             ("b", 0.0, 100.0),
-            ("b1", 4.0, 61.515625),
-            ("b2", 69.515625, 26.484375),
+            ("b1", 4.0, 61.515_625),
+            ("b2", 69.515_625, 26.484_375),
         ],
     );
 }
@@ -376,8 +376,8 @@ fn body_sections_share_spare_height_including_their_spacing() {
          <tr><td id=\"d4\"><i style=\"height:20px\"></i></td></tr></tbody></table>",
         &[
             ("d", 0.0, 100.0),
-            ("d1", 4.0, 8.953125),
-            ("d2", 16.953125, 22.890625),
+            ("d1", 4.0, 8.953_125),
+            ("d2", 16.953_125, 22.890_625),
             ("d3", 43.84375, 24.15625),
             ("d4", 72.0, 24.0),
         ],

@@ -120,15 +120,15 @@ fn source_canvas(value: &JsValue, context: &mut Context) -> JsResult<Rc<RefCell<
             ctx.doc
                 .borrow()
                 .get_node(*id)
-                .and_then(|n| n.element_data())
-                .is_some_and(|e| e.name.local == local_name!("canvas"))
+                .and_then(|node| node.element_data())
+                .is_some_and(|elem| elem.name.local == local_name!("canvas"))
         })
         .ok_or_else(|| JsNativeError::typ().with_message("Illegal invocation"))?;
     if let Some((_, canvas)) = ctx.state.borrow().canvas.contexts.get(&node_id) {
         return Ok(Rc::clone(canvas));
     }
-    let (w, h) = bitmap_size(&ctx, node_id);
-    Ok(Rc::new(RefCell::new(Canvas2D::new(w, h))))
+    let (width, height) = bitmap_size(&ctx, node_id);
+    Ok(Rc::new(RefCell::new(Canvas2D::new(width, height))))
 }
 
 fn encode_args(

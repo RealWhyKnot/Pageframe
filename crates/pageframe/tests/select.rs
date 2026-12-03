@@ -1,5 +1,7 @@
 mod support;
 
+use std::fmt::Write as _;
+
 use pageframe::{App, Page};
 use pageframe_test_harness::Harness;
 use support::{open, pixel, render};
@@ -112,11 +114,11 @@ fn grouped_options_count_as_options() {
 fn closed_select_paints_its_arrow_and_only_the_selected_text() {
     let mut harness = open(App::new((), PAGE));
     let buffer = render(&mut harness);
-    let dark = |x: usize, y: usize| pixel(&buffer, x, y)[0] < 80;
-    let arrow = (83..93).flat_map(|x| (6..13).map(move |y| (x, y)));
-    assert!(arrow.filter(|&(x, y)| dark(x, y)).count() >= 8);
-    let text = (4..80).flat_map(|x| (2..17).map(move |y| (x, y)));
-    assert!(text.filter(|&(x, y)| dark(x, y)).count() >= 20);
+    let dark = |column: usize, row: usize| pixel(&buffer, column, row)[0] < 80;
+    let arrow = (83..93).flat_map(|column| (6..13).map(move |row| (column, row)));
+    assert!(arrow.filter(|&(column, row)| dark(column, row)).count() >= 8);
+    let text = (4..80).flat_map(|column| (2..17).map(move |row| (column, row)));
+    assert!(text.filter(|&(column, row)| dark(column, row)).count() >= 20);
     harness
         .doc
         .ui()
@@ -124,7 +126,11 @@ fn closed_select_paints_its_arrow_and_only_the_selected_text() {
         .set_text("Pear");
     harness.pump();
     let after = render(&mut harness);
-    let changed = after.iter().zip(&buffer).filter(|(a, b)| a != b).count();
+    let changed = after
+        .iter()
+        .zip(&buffer)
+        .filter(|(after_px, before_px)| after_px != before_px)
+        .count();
     assert_eq!(changed, 0);
 }
 
@@ -144,9 +150,10 @@ fn empty_selects_keep_one_line() {
 #[test]
 fn oversized_options_stay_inside_a_sized_select() {
     let mut harness = open(App::new((), PAGE));
-    let rows: String = (0..2_000)
-        .map(|index| format!("<option>Row {index}</option>"))
-        .collect();
+    let mut rows = String::new();
+    for index in 0..2_000 {
+        let _ = write!(rows, "<option>Row {index}</option>");
+    }
     let html = format!("<option>{}</option>{rows}", "W".repeat(20_000));
     harness.doc.ui().select("#narrow").set_html(&html);
     harness.pump();
@@ -194,18 +201,26 @@ fn closed_select_draws_chromes_rounded_frame_and_thin_arrow_at_2x() {
     let page = "<!doctype html><style>body{margin:0}</style>\
 <select style=\"width:100px;margin:4px\"><option>a</option></select>";
     let (grey, width) = grey_at_double_scale(page);
-    let at = |x: usize, y: usize| grey[y * width + x];
-    for (x, y) in [(8, 8), (9, 8), (10, 8), (8, 9), (8, 10)] {
-        assert!(at(x, y) > 240, "corner pixel {x},{y} is {}", at(x, y));
+    let at = |column: usize, row: usize| grey[row * width + column];
+    for (column, row) in [(8, 8), (9, 8), (10, 8), (8, 9), (8, 10)] {
+        assert!(
+            at(column, row) > 240,
+            "corner pixel {column},{row} is {}",
+            at(column, row)
+        );
     }
-    for (x, y) in [(11, 8), (9, 9), (8, 11)] {
-        assert!(at(x, y) < 140, "border pixel {x},{y} is {}", at(x, y));
+    for (column, row) in [(11, 8), (9, 9), (8, 11)] {
+        assert!(
+            at(column, row) < 140,
+            "border pixel {column},{row} is {}",
+            at(column, row)
+        );
     }
     let mut ink = Vec::new();
-    for y in 12..44 {
-        for x in 150..204 {
-            if at(x, y) < 247 {
-                ink.push((x, y, f32::from(255 - at(x, y)) / 255.0));
+    for row in 12..44 {
+        for column in 150..204 {
+            if at(column, row) < 247 {
+                ink.push((column, row, f32::from(255 - at(column, row)) / 255.0));
             }
         }
     }
@@ -230,8 +245,8 @@ fn right_to_left_select_draws_its_arrow_on_the_left_like_chrome() {
 <select dir=rtl style=\"width:100px;margin:4px\"><option>a</option></select>";
     let (grey, width) = grey_at_double_scale(page);
     let ink: Vec<(usize, usize)> = (12..42)
-        .flat_map(|y| (12..80).map(move |x| (x, y)))
-        .filter(|&(x, y)| grey[y * width + x] < 247)
+        .flat_map(|row| (12..80).map(move |column| (column, row)))
+        .filter(|&(column, row)| grey[row * width + column] < 247)
         .collect();
     let columns = ink.iter().map(|point| point.0);
     let rows = ink.iter().map(|point| point.1);

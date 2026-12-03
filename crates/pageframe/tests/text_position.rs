@@ -16,16 +16,16 @@ fn clicks_in_centred_text_find_the_line_under_them_like_chrome() {
     harness.pump();
     let doc = harness.base();
     let root = doc.query_selector_all("#d").expect("selector is valid")[0];
-    for (x, y, offset) in [
+    for (left, top, offset) in [
         (10.0, 40.0, 1),
         (10.0, 55.0, 5),
         (10.0, 65.0, 5),
         (20.0, 55.0, 6),
     ] {
         assert_eq!(
-            doc.find_text_position(x, y),
+            doc.find_text_position(left, top),
             Some((root, offset)),
-            "{x},{y}"
+            "{left},{top}"
         );
     }
 }
@@ -45,7 +45,7 @@ fn clicks_on_and_around_moved_spans_find_the_offsets_chrome_reports() {
     let doc = harness.base();
     let first = doc.query_selector_all("#d1").expect("selector is valid")[0];
     let second = doc.query_selector_all("#d2").expect("selector is valid")[0];
-    for (x, y, root, offset) in [
+    for (left, top, root, offset) in [
         (50.25, 24.25, first, 3),
         (30.25, 4.25, first, 2),
         (62.25, 4.25, first, 9),
@@ -57,9 +57,9 @@ fn clicks_on_and_around_moved_spans_find_the_offsets_chrome_reports() {
         (14.25, 60.25, second, 3),
     ] {
         assert_eq!(
-            doc.find_text_position(x, y),
+            doc.find_text_position(left, top),
             Some((root, offset)),
-            "{x},{y}"
+            "{left},{top}"
         );
     }
 }
@@ -77,7 +77,7 @@ fn clicks_on_vertical_lr_lines_find_the_offsets_chrome_reports() {
     harness.pump();
     let doc = harness.base();
     let root = doc.query_selector_all("#d1").expect("selector is valid")[0];
-    for (x, y, offset) in [
+    for (left, top, offset) in [
         (2.25, 24.25, 3),
         (20.25, 14.25, 9),
         (56.25, 14.25, 19),
@@ -87,9 +87,9 @@ fn clicks_on_vertical_lr_lines_find_the_offsets_chrome_reports() {
         (36.25, 34.25, 16),
     ] {
         assert_eq!(
-            doc.find_text_position(x, y),
+            doc.find_text_position(left, top),
             Some((root, offset)),
-            "{x},{y}"
+            "{left},{top}"
         );
     }
 }
@@ -105,7 +105,7 @@ fn clicks_past_a_wrapped_line_land_before_its_trailing_space_like_chrome() {
     harness.pump();
     let doc = harness.base();
     let root = doc.query_selector_all("#d1").expect("selector is valid")[0];
-    for (x, y, offset) in [
+    for (left, top, offset) in [
         (32.25, 4.25, 4),
         (50.25, 4.25, 4),
         (50.25, 20.25, 9),
@@ -113,9 +113,9 @@ fn clicks_past_a_wrapped_line_land_before_its_trailing_space_like_chrome() {
         (2.25, 4.25, 0),
     ] {
         assert_eq!(
-            doc.find_text_position(x, y),
+            doc.find_text_position(left, top),
             Some((root, offset)),
-            "{x},{y}"
+            "{left},{top}"
         );
     }
 }
@@ -134,15 +134,15 @@ fn clicks_past_rtl_and_shifted_wrapped_lines_land_before_the_trailing_space_like
     let doc = harness.base();
     let rtl = doc.query_selector_all("#d1").expect("selector is valid")[0];
     let shifted = doc.query_selector_all("#d2").expect("selector is valid")[0];
-    for (x, y, root, offset) in [
+    for (left, top, root, offset) in [
         (0.25, 4.25, rtl, 9),
         (56.25, 64.25, shifted, 7),
         (56.25, 80.25, shifted, 12),
     ] {
         let found = doc
-            .find_text_position(x, y)
+            .find_text_position(left, top)
             .map(|(node, byte)| (node, byte_chars(&doc, node, byte)));
-        assert_eq!(found, Some((root, offset)), "{x},{y}");
+        assert_eq!(found, Some((root, offset)), "{left},{top}");
     }
     drop(doc);
 }
@@ -161,7 +161,7 @@ fn clicks_outside_wrapped_text_find_the_offsets_chrome_reports() {
     let doc = harness.base();
     let anywhere = doc.query_selector_all("#d1").expect("selector is valid")[0];
     let preserved = doc.query_selector_all("#d2").expect("selector is valid")[0];
-    for (x, y, root, offset) in [
+    for (left, top, root, offset) in [
         (100.25, 20.25, anywhere, 15),
         (100.25, 44.25, anywhere, 22),
         (64.25, 64.25, preserved, 11),
@@ -170,9 +170,9 @@ fn clicks_outside_wrapped_text_find_the_offsets_chrome_reports() {
         (300.25, 10.25, anywhere, 8),
     ] {
         let found = doc
-            .find_text_position(x, y)
+            .find_text_position(left, top)
             .map(|(node, byte)| (node, byte_chars(&doc, node, byte)));
-        assert_eq!(found, Some((root, offset)), "{x},{y}");
+        assert_eq!(found, Some((root, offset)), "{left},{top}");
     }
     drop(doc);
 }
@@ -190,16 +190,16 @@ fn clicks_below_vertical_lr_text_find_the_offsets_chrome_reports() {
     harness.pump();
     let doc = harness.base();
     let root = doc.query_selector_all("#d1").expect("selector is valid")[0];
-    for (x, y, offset) in [
+    for (left, top, offset) in [
         (4.25, 80.25, 6),
         (20.25, 100.25, 11),
         (40.25, 100.25, 16),
         (100.25, 100.25, 21),
     ] {
         assert_eq!(
-            doc.find_text_position(x, y),
+            doc.find_text_position(left, top),
             Some((root, offset)),
-            "{x},{y}"
+            "{left},{top}"
         );
     }
 }
@@ -237,7 +237,7 @@ fn clicks_beside_padded_flex_grid_and_scrolled_boxes_find_the_offsets_chrome_rep
         doc.query_selector_all(&format!("#{id}"))
             .expect("selector is valid")[0]
     };
-    for (x, y, id, offset) in [
+    for (left, top, id, offset) in [
         (150.25, 8.25, "e1b", 4),
         (300.25, 90.25, "e2", 9),
         (300.25, 104.25, "e2", 19),
@@ -251,9 +251,9 @@ fn clicks_beside_padded_flex_grid_and_scrolled_boxes_find_the_offsets_chrome_rep
         (100.25, 330.25, "e6b", 4),
     ] {
         assert_eq!(
-            doc.find_text_position(x, y),
+            doc.find_text_position(left, top),
             Some((node(id), offset)),
-            "{x},{y}"
+            "{left},{top}"
         );
     }
     drop(doc);
@@ -287,7 +287,7 @@ fn clicks_at_line_edges_follow_the_paragraph_direction_like_chrome() {
     let mut harness = Harness::wrap(page);
     harness.pump();
     let doc = harness.base();
-    for (x, y, id, offset) in [
+    for (left, top, id, offset) in [
         (2.25, 8.25, "e1", 0),
         (196.25, 8.25, "e1", 9),
         (2.25, 38.25, "e2", 9),
@@ -321,9 +321,9 @@ fn clicks_at_line_edges_follow_the_paragraph_direction_like_chrome() {
             .query_selector_all(&format!("#{id}"))
             .expect("selector is valid")[0];
         let found = doc
-            .find_text_position(x, y)
+            .find_text_position(left, top)
             .map(|(node, byte)| (node, byte_chars(&doc, node, byte)));
-        assert_eq!(found, Some((root, offset)), "{x},{y}");
+        assert_eq!(found, Some((root, offset)), "{left},{top}");
     }
     drop(doc);
 }
@@ -342,7 +342,7 @@ fn text_overflowing_into_a_later_block_is_hit_before_its_background_like_chrome(
     let doc = harness.base();
     let first = doc.query_selector_all("#d1").expect("selector is valid")[0];
     let second = doc.query_selector_all("#d2").expect("selector is valid")[0];
-    for (x, y, root, offset) in [
+    for (left, top, root, offset) in [
         (0.25, 40.25, first, 10),
         (12.25, 44.25, first, 12),
         (4.25, 50.25, first, 19),
@@ -352,9 +352,9 @@ fn text_overflowing_into_a_later_block_is_hit_before_its_background_like_chrome(
         (16.25, 60.25, second, 6),
     ] {
         assert_eq!(
-            doc.find_text_position(x, y),
+            doc.find_text_position(left, top),
             Some((root, offset)),
-            "{x},{y}"
+            "{left},{top}"
         );
     }
 }
@@ -376,7 +376,7 @@ fn clicks_at_bidi_run_boundaries_land_in_the_base_direction_run_like_chrome() {
     let mut harness = Harness::wrap(page);
     harness.pump();
     let doc = harness.base();
-    for (x, y, id, offset) in [
+    for (left, top, id, offset) in [
         (150.25, 8.25, "b5", 2),
         (172.25, 8.25, "b5", 1),
         (176.25, 8.25, "b5", 1),
@@ -400,9 +400,9 @@ fn clicks_at_bidi_run_boundaries_land_in_the_base_direction_run_like_chrome() {
             .query_selector_all(&format!("#{id}"))
             .expect("selector is valid")[0];
         let found = doc
-            .find_text_position(x, y)
+            .find_text_position(left, top)
             .map(|(node, byte)| (node, byte_chars(&doc, node, byte)));
-        assert_eq!(found, Some((root, offset)), "{x},{y}");
+        assert_eq!(found, Some((root, offset)), "{left},{top}");
     }
     drop(doc);
 }

@@ -37,9 +37,9 @@ fn boxed_span(style: &str, inner: &str) -> Vec<u8> {
     ))
 }
 
-fn painted(buffer: &[u8], y: usize) -> Vec<(usize, [u8; 4])> {
+fn painted(buffer: &[u8], row: usize) -> Vec<(usize, [u8; 4])> {
     (0..60)
-        .map(|x| (x, pixel(buffer, x, y)))
+        .map(|column| (column, pixel(buffer, column, row)))
         .filter(|(_, colour)| *colour != WHITE)
         .collect()
 }
@@ -51,7 +51,7 @@ fn span_padding_and_margin_take_room_on_the_line() {
     let pushed = painted(&boxed_span("margin-left:7px", "aa"), 20);
     assert_eq!(padded.len(), plain.len() + 10);
     assert_eq!(pushed.len(), plain.len());
-    assert_eq!(pushed.first().map(|(x, _)| *x), Some(7));
+    assert_eq!(pushed.first().map(|(column, _)| *column), Some(7));
 }
 
 #[test]
@@ -62,7 +62,7 @@ fn a_span_border_is_painted_around_its_background() {
     assert_eq!(colours[..3], [BLUE, BLUE, LIME]);
     assert_eq!(colours[colours.len() - 3..], [LIME, BLUE, BLUE]);
     let column: Vec<[u8; 4]> = (0..40)
-        .map(|y| pixel(&buffer, 5, y))
+        .map(|row_idx| pixel(&buffer, 5, row_idx))
         .filter(|colour| *colour != WHITE)
         .collect();
     assert_eq!(column[..3], [BLUE, BLUE, LIME]);
@@ -71,11 +71,11 @@ fn a_span_border_is_painted_around_its_background() {
 
 #[test]
 fn span_padding_grows_the_background_without_moving_the_line() {
-    let top = |buffer: &[u8]| (0..40).find(|y| pixel(buffer, 8, *y) == LIME);
+    let top = |buffer: &[u8]| (0..40).find(|row| pixel(buffer, 8, *row) == LIME);
     let plain = top(&boxed_span("", "aa"));
     let padded = top(&boxed_span("padding:5px", "aa"));
     assert!(plain.is_some());
-    assert_eq!(padded.map(|y| y + 5), plain);
+    assert_eq!(padded.map(|row| row + 5), plain);
 }
 
 #[test]
@@ -93,9 +93,9 @@ fn a_wrapped_span_keeps_its_side_borders_at_its_two_ends() {
 fn a_span_radius_rounds_its_background() {
     let buffer = boxed_span("border-radius:6px;padding:0 6px", "aa");
     let row = painted(&buffer, 20);
-    let top = (0..40).find(|y| pixel(&buffer, 12, *y) == LIME);
+    let top = (0..40).find(|row_idx| pixel(&buffer, 12, *row_idx) == LIME);
     assert!(row.len() > 12);
-    assert_eq!(top.map(|y| pixel(&buffer, 0, y)), Some(WHITE));
+    assert_eq!(top.map(|row_idx| pixel(&buffer, 0, row_idx)), Some(WHITE));
 }
 
 #[test]
@@ -161,7 +161,7 @@ fn a_span_outline_is_painted_outside_its_box() {
         20,
     );
     let colours: Vec<[u8; 4]> = row.iter().map(|(_, colour)| *colour).collect();
-    assert_eq!(row.first().map(|(x, _)| *x), Some(3));
+    assert_eq!(row.first().map(|(column, _)| *column), Some(3));
     assert_eq!(row.len(), plain.len() + 4);
     assert_eq!(colours[..3], [BLUE, BLUE, LIME]);
     assert_eq!(colours[colours.len() - 3..], [LIME, BLUE, BLUE]);
@@ -178,12 +178,15 @@ fn a_span_box_shadow_is_painted_beside_its_box() {
 
 #[test]
 fn a_relative_span_moves_its_box_by_its_offsets() {
-    let top = |buffer: &[u8]| (0..40).find(|y| pixel(buffer, 8, *y) == LIME);
+    let top = |buffer: &[u8]| (0..40).find(|row| pixel(buffer, 8, *row) == LIME);
     let plain = boxed_span("", "aa");
     let moved = boxed_span("position:relative;top:6px;left:4px", "aa");
-    assert_eq!(top(&moved), top(&plain).map(|y| y + 6));
+    assert_eq!(top(&moved), top(&plain).map(|row| row + 6));
     let row = top(&moved).expect("the span is painted");
-    assert_eq!(painted(&moved, row).first().map(|(x, _)| *x), Some(4));
+    assert_eq!(
+        painted(&moved, row).first().map(|(column, _)| *column),
+        Some(4)
+    );
     assert_eq!(painted(&moved, row).len(), painted(&plain, row - 6).len());
 }
 
@@ -194,7 +197,7 @@ fn a_relative_span_moves_its_text_and_underline() {
          <span style=\"position:relative;left:20px;text-decoration:underline\">a</span></div>",
     );
     let columns: Vec<usize> = (0..60)
-        .filter(|x| (0..40).any(|y| pixel(&buffer, *x, y) != WHITE))
+        .filter(|column| (0..40).any(|row| pixel(&buffer, *column, row) != WHITE))
         .collect();
     assert_eq!(columns.first(), Some(&20));
     assert!(
@@ -211,10 +214,10 @@ fn a_faded_span_fades_its_box_and_text_as_one() {
     );
     let row = painted(&buffer, 20);
     assert!(row.len() >= 16, "the span is painted");
-    for (x, colour) in row {
+    for (column, colour) in row {
         assert!(
             (126..=129).contains(&colour[0]) && colour[0] == colour[1] && colour[1] == colour[2],
-            "{colour:?} at {x}"
+            "{colour:?} at {column}"
         );
     }
 }
@@ -226,8 +229,8 @@ fn a_faded_span_without_a_box_fades_its_text() {
             "<div style=\"font-size:30px;line-height:40px\"><span style=\"{style}\">ll</span></div>"
         ));
         (0..40)
-            .flat_map(|y| (0..60).map(move |x| (x, y)))
-            .map(|(x, y)| pixel(&buffer, x, y)[0])
+            .flat_map(|row| (0..60).map(move |column| (column, row)))
+            .map(|(column, row)| pixel(&buffer, column, row)[0])
             .min()
     };
     assert_eq!(darkest(""), Some(0));
@@ -242,10 +245,10 @@ fn an_underline_fades_under_a_faded_child_only() {
     );
     let row = (0..40)
         .rev()
-        .find(|y| painted(&buffer, *y).len() >= 30)
+        .find(|row_idx| painted(&buffer, *row_idx).len() >= 30)
         .expect("the underline is painted");
     let line = painted(&buffer, row);
-    let right = line.last().map_or(0, |(x, _)| *x);
+    let right = line.last().map_or(0, |(column, _)| *column);
     assert_eq!(pixel(&buffer, 2, row), [0, 0, 0, 255]);
     assert_eq!(pixel(&buffer, right - 2, row), [0, 0, 0, 255]);
     assert!((126..=129).contains(&pixel(&buffer, right / 2, row)[0]));
@@ -267,7 +270,7 @@ fn percent_span_padding_resolves_against_the_block_width() {
             "<div style=\"line-height:40px;width:50px\">\
              <span style=\"background:#0f0;color:transparent;{style}\">aa</span></div>"
         ));
-        painted(&buffer, 20).first().map(|(x, _)| *x)
+        painted(&buffer, 20).first().map(|(column, _)| *column)
     };
     assert_eq!(left("margin-left:10%"), Some(5));
 }
@@ -294,7 +297,7 @@ fn a_line_wraps_after_a_span_that_ends_in_a_space() {
     let row = painted(&buffer, 20);
     assert_eq!(row.len(), tight.len());
     assert!(row.iter().all(|(_, colour)| *colour == LIME));
-    assert!((40..80).any(|y| !painted(&buffer, y).is_empty()));
+    assert!((40..80).any(|row_idx| !painted(&buffer, row_idx).is_empty()));
 }
 
 fn wrap_case(span_style: &str, inner: &str, after: &str) -> usize {
@@ -354,8 +357,8 @@ fn a_cloned_span_closes_around_a_cloned_child_on_every_line() {
         "padding-right:4px;box-decoration-break:clone",
         "<span style=\"background:#00f;padding-right:4px;box-decoration-break:clone\">aaa aaa</span>",
     );
-    for y in [20, 60] {
-        let row = painted(&buffer, y);
+    for row_idx in [20, 60] {
+        let row = painted(&buffer, row_idx);
         let lime = row.iter().filter(|(_, colour)| *colour == LIME).count();
         assert_eq!(lime, 4);
         assert_eq!(row.last().map(|(_, colour)| *colour), Some(LIME));
@@ -408,20 +411,20 @@ fn a_cloned_span_end_keeps_the_breaks_of_an_indented_line() {
 
 #[test]
 fn a_cloned_span_in_right_to_left_text_starts_each_line_on_the_right() {
-    let row = |style: &str, y: usize| {
+    let row = |style: &str, row_idx: usize| {
         let buffer = draw(&format!(
             "<div dir=\"rtl\" style=\"line-height:40px;width:30px\">\
              <span style=\"background:#0f0;color:transparent;{style}\">aaa<br>aaa</span></div>"
         ));
-        let row = painted(&buffer, y);
-        (row.first().map(|(x, _)| *x), row.len())
+        let row = painted(&buffer, row_idx);
+        (row.first().map(|(column, _)| *column), row.len())
     };
     let (_, word) = row("", 20);
-    for y in [20, 60] {
+    for row_idx in [20, 60] {
         let start = "padding-right:10px;box-decoration-break:clone";
-        assert_eq!(row(start, y), (Some(30 - word - 10), word + 10));
+        assert_eq!(row(start, row_idx), (Some(30 - word - 10), word + 10));
         let end = "padding-left:4px;box-decoration-break:clone";
-        assert_eq!(row(end, y), (Some(30 - word - 4), word + 4));
+        assert_eq!(row(end, row_idx), (Some(30 - word - 4), word + 4));
     }
 }
 
@@ -431,11 +434,11 @@ fn underline_row(inner: &str) -> Vec<usize> {
          text-decoration:underline black\">{inner}</div>"
     ));
     (0..40)
-        .map(|y| painted(&buffer, y))
+        .map(|row_idx| painted(&buffer, row_idx))
         .find(|row| !row.is_empty())
         .expect("the underline is painted")
         .into_iter()
-        .map(|(x, _)| x)
+        .map(|(column, _)| column)
         .collect()
 }
 
@@ -501,7 +504,7 @@ fn a_wrapped_space_hangs_on_the_left_in_right_to_left_text() {
         painted(&buffer, 20)
     };
     let single = span("aaa");
-    assert_eq!(single.last().map(|(x, _)| *x), Some(29));
+    assert_eq!(single.last().map(|(column, _)| *column), Some(29));
     assert_eq!(span("aaa aaa"), single);
     let underline = |inner: &str| {
         let buffer = draw(&format!(
@@ -509,7 +512,7 @@ fn a_wrapped_space_hangs_on_the_left_in_right_to_left_text() {
              text-decoration:underline black\">{inner}</div>"
         ));
         (0..40)
-            .map(|y| painted(&buffer, y))
+            .map(|row_idx| painted(&buffer, row_idx))
             .find(|row| !row.is_empty())
             .expect("the underline is painted")
     };
@@ -524,7 +527,7 @@ fn spaces_from_two_runs_hang_together_in_right_to_left_text() {
          <b style=\"font-size:9px\"> </b><i style=\"font-size:8px\"> </i>aaa</div>",
     );
     let row = painted(&buffer, 20);
-    assert_eq!(row.last().map(|(x, _)| *x), Some(29));
+    assert_eq!(row.last().map(|(column, _)| *column), Some(29));
 }
 
 #[test]

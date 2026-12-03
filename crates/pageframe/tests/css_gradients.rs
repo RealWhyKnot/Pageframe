@@ -1,6 +1,8 @@
 mod scaled;
 mod support;
 
+use std::fmt::Write as _;
+
 use pageframe::App;
 use scaled::render_at_scale;
 use support::{WIDTH, open, pixel, render};
@@ -398,16 +400,14 @@ const PROBES: [Probe; 8] = [
 #[test]
 fn interpolation_spaces_and_extents_match_chrome() {
     for probe in PROBES {
-        let html: String = probe
-            .boxes
-            .iter()
-            .map(|(top, width, height, background)| {
-                format!(
-                    r#"<div style="position:absolute;left:0;top:{top}px;width:{width}px;height:{height}px;background:{background}"></div>"#
-                )
-            })
-            .collect();
-        let html = format!(r#"<html><body style="margin:0;background:white">{html}</body></html>"#);
+        let mut body = String::new();
+        for (top, width, height, background) in probe.boxes {
+            let _ = write!(
+                body,
+                r#"<div style="position:absolute;left:0;top:{top}px;width:{width}px;height:{height}px;background:{background}"></div>"#
+            );
+        }
+        let html = format!(r#"<html><body style="margin:0;background:white">{body}</body></html>"#);
         for (scale, spots) in [(1_u16, probe.at_1x), (2, probe.at_2x)] {
             let buffer = render_at_scale(&mut open(App::new((), &html)), scale);
             let factor = usize::from(scale);

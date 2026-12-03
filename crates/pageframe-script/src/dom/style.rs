@@ -24,11 +24,40 @@ pub(crate) fn init_style_proto(proto: &JsObject, context: &mut Context) {
 /// The prototype for the read-only `CSSStyleDeclaration`s returned by
 /// `getComputedStyle()`. Property reads return *resolved* values.
 pub(crate) fn init_computed_style_proto(proto: &JsObject, context: &mut Context) {
-    define_accessor(proto, "cssText", Some(get_empty_string), None, context);
-    define_accessor(proto, "length", Some(get_resolved_length), None, context);
+    define_accessor(
+        proto,
+        "cssText",
+        Some(|_, _, _| Ok(js_str(""))),
+        None,
+        context,
+    );
+    define_accessor(
+        proto,
+        "length",
+        Some(|_, _, _| {
+            Ok(JsValue::from(
+                u32::try_from(pageframe_dom::resolved_style_property_names().len())
+                    .unwrap_or(u32::MAX),
+            ))
+        }),
+        None,
+        context,
+    );
     define_method(proto, "item", 1, get_resolved_item, context);
-    define_method(proto, "setProperty", 2, noop, context);
-    define_method(proto, "removeProperty", 1, noop, context);
+    define_method(
+        proto,
+        "setProperty",
+        2,
+        |_, _, _| Ok(JsValue::undefined()),
+        context,
+    );
+    define_method(
+        proto,
+        "removeProperty",
+        1,
+        |_, _, _| Ok(JsValue::undefined()),
+        context,
+    );
     define_method(
         proto,
         "getPropertyValue",
@@ -36,20 +65,6 @@ pub(crate) fn init_computed_style_proto(proto: &JsObject, context: &mut Context)
         get_resolved_property_value,
         context,
     );
-}
-
-fn get_empty_string(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    Ok(js_str(""))
-}
-
-fn noop(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    Ok(JsValue::undefined())
-}
-
-fn get_resolved_length(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    Ok(JsValue::from(
-        u32::try_from(pageframe_dom::resolved_style_property_names().len()).unwrap_or(u32::MAX),
-    ))
 }
 
 fn get_resolved_item(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
@@ -134,11 +149,11 @@ fn set_property(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsRe
     let name = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
     // Both arguments are `[LegacyNullToEmptyString]` in the WebIDL
     let value = match args.get(1) {
-        Some(v) if !v.is_null() => to_rust_string(v, context)?,
+        Some(val) if !val.is_null() => to_rust_string(val, context)?,
         _ => String::new(),
     };
     let priority = match args.get(2) {
-        Some(v) if !v.is_null() => to_rust_string(v, context)?,
+        Some(val) if !val.is_null() => to_rust_string(val, context)?,
         _ => String::new(),
     };
     let important = priority.eq_ignore_ascii_case("important");

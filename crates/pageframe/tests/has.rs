@@ -35,12 +35,12 @@ fn frame(harness: &mut Harness<Page<()>>) -> Vec<u8> {
     render(harness)
 }
 
-fn check(buffer: &[u8], x: usize, y: usize, expected: [u8; 3]) {
-    let actual = pixel(buffer, x, y);
+fn check(buffer: &[u8], column: usize, row: usize, expected: [u8; 3]) {
+    let actual = pixel(buffer, column, row);
     assert_eq!(
         [actual[0], actual[1], actual[2]],
         expected,
-        "pixel ({x}, {y})"
+        "pixel ({column}, {row})"
     );
 }
 

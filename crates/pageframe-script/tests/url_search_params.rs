@@ -21,7 +21,7 @@ fn check(script: &str) {
 #[test]
 fn construction_and_form_encoding() {
     check(
-        r#"
+        r"
         function eq(a, b) { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(JSON.stringify([a,b])); }
         eq(new URLSearchParams().size, 0);
         eq(new URLSearchParams(null).toString(), '');
@@ -36,14 +36,14 @@ fn construction_and_form_encoding() {
         eq([...new URLSearchParams({'\uD800x': 1, '\uD801x': 2})], [['\uFFFDx', '2']]);
         eq(new URLSearchParams('x=a=b').get('x'), 'a=b');
         eq(new URLSearchParams('x=%zz').get('x'), '%zz');
-        "#,
+        ",
     );
 }
 
 #[test]
 fn mutations_and_live_iteration() {
     check(
-        r#"
+        r"
         function eq(a, b) { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(JSON.stringify([a,b])); }
         const p = new URLSearchParams('b=1&a=2&a=3');
         eq(p.has('a', '3'), true); eq(p.has('a', '4'), false);
@@ -60,14 +60,14 @@ fn mutations_and_live_iteration() {
         const iterator = p.entries(); iterator.next(); p.delete('b'); eq(iterator.next().value, ['c','6']);
         p.delete('a'); p.delete('c'); eq(p.size, 0); eq(p.get('missing'), null);
         eq(p.getAll('missing'), []); eq([...p], []);
-        "#,
+        ",
     );
 }
 
 #[test]
 fn invalid_inputs_and_receivers() {
     check(
-        r#"
+        r"
         function throws(fn) { try { fn(); } catch (e) { if (e instanceof TypeError) return; throw e; } throw new Error('Expected TypeError'); }
         throws(() => URLSearchParams());
         throws(() => new URLSearchParams([['one']]));
@@ -79,14 +79,14 @@ fn invalid_inputs_and_receivers() {
         const p = new URLSearchParams();
         for (const key of ['get','getAll','has','delete','append','set','forEach']) throws(() => p[key]());
         throws(() => p.forEach(null)); throws(() => p.append('a', Symbol()));
-        "#,
+        ",
     );
 }
 
 #[test]
 fn url_search_params_are_bidirectionally_live() {
     check(
-        r#"
+        r"
         function eq(a, b) { if (a !== b) throw new Error(a + ' !== ' + b); }
         const url = new URL('https://example.org/?a=b%20c#hash');
         const p = url.searchParams;
@@ -96,6 +96,6 @@ fn url_search_params_are_bidirectionally_live() {
         url.href = 'https://example.com/?q=3'; eq(p.get('q'), '3');
         p.delete('q'); eq(url.href, 'https://example.com/');
         url.search = '?'; p.sort(); eq(url.href, 'https://example.com/');
-        "#,
+        ",
     );
 }

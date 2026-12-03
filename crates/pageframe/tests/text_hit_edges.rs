@@ -86,9 +86,9 @@ fn open(page: &str, scale: f32) -> Harness<Page<()>> {
     harness
 }
 
-fn hit_id(harness: &Harness<Page<()>>, x: f32, y: f32) -> Option<String> {
+fn hit_id(harness: &Harness<Page<()>>, left: f32, top: f32) -> Option<String> {
     let doc = harness.base();
-    let hit = doc.hit(x, y)?;
+    let hit = doc.hit(left, top)?;
     let mut node = doc.get_node(hit.node_id)?;
     loop {
         if let Some(id) = node.element_data().and_then(|element| element.id.as_ref()) {
@@ -105,16 +105,16 @@ fn units(value: i16) -> f32 {
 fn check(page: &str, scale: f32, rows: &[Edges]) {
     let harness = open(page, scale);
     for row in rows {
-        let (x, y) = (units(row.middle.0), units(row.middle.1));
+        let (mid_left, mid_top) = (units(row.middle.0), units(row.middle.1));
         let points = [
-            ("left", units(row.left - 1), y, false),
-            ("left", units(row.left), y, true),
-            ("right", units(row.right), y, true),
-            ("right", units(row.right + 1), y, false),
-            ("top", x, units(row.top - 1), false),
-            ("top", x, units(row.top), true),
-            ("bottom", x, units(row.bottom), true),
-            ("bottom", x, units(row.bottom + 1), false),
+            ("left", units(row.left - 1), mid_top, false),
+            ("left", units(row.left), mid_top, true),
+            ("right", units(row.right), mid_top, true),
+            ("right", units(row.right + 1), mid_top, false),
+            ("top", mid_left, units(row.top - 1), false),
+            ("top", mid_left, units(row.top), true),
+            ("bottom", mid_left, units(row.bottom), true),
+            ("bottom", mid_left, units(row.bottom + 1), false),
         ];
         for (side, px, py, inside) in points {
             let hit = hit_id(&harness, px, py);

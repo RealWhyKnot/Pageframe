@@ -14,8 +14,7 @@ const BUBBLING_PHASE: i32 = 3;
 pub(crate) fn event_flag(event: &JsObject, read: fn(&EventRef) -> bool) -> bool {
     event
         .downcast_ref::<EventRef>()
-        .map(|event| read(&event))
-        .unwrap_or(false)
+        .is_some_and(|event| read(&event))
 }
 
 fn take_listeners(listeners: Option<&mut Vec<Listener>>) -> Vec<(JsObject, bool)> {

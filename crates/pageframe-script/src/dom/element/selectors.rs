@@ -25,10 +25,8 @@ pub(super) fn query_selector(
     let node_id = this_node_id(this)?;
     let selector = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
 
-    let result = ctx.doc.borrow().query_selector_in(node_id, &selector);
-    let result = match result {
-        Ok(result) => result,
-        Err(_) => return Err(invalid_selector_error(context, &selector)),
+    let Ok(result) = ctx.doc.borrow().query_selector_in(node_id, &selector) else {
+        return Err(invalid_selector_error(context, &selector));
     };
     Ok(crate::dom::node_or_null(&ctx, result, context))
 }
@@ -42,10 +40,8 @@ pub(super) fn query_selector_all(
     let node_id = this_node_id(this)?;
     let selector = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
 
-    let matches = ctx.doc.borrow().query_selector_all_in(node_id, &selector);
-    let matches = match matches {
-        Ok(matches) => matches,
-        Err(_) => return Err(invalid_selector_error(context, &selector)),
+    let Ok(matches) = ctx.doc.borrow().query_selector_all_in(node_id, &selector) else {
+        return Err(invalid_selector_error(context, &selector));
     };
     let wrappers: Vec<JsValue> = matches
         .into_iter()

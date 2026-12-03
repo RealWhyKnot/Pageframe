@@ -218,10 +218,10 @@ fn alpha_blends_the_fill_with_the_page() {
             .set_alpha(0.5)
             .fill_rect(0.0, 0.0, 20.0, 20.0);
     });
-    let [r, g, b, _] = pixel(&buffer, 10, 10);
+    let [red, green, blue, _] = pixel(&buffer, 10, 10);
     assert!(
-        (126..=129).contains(&r) && r == g && g == b,
-        "got {r} {g} {b}"
+        (126..=129).contains(&red) && red == green && green == blue,
+        "got {red} {green} {blue}"
     );
 }
 

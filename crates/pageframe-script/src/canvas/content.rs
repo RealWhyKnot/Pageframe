@@ -26,13 +26,13 @@ fn text_args(
 ) -> JsResult<(String, (f64, f64), Option<f64>)> {
     required(args, 3, name)?;
     let text = to_rust_string(&arg(args, 0), context)?;
-    let x = arg(args, 1).to_number(context)?;
-    let y = arg(args, 2).to_number(context)?;
+    let pos_x = arg(args, 1).to_number(context)?;
+    let pos_y = arg(args, 2).to_number(context)?;
     let max = match args.get(3) {
-        Some(v) if !v.is_undefined() => Some(v.to_number(context)?),
+        Some(val) if !val.is_undefined() => Some(val.to_number(context)?),
         _ => None,
     };
-    Ok((text, (x, y), max))
+    Ok((text, (pos_x, pos_y), max))
 }
 
 pub(super) fn fill_text(
@@ -45,7 +45,7 @@ pub(super) fn fill_text(
     let ctx = dom_ctx(context)?;
     let doc = ctx.doc.borrow();
     with_fonts(&doc, |fonts| {
-        canvas.borrow_mut().fill_text(fonts, &text, at, max)
+        canvas.borrow_mut().fill_text(fonts, &text, at, max);
     });
     Ok(JsValue::undefined())
 }
@@ -60,25 +60,25 @@ pub(super) fn stroke_text(
     let ctx = dom_ctx(context)?;
     let doc = ctx.doc.borrow();
     with_fonts(&doc, |fonts| {
-        canvas.borrow_mut().stroke_text(fonts, &text, at, max)
+        canvas.borrow_mut().stroke_text(fonts, &text, at, max);
     });
     Ok(JsValue::undefined())
 }
 
-fn metrics_object(m: &TextMetrics, context: &mut Context) -> JsValue {
+fn metrics_object(metrics: &TextMetrics, context: &mut Context) -> JsValue {
     let fields = [
-        ("width", m.width),
-        ("actualBoundingBoxLeft", m.actual_left),
-        ("actualBoundingBoxRight", m.actual_right),
-        ("actualBoundingBoxAscent", m.actual_ascent),
-        ("actualBoundingBoxDescent", m.actual_descent),
-        ("fontBoundingBoxAscent", m.font_ascent),
-        ("fontBoundingBoxDescent", m.font_descent),
-        ("emHeightAscent", m.em_ascent),
-        ("emHeightDescent", m.em_descent),
-        ("hangingBaseline", m.hanging_baseline),
-        ("alphabeticBaseline", m.alphabetic_baseline),
-        ("ideographicBaseline", m.ideographic_baseline),
+        ("width", metrics.width),
+        ("actualBoundingBoxLeft", metrics.actual_left),
+        ("actualBoundingBoxRight", metrics.actual_right),
+        ("actualBoundingBoxAscent", metrics.actual_ascent),
+        ("actualBoundingBoxDescent", metrics.actual_descent),
+        ("fontBoundingBoxAscent", metrics.font_ascent),
+        ("fontBoundingBoxDescent", metrics.font_descent),
+        ("emHeightAscent", metrics.em_ascent),
+        ("emHeightDescent", metrics.em_descent),
+        ("hangingBaseline", metrics.hanging_baseline),
+        ("alphabeticBaseline", metrics.alphabetic_baseline),
+        ("ideographicBaseline", metrics.ideographic_baseline),
     ];
     let mut init = ObjectInitializer::new(context);
     for (name, value) in fields {
@@ -110,18 +110,18 @@ pub(super) fn set_line_dash(
     context: &mut Context,
 ) -> JsResult<JsValue> {
     required(args, 1, "setLineDash")?;
-    let Some(object) = arg(args, 0).as_object().filter(|o| o.is_array()) else {
+    let Some(object) = arg(args, 0).as_object().filter(|obj| obj.is_array()) else {
         return Err(JsNativeError::typ()
             .with_message("Failed to execute 'setLineDash' on 'CanvasRenderingContext2D': The provided value cannot be converted to a sequence.")
             .into());
     };
     let array = JsArray::from_object(object)?;
     let mut segments = Vec::new();
-    for i in 0..array.length(context)?.min(65_536) {
-        segments.push(array.get(i, context)?.to_number(context)?);
+    for index in 0..array.length(context)?.min(65_536) {
+        segments.push(array.get(index, context)?.to_number(context)?);
     }
-    apply(this, |c| {
-        c.set_line_dash(&segments);
+    apply(this, |canvas| {
+        canvas.set_line_dash(&segments);
     })
 }
 
@@ -182,10 +182,10 @@ pub(super) fn create_radial_gradient(
         return Err(non_finite());
     }
     if r0 < 0.0 || r1 < 0.0 {
-        let r = if r0 < 0.0 { r0 } else { r1 };
+        let radius = if r0 < 0.0 { r0 } else { r1 };
         return Err(index_size(
             context,
-            &format!("The radius provided ({r}) is negative."),
+            &format!("The radius provided ({radius}) is negative."),
         ));
     }
     gradient(
@@ -207,15 +207,18 @@ pub(super) fn create_conic_gradient(
     context: &mut Context,
 ) -> JsResult<JsValue> {
     required(args, 3, "createConicGradient")?;
-    let [angle, x, y] = nums(args, context)?;
-    if !finite(&[angle, x, y]) {
+    let [angle, pos_x, pos_y] = nums(args, context)?;
+    if !finite(&[angle, pos_x, pos_y]) {
         return Err(non_finite());
     }
-    gradient(GradientKind::Conic { angle, x, y }, context)
-}
-
-pub(super) fn create_pattern(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    Ok(JsValue::null())
+    gradient(
+        GradientKind::Conic {
+            angle,
+            x: pos_x,
+            y: pos_y,
+        },
+        context,
+    )
 }
 
 pub(super) fn add_color_stop(
@@ -225,9 +228,9 @@ pub(super) fn add_color_stop(
 ) -> JsResult<JsValue> {
     let gradient = this
         .as_object()
-        .and_then(|o| {
-            o.downcast_ref::<GradientData>()
-                .map(|d| Rc::clone(&d.gradient))
+        .and_then(|obj| {
+            obj.downcast_ref::<GradientData>()
+                .map(|data| Rc::clone(&data.gradient))
         })
         .ok_or_else(|| JsNativeError::typ().with_message("not a CanvasGradient"))?;
     if args.len() < 2 {
@@ -301,12 +304,12 @@ fn draw_rects(args: &[JsValue], size: (f64, f64), context: &mut Context) -> JsRe
             .with_message("Failed to execute 'drawImage' on 'CanvasRenderingContext2D': 3 arguments required.")
             .into()),
         3 | 4 => {
-            let [x, y] = nums(&args[1..], context)?;
-            Ok((full, Rect::new(x, y, x + size.0, y + size.1)))
+            let [dx, dy] = nums(&args[1..], context)?;
+            Ok((full, Rect::new(dx, dy, dx + size.0, dy + size.1)))
         }
         5..=8 => {
-            let [x, y, w, h] = nums(&args[1..], context)?;
-            Ok((full, Rect::new(x, y, x + w, y + h)))
+            let [dx, dy, dw, dh] = nums(&args[1..], context)?;
+            Ok((full, Rect::new(dx, dy, dx + dw, dy + dh)))
         }
         _ => {
             let [sx, sy, sw, sh, dx, dy, dw, dh] = nums(&args[1..], context)?;
@@ -405,11 +408,7 @@ pub(super) fn draw_image(
     Ok(JsValue::undefined())
 }
 
-pub(super) fn context_attributes(
-    _: &JsValue,
-    _: &[JsValue],
-    context: &mut Context,
-) -> JsResult<JsValue> {
+pub(super) fn context_attributes(context: &mut Context) -> JsValue {
     let mut init = ObjectInitializer::new(context);
     init.property(JsString::from("alpha"), true, Attribute::all());
     init.property(
@@ -423,7 +422,7 @@ pub(super) fn context_attributes(
         false,
         Attribute::all(),
     );
-    Ok(init.build().into())
+    init.build().into()
 }
 
 pub(super) fn read_pixels(
@@ -464,10 +463,7 @@ pub(super) fn write_pixels(
         dirty_width,
         dirty_height,
     ] = nums(rest, context)?;
-    let data = buffer
-        .data()
-        .map(|bytes| bytes.to_vec())
-        .unwrap_or_default();
+    let data = buffer.data().map_or_default(|bytes| bytes.to_vec());
     let dirty = Rect::new(
         dirty_x,
         dirty_y,

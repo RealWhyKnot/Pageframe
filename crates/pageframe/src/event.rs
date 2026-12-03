@@ -26,22 +26,27 @@ impl<'event> Event<'event> {
         }
     }
 
+    #[must_use]
     pub fn kind(&self) -> EventKind {
         self.data.kind()
     }
 
+    #[must_use]
     pub fn data(&self) -> &EventData {
         self.data
     }
 
+    #[must_use]
     pub fn target(&self) -> NodeId {
         self.target
     }
 
+    #[must_use]
     pub fn current_target(&self) -> NodeId {
         self.current
     }
 
+    #[must_use]
     pub fn value(&self) -> Option<&str> {
         match self.data {
             EventData::Input(input) | EventData::Change(input) => Some(&input.value),
@@ -49,6 +54,7 @@ impl<'event> Event<'event> {
         }
     }
 
+    #[must_use]
     pub fn key(&self) -> Option<&Key> {
         match self.data {
             EventData::KeyDown(key) | EventData::KeyUp(key) | EventData::KeyPress(key) => {

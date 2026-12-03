@@ -51,11 +51,14 @@ fn render(html: &str) -> Vec<u8> {
 
 fn mask(pixels: &[u8], x0: usize, y0: usize, width: usize, height: usize) -> Vec<String> {
     (y0..y0 + height)
-        .map(|y| {
+        .map(|row| {
             (x0..x0 + width)
-                .map(|x| {
-                    let at = (y * usize::try_from(WIDTH).expect("small width") + x) * 4;
-                    let sum: u32 = pixels[at..at + 3].iter().map(|&v| u32::from(v)).sum();
+                .map(|column| {
+                    let at = (row * usize::try_from(WIDTH).expect("small width") + column) * 4;
+                    let sum: u32 = pixels[at..at + 3]
+                        .iter()
+                        .map(|&channel| u32::from(channel))
+                        .sum();
                     if sum < 3 * 155 { '#' } else { '.' }
                 })
                 .collect()

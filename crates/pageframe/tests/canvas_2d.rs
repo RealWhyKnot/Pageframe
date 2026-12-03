@@ -119,7 +119,8 @@ fn opaque_video_canvas_copy_benchmark() {
                     .premultiplied_pixels()
                     .iter()
                     .zip(after.premultiplied_pixels())
-                    .all(|(&a, &b)| a.abs_diff(b) <= u8::from(divisor == 2))
+                    .all(|(&before_px, &after_px)| before_px.abs_diff(after_px)
+                        <= u8::from(divisor == 2))
             );
             before_times.sort_unstable();
             after_times.sort_unstable();
@@ -238,14 +239,14 @@ fn render(html: &str) -> Vec<u8> {
     buffer
 }
 
-fn pixel(buffer: &[u8], x: usize, y: usize) -> [u8; 3] {
-    let start = (y * ROW_PIXELS + x) * 4;
+fn pixel(buffer: &[u8], column: usize, row: usize) -> [u8; 3] {
+    let start = (row * ROW_PIXELS + column) * 4;
     [buffer[start], buffer[start + 1], buffer[start + 2]]
 }
 
 fn ink(buffer: &[u8], xs: std::ops::Range<usize>, ys: std::ops::Range<usize>) -> usize {
-    ys.flat_map(|y| xs.clone().map(move |x| (x, y)))
-        .filter(|&(x, y)| pixel(buffer, x, y)[0] > 96)
+    ys.flat_map(|row| xs.clone().map(move |column| (column, row)))
+        .filter(|&(column, row)| pixel(buffer, column, row)[0] > 96)
         .count()
 }
 
@@ -254,13 +255,13 @@ fn script_drawn_chart_matches_chrome_pixels() {
     let buffer = render(PAGE);
     let misses: Vec<String> = CHROME_SAMPLES
         .iter()
-        .filter_map(|&(x, y, want, tolerance)| {
-            let got = pixel(&buffer, x, y);
+        .filter_map(|&(column, row, want, tolerance)| {
+            let got = pixel(&buffer, column, row);
             let close = got
                 .iter()
                 .zip(want)
-                .all(|(g, w)| g.abs_diff(w) <= tolerance);
-            (!close).then(|| format!("({x},{y}) got {got:?} want {want:?}"))
+                .all(|(got_ch, want_ch)| got_ch.abs_diff(want_ch) <= tolerance);
+            (!close).then(|| format!("({column},{row}) got {got:?} want {want:?}"))
         })
         .collect();
     assert!(misses.is_empty(), "{misses:#?}");

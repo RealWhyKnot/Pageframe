@@ -20,8 +20,7 @@ impl Received {
         self.headers
             .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.as_str())
-            .unwrap_or("")
+            .map_or("", |(_, value)| value.as_str())
     }
 }
 
@@ -52,8 +51,9 @@ fn serve(handler: fn(&Received) -> String) -> Url {
                 let length = headers
                     .iter()
                     .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-                    .map(|(_, value)| value.parse::<usize>().expect("content length is a number"))
-                    .unwrap_or(0);
+                    .map_or(0, |(_, value)| {
+                        value.parse::<usize>().expect("content length is a number")
+                    });
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).expect("body reads");
                 let received = Received {
@@ -423,13 +423,13 @@ fn concurrent_fetches_complete_through_the_worker_pool() {
     let client = HttpClient::new().with_read_timeout(Duration::from_secs(3));
     let mut doc = page(&base, "<output id='result'></output>", client);
     doc.eval(
-        r#"
+        r"
         Promise.all(Array.from({length: 60}, (_, id) =>
             fetch('/' + id).then(response => response.text())
         )).then(values => {
             result.textContent = String(values.every((value, id) => value === '/' + id));
         }, error => { result.textContent = String(error); });
-    "#,
+    ",
     );
     assert_eq!(pump_until(&mut doc, "#result"), "true");
 }

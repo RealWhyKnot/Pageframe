@@ -1,17 +1,19 @@
 mod support;
 
+use std::fmt::Write as _;
+
 use pageframe::App;
 use support::{WIDTH, open, pixel, render};
 
 const MARK: &str = "<span style='background:red'>X</span>";
 
 fn page(rows: &[(&str, String)], colour: &str) -> Vec<u8> {
-    let rows: String = rows
-        .iter()
-        .map(|(style, text)| format!("<div style='{style}'>{text}</div>"))
-        .collect();
+    let mut body = String::new();
+    for (style, text) in rows {
+        let _ = write!(body, "<div style='{style}'>{text}</div>");
+    }
     let html = format!(
-        "<!doctype html><style>html,body{{margin:0;background:white;font:10px/16px Arial;color:{colour};white-space:pre}}</style>{rows}"
+        "<!doctype html><style>html,body{{margin:0;background:white;font:10px/16px Arial;color:{colour};white-space:pre}}</style>{body}"
     );
     let mut harness = open(App::new((), &html));
     render(&mut harness)

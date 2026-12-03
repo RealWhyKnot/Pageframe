@@ -85,11 +85,10 @@ fn oversized_titles_are_capped_and_keep_rows_the_same_size() {
         .map(|node| harness.layout_rect_of(node))
         .collect();
     assert_eq!(rects.len(), 2);
-    assert!(
-        rects
-            .iter()
-            .all(|rect| rect.width == short.width && rect.height == short.height)
-    );
+    assert!(rects.iter().all(|rect| {
+        (rect.width - short.width).abs() < f32::EPSILON
+            && (rect.height - short.height).abs() < f32::EPSILON
+    }));
 }
 
 #[test]

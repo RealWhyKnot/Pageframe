@@ -44,9 +44,9 @@ return out;
 
 #[test]
 fn select_options_and_selected_index_follow_the_selection() {
-    let body = r##"<select id=s><option value=a>A</option><optgroup label=g><option>B  two</option></optgroup>
-<option value=c selected>C</option></select><div id=d></div>"##;
-    let script = r##"
+    let body = r"<select id=s><option value=a>A</option><optgroup label=g><option>B  two</option></optgroup>
+<option value=c selected>C</option></select><div id=d></div>";
+    let script = r#"
 const s = document.getElementById("s");
 const out = [s.options.length, s.options[1].value, s.options[2] === s.lastElementChild, s.selectedIndex, s.value];
 s.selectedIndex = 0;
@@ -63,7 +63,7 @@ out.push(Array.from(s.options).map((o) => o.textContent).join(","));
 const d = document.getElementById("d");
 out.push(d.options, d.selectedIndex);
 return out;
-"##;
+"#;
     assert_eq!(
         run(body, script),
         "3|B two|true|2|c|0|a|-1|\"\"|2|1|-1|A,B  two,C|undefined|undefined"
@@ -72,11 +72,11 @@ return out;
 
 #[test]
 fn scroll_into_view_scrolls_nested_scrollers_like_chrome() {
-    let body = r##"<style>body{margin:0}#outer{height:300px;overflow:auto}
+    let body = r"<style>body{margin:0}#outer{height:300px;overflow:auto}
 #inner{height:100px;overflow:auto;border:2px solid}.pad{height:500px}#t{height:20px}</style>
 <div id=outer><div class=pad></div><div id=inner><div class=pad></div><div id=t></div>
-<div class=pad></div></div><div class=pad></div></div>"##;
-    let script = r##"
+<div class=pad></div></div><div class=pad></div></div>";
+    let script = r#"
 const outer = document.getElementById("outer");
 const inner = document.getElementById("inner");
 const t = document.getElementById("t");
@@ -90,7 +90,7 @@ for (const block of ["center", "start", "end"]) {
 t.scrollIntoView({ block: "nearest" });
 out.push("nearest:" + inner.scrollTop + "," + outer.scrollTop);
 return out;
-"##;
+"#;
     assert_eq!(
         run(body, script),
         "center:460,402,0|start:500,502,0|end:420,302,0|nearest:420,302"

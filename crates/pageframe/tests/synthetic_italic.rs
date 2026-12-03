@@ -3,10 +3,10 @@ mod support;
 use pageframe::{App, Canvas};
 use support::{open, pixel, render};
 
-const TEXT_PAGE: &str = r#"<html><head><style>
+const TEXT_PAGE: &str = r"<html><head><style>
 body{margin:0;background:white}
 div{font:italic 50px Impact;line-height:60px;padding-left:20px}
-</style></head><body><div>III</div></body></html>"#;
+</style></head><body><div>III</div></body></html>";
 
 const CANVAS_PAGE: &str = r#"<html><head><style>
 body{margin:0;background:white}

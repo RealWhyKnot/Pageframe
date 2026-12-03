@@ -25,12 +25,10 @@ fn heights(texts: &[&str]) -> Vec<f64> {
 
 fn heights_in(langs: &[&str], texts: &[&str]) -> Vec<f64> {
     assert_eq!(langs.len(), texts.len());
-    let rows: String = texts
-        .iter()
-        .zip(langs)
-        .enumerate()
-        .map(|(index, (text, lang))| format!("<div id=t{index} lang=\"{lang}\">{text}</div>"))
-        .collect();
+    let mut rows = String::new();
+    for (index, (text, lang)) in texts.iter().zip(langs).enumerate() {
+        let _ = write!(rows, "<div id=t{index} lang=\"{lang}\">{text}</div>");
+    }
     let html = format!(
         "<!doctype html><style>html,body{{margin:0;font:16px Arial}}\
          div{{border:1px solid #999;margin:3px;width:120px}}</style>{rows}"
@@ -248,7 +246,7 @@ fn samples(face: &'static str, advances: [f32; 3]) -> FamilySample {
     advances.map(|advance| (face, advance))
 }
 
-fn check_locale_families(lang: &str, native: char, expected: [FamilySample; 4]) {
+fn check_locale_families(lang: &str, native: char, expected: &[FamilySample; 4]) {
     let families = ["", "monospace", "serif", "sans-serif"];
     let glyphs = ['a', native, ' '];
     let lang_attr = format!("lang='{lang}'");
@@ -300,13 +298,13 @@ fn check_locale_families(lang: &str, native: char, expected: [FamilySample; 4]) 
 fn locale_fonts_match_chrome_for_japanese() {
     let yu_gothic = samples("YuGothic-Regular", [5.593_75, 10.0, 2.859_375]);
     let ms_gothic = samples("MS-Gothic", [5.0, 10.0, 5.0]);
-    check_locale_families("ja", 'あ', [yu_gothic, ms_gothic, yu_gothic, yu_gothic]);
+    check_locale_families("ja", 'あ', &[yu_gothic, ms_gothic, yu_gothic, yu_gothic]);
 }
 
 #[test]
 fn locale_fonts_match_chrome_for_korean() {
     let malgun = samples("MalgunGothic", [5.203_125, 10.0, 3.515_625]);
-    check_locale_families("ko", '한', [malgun; 4]);
+    check_locale_families("ko", '한', &[malgun; 4]);
 }
 
 #[test]
@@ -314,14 +312,14 @@ fn locale_fonts_match_chrome_for_simplified_chinese() {
     let yahei = samples("MicrosoftYaHei", [5.531_25, 10.0, 2.968_75]);
     let simsun = samples("SimSun", [5.0, 10.0, 5.0]);
     let nsimsun = samples("NSimSun", [5.0, 10.0, 5.0]);
-    check_locale_families("zh-CN", '汉', [yahei, nsimsun, simsun, yahei]);
+    check_locale_families("zh-CN", '汉', &[yahei, nsimsun, simsun, yahei]);
 }
 
 #[test]
 fn locale_fonts_match_chrome_for_traditional_chinese() {
     let jhenghei = samples("MicrosoftJhengHeiRegular", [5.484_375, 10.0, 2.5]);
     for lang in ["zh-TW", "zh-HK"] {
-        check_locale_families(lang, '漢', [jhenghei; 4]);
+        check_locale_families(lang, '漢', &[jhenghei; 4]);
     }
 }
 
@@ -335,14 +333,14 @@ fn locale_fonts_match_chrome_for_thai() {
     ];
     let consolas = [("Consolas", 5.5), thai, ("Consolas", 5.5)];
     let arial = [("ArialMT", 5.562_5), thai, ("ArialMT", 2.781_25)];
-    check_locale_families("th", 'ก', [times, consolas, times, arial]);
+    check_locale_families("th", 'ก', &[times, consolas, times, arial]);
 }
 
 #[test]
 fn locale_fonts_match_chrome_for_devanagari() {
     let nirmala = samples("NirmalaUI", [5.093_75, 8.640_625, 2.75]);
     let consolas = [("Consolas", 5.5), nirmala[1], ("Consolas", 5.5)];
-    check_locale_families("hi", 'क', [nirmala, consolas, nirmala, nirmala]);
+    check_locale_families("hi", 'क', &[nirmala, consolas, nirmala, nirmala]);
 }
 
 #[test]
@@ -350,7 +348,7 @@ fn locale_fonts_match_chrome_for_cyrillic() {
     let times = samples("TimesNewRomanPSMT", [4.453_125, 6.671_875, 2.5]);
     let courier = samples("CourierNewPSMT", [6.015_625; 3]);
     let arial = samples("ArialMT", [5.562_5, 7.234_375, 2.781_25]);
-    check_locale_families("ru", 'Я', [times, courier, times, arial]);
+    check_locale_families("ru", 'Я', &[times, courier, times, arial]);
 }
 
 #[test]
@@ -358,7 +356,7 @@ fn locale_fonts_match_chrome_for_greek() {
     let times = samples("TimesNewRomanPSMT", [4.453_125, 7.437_5, 2.5]);
     let courier = samples("CourierNewPSMT", [6.015_625; 3]);
     let arial = samples("ArialMT", [5.562_5, 7.484_375, 2.781_25]);
-    check_locale_families("el", 'Ω', [times, courier, times, arial]);
+    check_locale_families("el", 'Ω', &[times, courier, times, arial]);
 }
 
 fn check_locale_font_samples(cases: &[(&str, GlyphSample, GlyphSample)]) {

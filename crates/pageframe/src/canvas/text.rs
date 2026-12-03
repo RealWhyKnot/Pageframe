@@ -64,8 +64,8 @@ impl Canvas {
         f64::from(self.shape(text).full_width())
     }
 
-    pub fn fill_text(&mut self, text: &str, x: f64, y: f64) -> &mut Self {
-        if text.is_empty() || !finite(&[x, y]) {
+    pub fn fill_text(&mut self, text: &str, pos_x: f64, pos_y: f64) -> &mut Self {
+        if text.is_empty() || !finite(&[pos_x, pos_y]) {
             return self;
         }
         let layout = self.shape(text);
@@ -95,8 +95,8 @@ impl Canvas {
                 };
                 let run = glyph_run.run();
                 let origin = Vec2::new(
-                    x + shift_x,
-                    y + f64::from(shift_y) - f64::from(glyph_run.baseline()),
+                    pos_x + shift_x,
+                    pos_y + f64::from(shift_y) - f64::from(glyph_run.baseline()),
                 );
                 let skew = run
                     .synthesis()
@@ -121,14 +121,14 @@ impl Canvas {
                     };
                     let place = Affine::translate(nudge) * place;
                     let glyphs = glyph_run.positioned_glyphs().map(|glyph| {
-                        let x = f64::from(glyph.x);
+                        let glyph_x = f64::from(glyph.x);
                         Placed {
                             id: glyph.id,
-                            x: match fit {
-                                Fit::Grid => ((left + x) * 4.0).round() / 4.0 - left,
-                                Fit::Smooth { .. } => x,
+                            pos_x: match fit {
+                                Fit::Grid => ((left + glyph_x) * 4.0).round() / 4.0 - left,
+                                Fit::Smooth { .. } => glyph_x,
                             },
-                            y: f64::from(glyph.y),
+                            pos_y: f64::from(glyph.y),
                         }
                     });
                     let coords = bytemuck::cast_slice(run.normalized_coords());

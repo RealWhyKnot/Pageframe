@@ -30,10 +30,10 @@ fn check(style: &str, scale: u16, samples: &[(usize, usize, [u8; 3])]) {
         render_at_scale(&mut harness, scale)
     };
     let width = usize::try_from(WIDTH).expect("test width fits in usize") * usize::from(scale);
-    for &(x, y, expected) in samples {
-        let offset = (y * width + x) * 4;
+    for &(column, row, expected) in samples {
+        let offset = (row * width + column) * 4;
         let rgba = if scale == 1 {
-            pixel(&buffer, x, y)
+            pixel(&buffer, column, row)
         } else {
             [
                 buffer[offset],
@@ -46,7 +46,7 @@ fn check(style: &str, scale: u16, samples: &[(usize, usize, [u8; 3])]) {
         for channel in 0..3 {
             assert!(
                 found[channel].abs_diff(expected[channel]) <= 6,
-                "({x},{y}) at {scale}x is {found:?}, Chrome has {expected:?}"
+                "({column},{row}) at {scale}x is {found:?}, Chrome has {expected:?}"
             );
         }
     }

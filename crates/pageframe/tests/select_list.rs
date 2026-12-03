@@ -1,5 +1,7 @@
 mod support;
 
+use std::fmt::Write as _;
+
 use pageframe::events::Modifiers;
 use pageframe::{App, Event, EventKind, Key, NamedKey, Page, Ui};
 use pageframe_test_harness::Harness;
@@ -57,13 +59,13 @@ fn row_point(harness: &Opened, selector: &str, row: u8) -> (f32, f32) {
 }
 
 fn click_row(harness: &mut Opened, selector: &str, row: u8) {
-    let (x, y) = row_point(harness, selector, row);
-    harness.click_at(x, y);
+    let (left, top) = row_point(harness, selector, row);
+    harness.click_at(left, top);
 }
 
 fn toggle_row(harness: &mut Opened, selector: &str, row: u8) {
-    let (x, y) = row_point(harness, selector, row);
-    harness.click_at_with(x, y, TOGGLE);
+    let (left, top) = row_point(harness, selector, row);
+    harness.click_at_with(left, top, TOGGLE);
 }
 
 fn size(harness: &Opened, selector: &str) -> (f32, f32) {
@@ -228,9 +230,10 @@ fn clicking_a_group_label_leaves_the_pick_alone() {
 #[test]
 fn oversized_lists_stay_inside_their_rows() {
     let mut harness = page();
-    let options: String = (0..3_000)
-        .map(|index| format!("<option>Item {index}</option>"))
-        .collect();
+    let mut options = String::new();
+    for index in 0..3_000 {
+        let _ = write!(options, "<option>Item {index}</option>");
+    }
     harness.doc.ui().select("#two").set_html(&options);
     harness.pump();
     assert_eq!(size(&harness, "#two").1, 36.0);

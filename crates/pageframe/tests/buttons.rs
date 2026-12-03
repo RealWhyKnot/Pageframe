@@ -76,13 +76,13 @@ fn buttons_paint_the_native_look_until_styled_like_chrome() {
         ((53, 60), [84, 84, 84]),
         ((30, 60), [204, 221, 238]),
     ];
-    for ((x, y), chrome) in samples {
-        let [r, g, b, a] = pixel(&buffer, x, y);
-        let cover = 255 - a;
+    for ((column, row), chrome) in samples {
+        let [red, green, blue, alpha] = pixel(&buffer, column, row);
+        let cover = 255 - alpha;
         let actual = [
-            r.saturating_add(cover),
-            g.saturating_add(cover),
-            b.saturating_add(cover),
+            red.saturating_add(cover),
+            green.saturating_add(cover),
+            blue.saturating_add(cover),
         ];
         let off = (0..3)
             .map(|channel| actual[channel].abs_diff(chrome[channel]))
@@ -90,7 +90,7 @@ fn buttons_paint_the_native_look_until_styled_like_chrome() {
             .unwrap_or(0);
         assert!(
             off <= 3,
-            "pixel ({x}, {y}) is {actual:?}, Chrome draws {chrome:?}"
+            "pixel ({column}, {row}) is {actual:?}, Chrome draws {chrome:?}"
         );
     }
     let [corner, ..] = pixel(&buffer, 55, 5);

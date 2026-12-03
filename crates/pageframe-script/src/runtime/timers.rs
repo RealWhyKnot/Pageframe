@@ -57,8 +57,8 @@ fn timer_args(
 ) -> JsResult<Option<(JsObject, Duration, Vec<JsValue>)>> {
     let Some(callback) = args
         .first()
-        .and_then(|value| value.as_object())
-        .filter(|obj| obj.is_callable())
+        .and_then(JsValue::as_object)
+        .filter(JsObject::is_callable)
     else {
         return Ok(None);
     };
@@ -121,8 +121,8 @@ pub(super) fn request_animation_frame(
     let ctx = dom_ctx(context)?;
     let Some(callback) = args
         .first()
-        .and_then(|value| value.as_object())
-        .filter(|obj| obj.is_callable())
+        .and_then(JsValue::as_object)
+        .filter(JsObject::is_callable)
     else {
         return Ok(JsValue::from(0));
     };

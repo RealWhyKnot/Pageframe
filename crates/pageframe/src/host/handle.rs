@@ -136,10 +136,10 @@ impl ShellProvider for ShellBridge {
         self.event(HostEvent::ImeEnabled(is_enabled));
     }
 
-    fn set_ime_cursor_area(&self, x: f32, y: f32, width: f32, height: f32) {
+    fn set_ime_cursor_area(&self, pos_x: f32, pos_y: f32, width: f32, height: f32) {
         self.event(HostEvent::ImeCursorArea {
-            x,
-            y,
+            x: pos_x,
+            y: pos_y,
             width,
             height,
         });

@@ -93,7 +93,7 @@ fn schedule(ctx: &DomCtx, context: &mut Context) {
         let deliver = context
             .global_object()
             .get(js_string!("__pageframe_mutation_deliver"), context)?;
-        match deliver.as_object().filter(|deliver| deliver.is_callable()) {
+        match deliver.as_object().filter(JsObject::is_callable) {
             Some(deliver) => deliver.call(&JsValue::undefined(), &[], context),
             None => Ok(JsValue::undefined()),
         }
@@ -216,13 +216,13 @@ fn child_records(doc: &BaseDocument, parent: NodeId, before: &[NodeId]) -> Vec<R
     let prefix = before
         .iter()
         .zip(&after)
-        .take_while(|(a, b)| a == b)
+        .take_while(|(lhs, rhs)| lhs == rhs)
         .count();
     let suffix = before[prefix..]
         .iter()
         .rev()
         .zip(after[prefix..].iter().rev())
-        .take_while(|(a, b)| a == b)
+        .take_while(|(lhs, rhs)| lhs == rhs)
         .count();
     let mut record = Record::new(Kind::ChildList, parent, path);
     record.removed = before[prefix..before.len() - suffix].to_vec();

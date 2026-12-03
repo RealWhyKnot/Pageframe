@@ -25,11 +25,11 @@ fn rect(harness: &Harness<Page<()>>, id: &str) -> [f64; 4] {
     let node_id = doc
         .query_selector_all(&format!("#{id}"))
         .expect("selector is valid")[0];
-    let r = doc
+    let bounds = doc
         .get_client_bounding_rect(node_id)
         .expect("element has a box");
     drop(doc);
-    [r.x, r.y, r.width, r.height]
+    [bounds.x, bounds.y, bounds.width, bounds.height]
 }
 
 #[test]

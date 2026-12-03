@@ -53,7 +53,12 @@ fn oversized_input_keeps_layout_fixed() {
     assert_eq!(harness.layout_rect("#label"), label);
     assert_eq!(harness.layout_rect("#after").y, after.y);
     assert_eq!(
-        harness.doc.ui().select("#field").value().map(|v| v.len()),
+        harness
+            .doc
+            .ui()
+            .select("#field")
+            .value()
+            .map(|text| text.len()),
         Some(20_000)
     );
 }
@@ -207,10 +212,10 @@ fn overflow_page(text_overflow: &str) -> String {
 fn inked_rows(buffer: &[u8], columns: std::ops::Range<usize>) -> Vec<usize> {
     let height = usize::try_from(HEIGHT).expect("test height fits in usize");
     (0..height)
-        .filter(|&y| {
+        .filter(|&row| {
             columns
                 .clone()
-                .any(|x| pixel(buffer, x, y) != [255, 255, 255, 255])
+                .any(|column| pixel(buffer, column, row) != [255, 255, 255, 255])
         })
         .collect()
 }
@@ -219,7 +224,7 @@ fn inked_columns(buffer: &[u8]) -> Vec<usize> {
     let width = usize::try_from(WIDTH).expect("test width fits in usize");
     let height = usize::try_from(HEIGHT).expect("test height fits in usize");
     (0..width)
-        .filter(|&x| (0..height).any(|y| pixel(buffer, x, y) != [255, 255, 255, 255]))
+        .filter(|&column| (0..height).any(|row| pixel(buffer, column, row) != [255, 255, 255, 255]))
         .collect()
 }
 
@@ -240,7 +245,7 @@ fn text_overflow_ellipsis_replaces_the_cut_off_end() {
 
     let dots = inked_rows(&ellipsis, right - 4..right + 1);
     assert_ne!(dots, Vec::<usize>::new());
-    assert!(dots.iter().all(|&y| y > midline));
+    assert!(dots.iter().all(|&row| row > midline));
     assert!(inked_rows(&clipped, right - 4..right + 1).contains(&midline));
 }
 
@@ -298,7 +303,7 @@ fn right_to_left_text_overflow_ellipsis_cuts_the_left_end() {
 
     let dots = inked_rows(&buffer, left..left + 5);
     assert_ne!(dots, Vec::<usize>::new());
-    assert!(dots.iter().all(|&y| y > midline));
+    assert!(dots.iter().all(|&row| row > midline));
 }
 
 const LINE_CLAMP: &str = r#"<html><body style="margin:0;background:white">
@@ -313,20 +318,20 @@ const CLIPPED_LINE_CLAMP: &str = r#"<html><body style="margin:0;background:white
 fn assert_second_line_ends_in_ellipsis(buffer: &[u8]) {
     let first_line: Vec<usize> = inked_rows(buffer, 0..100)
         .into_iter()
-        .filter(|&y| y < 20)
+        .filter(|&row| row < 20)
         .collect();
     let second_midline = first_line[first_line.len() / 2] + 20;
     let width = usize::try_from(WIDTH).expect("test width fits in usize");
     let right = (0..width)
         .rev()
-        .find(|&x| (20..40).any(|y| pixel(buffer, x, y) != [255, 255, 255, 255]))
+        .find(|&column| (20..40).any(|row| pixel(buffer, column, row) != [255, 255, 255, 255]))
         .expect("the second line has ink");
     let dots: Vec<usize> = inked_rows(buffer, right - 4..right + 1)
         .into_iter()
-        .filter(|y| (20..40).contains(y))
+        .filter(|row| (20..40).contains(row))
         .collect();
     assert_ne!(dots, Vec::<usize>::new());
-    assert!(dots.iter().all(|&y| y > second_midline));
+    assert!(dots.iter().all(|&row| row > second_midline));
 }
 
 #[test]
@@ -364,7 +369,11 @@ fn line_clamp_hides_inline_boxes_on_hidden_lines() {
 fn line_clamp_ellipsis_shows_through_background_clip_text() {
     let mut harness = open(App::new((), CLIPPED_LINE_CLAMP));
     let buffer = render(&mut harness);
-    assert!(inked_rows(&buffer, 0..120).last().is_some_and(|&y| y < 40));
+    assert!(
+        inked_rows(&buffer, 0..120)
+            .last()
+            .is_some_and(|&row| row < 40)
+    );
     assert_second_line_ends_in_ellipsis(&buffer);
 }
 
@@ -419,8 +428,8 @@ fn background_image_from_a_data_url_is_painted() {
     let mut harness = open(App::new((), &page));
     let buffer = render(&mut harness);
     let painted = (0..40)
-        .flat_map(|y| (0..40).map(move |x| (x, y)))
-        .filter(|&(x, y)| pixel(&buffer, x, y) != [255, 255, 255, 255])
+        .flat_map(|row| (0..40).map(move |column| (column, row)))
+        .filter(|&(column, row)| pixel(&buffer, column, row) != [255, 255, 255, 255])
         .count();
     assert!(painted > 400, "only {painted} pixels painted");
 }

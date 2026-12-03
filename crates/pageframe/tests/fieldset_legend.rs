@@ -66,10 +66,10 @@ fn layout_mismatches(page: &'static str, chrome: &[Expected]) -> Vec<String> {
         .iter()
         .filter_map(|&(selector, left, top, width, height)| {
             let ours = layout(selector);
-            let matches = left.is_none_or(|left| ours.0 == left)
-                && top.is_none_or(|top| ours.1 == top)
-                && ours.2 == width
-                && ours.3 == height;
+            let matches = left.is_none_or(|left| (ours.0 - left).abs() < f32::EPSILON)
+                && top.is_none_or(|top| (ours.1 - top).abs() < f32::EPSILON)
+                && (ours.2 - width).abs() < f32::EPSILON
+                && (ours.3 - height).abs() < f32::EPSILON;
             (!matches).then(|| {
                 format!("{selector} is {ours:?}, Chrome has {left:?} {top:?} {width} {height}")
             })

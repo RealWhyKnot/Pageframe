@@ -8,11 +8,11 @@ fn check_fragments(body: &str, scale: u16, rectangles: &[[usize; 4]]) {
     let width =
         usize::try_from(support::WIDTH).expect("viewport width fits in usize") * usize::from(scale);
     for (index, &pixel) in buffer.as_chunks::<4>().0.iter().enumerate() {
-        let (x, y) = (index % width, index / width);
+        let (column, row) = (index % width, index / width);
         let green = rectangles.iter().any(|&[left, top, right, bottom]| {
-            (left..right).contains(&x) && (top..bottom).contains(&y)
+            (left..right).contains(&column) && (top..bottom).contains(&row)
         });
-        assert_eq!(pixel == LIME, green, "{scale}x at ({x}, {y})");
+        assert_eq!(pixel == LIME, green, "{scale}x at ({column}, {row})");
     }
 }
 

@@ -68,10 +68,10 @@ impl<State> EventHandler for Dispatch<'_, State> {
         }
         let mut guard = doc.inner_mut();
         for &node in chain {
-            for handler in self.handlers.iter_mut().filter(|h| h.kind == kind) {
+            for handler in self.handlers.iter_mut().filter(|item| item.kind == kind) {
                 let matches = guard
                     .get_node(node)
-                    .is_some_and(|n| n.matches_selector_raw(&handler.selector));
+                    .is_some_and(|target| target.matches_selector_raw(&handler.selector));
                 if matches {
                     let mut ui = Ui::new(&mut guard);
                     let mut current = Event::new(&event.data, event.target, node, event_state);

@@ -60,9 +60,9 @@ fn open(page: &str, scale: f32) -> Harness<Page<()>> {
     harness
 }
 
-fn hit_id(harness: &Harness<Page<()>>, x: f32, y: f32) -> Option<String> {
+fn hit_id(harness: &Harness<Page<()>>, left: f32, top: f32) -> Option<String> {
     let doc = harness.base();
-    let hit = doc.hit(x, y)?;
+    let hit = doc.hit(left, top)?;
     let mut node = doc.get_node(hit.node_id)?;
     loop {
         if let Some(id) = node.element_data().and_then(|element| element.id.as_ref()) {
@@ -76,7 +76,7 @@ fn ids_at(page: &str, scale: f32, points: &[(f32, f32)]) -> Vec<Option<String>> 
     let harness = open(page, scale);
     points
         .iter()
-        .map(|&(x, y)| hit_id(&harness, x, y))
+        .map(|&(left, top)| hit_id(&harness, left, top))
         .collect()
 }
 
@@ -211,8 +211,8 @@ fn a_collapsed_space_at_a_line_end_is_not_hit_like_chrome() {
 #[test]
 fn a_span_with_no_width_is_never_hit_like_chrome() {
     let offsets = [-1.5, -1.0, -0.75, -0.5, -0.25, 0.0, 0.25, 0.5];
-    for (y, id) in [(9.0, "d1"), (27.0, "d2"), (45.0, "d3")] {
-        let points: Vec<(f32, f32)> = offsets.iter().map(|offset| (16.0 + offset, y)).collect();
+    for (top, id) in [(9.0, "d1"), (27.0, "d2"), (45.0, "d3")] {
+        let points: Vec<(f32, f32)> = offsets.iter().map(|offset| (16.0 + offset, top)).collect();
         assert_eq!(
             ids_at(EMPTY_SPANS, 1.0, &points),
             vec![Some(id.to_string()); offsets.len()],

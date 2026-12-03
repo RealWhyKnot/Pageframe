@@ -30,9 +30,9 @@ style=\"font:10px Arial;padding:0 4px\">Go</button>d</span></div>\
 <div id=d3 style=\"writing-mode:vertical-rl;height:60px;width:60px\">ab<span id=s3 \
 style=\"position:relative;left:-12px;top:10px\">cdef</span></div>";
 
-fn hit_id(harness: &Harness<Page<()>>, x: f32, y: f32) -> Option<String> {
+fn hit_id(harness: &Harness<Page<()>>, left: f32, top: f32) -> Option<String> {
     let doc = harness.base();
-    let hit = doc.hit(x, y)?;
+    let hit = doc.hit(left, top)?;
     let mut node = doc.get_node(hit.node_id)?;
     loop {
         if let Some(id) = node.element_data().and_then(|element| element.id.as_ref()) {
@@ -46,7 +46,7 @@ fn ids_at(page: &str, points: &[(f32, f32)]) -> Vec<Option<String>> {
     let harness = open(App::new((), page));
     points
         .iter()
-        .map(|&(x, y)| hit_id(&harness, x, y))
+        .map(|&(left, top)| hit_id(&harness, left, top))
         .collect()
 }
 
@@ -109,15 +109,15 @@ fn nested_moved_spans_are_hit_at_their_summed_offsets() {
             .next()
             .expect("the span has a box")
     };
-    let x = (rect.x + rect.width / 2.0)
+    let left = (rect.x + rect.width / 2.0)
         .to_f32()
         .expect("the centre fits in f32");
-    let y = (rect.y + rect.height / 2.0)
+    let top = (rect.y + rect.height / 2.0)
         .to_f32()
         .expect("the centre fits in f32");
-    assert_eq!(hit_id(&harness, x, y).as_deref(), Some("inner"));
-    assert_eq!(hit_id(&harness, x, y - 16.0).as_deref(), Some("mid"));
-    assert_eq!(hit_id(&harness, x + 30.0, y).as_deref(), Some("outer"));
+    assert_eq!(hit_id(&harness, left, top).as_deref(), Some("inner"));
+    assert_eq!(hit_id(&harness, left, top - 16.0).as_deref(), Some("mid"));
+    assert_eq!(hit_id(&harness, left + 30.0, top).as_deref(), Some("outer"));
 }
 
 const LATE: &str = "<!doctype html><style>html,body{margin:0;background:#fff;font:14px Arial}\

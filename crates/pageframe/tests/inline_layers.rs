@@ -41,19 +41,19 @@ fn render(harness: &mut Harness<Page<()>>) -> Vec<u8> {
     )
 }
 
-fn pixel(buffer: &[u8], (x, y): (usize, usize)) -> [u8; 4] {
+fn pixel(buffer: &[u8], (column, row): (usize, usize)) -> [u8; 4] {
     let width = usize::try_from(WIDTH).expect("test width fits in usize");
-    let start = (y * width + x) * 4;
+    let start = (row * width + column) * 4;
     let mut rgba = [0; 4];
     rgba.copy_from_slice(&buffer[start..start + 4]);
     rgba
 }
 
-fn hit_id(harness: &Harness<Page<()>>, (x, y): (usize, usize)) -> Option<String> {
+fn hit_id(harness: &Harness<Page<()>>, (column, row): (usize, usize)) -> Option<String> {
     let doc = harness.base();
-    let x = f32::from(u16::try_from(x).ok()?) + 0.25;
-    let y = f32::from(u16::try_from(y).ok()?) + 0.25;
-    let hit = doc.hit(x, y)?;
+    let left = f32::from(u16::try_from(column).ok()?) + 0.25;
+    let top = f32::from(u16::try_from(row).ok()?) + 0.25;
+    let hit = doc.hit(left, top)?;
     let mut node = doc.get_node(hit.node_id)?;
     loop {
         if let Some(id) = node.element_data().and_then(|element| element.id.as_ref()) {

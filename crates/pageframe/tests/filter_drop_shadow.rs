@@ -8,7 +8,7 @@ fn a_blurred_drop_shadow_reaches_back_past_its_offset_like_chromes() {
     let html = "<!DOCTYPE html><html><head><style>html,body{margin:0;background:white}</style></head><body><div style='position:absolute;left:0;top:0;width:40px;height:30px;background:#36c;filter:drop-shadow(6px 6px 3px #000)'></div></body></html>";
     let mut harness = open(App::new((), html));
     let buffer = render(&mut harness);
-    for (x, y, chrome) in [
+    for (column, row, chrome) in [
         (0, 32, 246),
         (1, 32, 238),
         (3, 32, 206),
@@ -17,10 +17,10 @@ fn a_blurred_drop_shadow_reaches_back_past_its_offset_like_chromes() {
         (2, 35, 235),
         (11, 30, 20),
     ] {
-        let red = pixel(&buffer, x, y)[0];
+        let red = pixel(&buffer, column, row)[0];
         assert!(
             red.abs_diff(chrome) <= 2,
-            "({x},{y}) red {red}, Chrome {chrome}"
+            "({column},{row}) red {red}, Chrome {chrome}"
         );
     }
 }

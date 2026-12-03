@@ -180,10 +180,18 @@ pub(crate) struct Shared {
 }
 
 #[cfg(windows)]
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum ActiveRead {
+    #[default]
+    Idle,
+    Reading(Option<u64>),
+}
+
+#[cfg(windows)]
 #[derive(Default)]
 struct Reads {
     socket: Option<Arc<TrackedSocket>>,
-    active: Option<Option<u64>>,
+    active: ActiveRead,
     interrupted: bool,
 }
 
@@ -193,7 +201,7 @@ pub(crate) struct Reading<'a>(&'a Shared);
 #[cfg(windows)]
 impl Drop for Reading<'_> {
     fn drop(&mut self) {
-        lock(&self.0.reads).active = None;
+        lock(&self.0.reads).active = ActiveRead::Idle;
     }
 }
 
@@ -305,7 +313,7 @@ impl Shared {
         if self.is_stopped() || self.timeline().seek_serial != serial {
             return None;
         }
-        reads.active = Some(serial);
+        reads.active = ActiveRead::Reading(serial);
         reads.interrupted = false;
         drop(reads);
         Some(Reading(self))
@@ -314,7 +322,7 @@ impl Shared {
     #[cfg(windows)]
     pub(crate) fn cancel_read(&self, serial: u64) {
         let mut reads = lock(&self.reads);
-        if reads.active.is_some_and(|active| active != Some(serial)) {
+        if matches!(reads.active, ActiveRead::Reading(active) if active != Some(serial)) {
             reads.interrupted = true;
             if let Some(socket) = &reads.socket {
                 socket.close();

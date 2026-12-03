@@ -219,7 +219,7 @@ fn apply_points(doc: &mut BaseDocument, points: [Point; 2]) {
         rendered_point(doc, points[1]),
     ) {
         (Some((anchor, start)), Some((focus, end))) => {
-            doc.set_text_selection(anchor, start, focus, end)
+            doc.set_text_selection(anchor, start, focus, end);
         }
         _ => doc.clear_text_selection(),
     }
@@ -343,13 +343,13 @@ impl OffsetMapper<'_> {
                     style.clone_white_space_collapse()
                 });
             let mut units = 0;
-            for c in data.content.chars() {
+            for ch in data.content.chars() {
                 if id == self.point.0 && units >= self.point.1 {
                     self.result = Some(self.cursor);
                     return;
                 }
-                self.advance(c, transform, whitespace);
-                units += c.len_utf16();
+                self.advance(ch, transform, whitespace);
+                units += ch.len_utf16();
             }
             if id == self.point.0 {
                 self.result = Some(self.cursor);
@@ -385,8 +385,8 @@ impl OffsetMapper<'_> {
         }
     }
 
-    fn advance(&mut self, c: char, transform: TextTransform, whitespace: WhiteSpaceCollapse) {
-        if !pageframe_dom::util::is_inline_spacer(c) || pageframe_dom::util::is_bidi_control(c) {
+    fn advance(&mut self, ch: char, transform: TextTransform, whitespace: WhiteSpaceCollapse) {
+        if !pageframe_dom::util::is_inline_spacer(ch) || pageframe_dom::util::is_bidi_control(ch) {
             let start = self.cursor;
             self.cursor += self.text[start..]
                 .char_indices()
@@ -398,8 +398,8 @@ impl OffsetMapper<'_> {
         }
         let remaining = &self.text[self.cursor..];
         let collapsible = match whitespace {
-            WhiteSpaceCollapse::Collapse => c.is_ascii_whitespace(),
-            WhiteSpaceCollapse::PreserveBreaks => matches!(c, ' ' | '\t'),
+            WhiteSpaceCollapse::Collapse => ch.is_ascii_whitespace(),
+            WhiteSpaceCollapse::PreserveBreaks => matches!(ch, ' ' | '\t'),
             _ => false,
         };
         if collapsible {
@@ -417,30 +417,30 @@ impl OffsetMapper<'_> {
         }
         self.collapsed_space = false;
         let mut bytes = [0; 4];
-        let original = c.encode_utf8(&mut bytes);
+        let original = ch.encode_utf8(&mut bytes);
         if remaining.starts_with(&*original) {
             self.cursor += original.len();
             return;
         }
         // Consume case expansions only when they occur in the actual layout text.
-        let map_width = |c| {
-            let c = if transform.contains(TextTransform::FULL_WIDTH) {
-                pageframe_dom::full_width(c)
+        let map_width = |mapped_ch| {
+            let mapped_ch = if transform.contains(TextTransform::FULL_WIDTH) {
+                pageframe_dom::full_width(mapped_ch)
             } else {
-                c
+                mapped_ch
             };
             if transform.contains(TextTransform::FULL_SIZE_KANA) {
-                pageframe_dom::full_size_kana(c)
+                pageframe_dom::full_size_kana(mapped_ch)
             } else {
-                c
+                mapped_ch
             }
         };
         let mapped = if transform.contains(TextTransform::UPPERCASE)
             || transform.contains(TextTransform::CAPITALIZE)
         {
-            matching_prefix(remaining, c.to_uppercase().map(map_width))
+            matching_prefix(remaining, ch.to_uppercase().map(map_width))
         } else if transform.contains(TextTransform::LOWERCASE) {
-            matching_prefix(remaining, c.to_lowercase().map(map_width))
+            matching_prefix(remaining, ch.to_lowercase().map(map_width))
         } else {
             None
         };
@@ -448,7 +448,7 @@ impl OffsetMapper<'_> {
             self.cursor += bytes;
         } else if !transform.is_empty()
             && GeneralCategoryGroup::Mark
-                .contains(CodePointMapData::<GeneralCategory>::new().get(c))
+                .contains(CodePointMapData::<GeneralCategory>::new().get(ch))
         {
             // Tailored casing can remove combining marks (e.g. Greek uppercase acute).
         } else if let Some(rendered) = remaining.chars().next() {
@@ -462,11 +462,11 @@ impl OffsetMapper<'_> {
 fn matching_prefix(text: &str, mapped: impl Iterator<Item = char>) -> Option<usize> {
     let mut text = text.chars();
     let mut bytes = 0;
-    for c in mapped {
-        if text.next() != Some(c) {
+    for ch in mapped {
+        if text.next() != Some(ch) {
             return None;
         }
-        bytes += c.len_utf8();
+        bytes += ch.len_utf8();
     }
     Some(bytes)
 }

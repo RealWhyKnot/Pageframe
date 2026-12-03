@@ -9,7 +9,12 @@ use std::{
     rc::Rc,
     sync::atomic::{AtomicBool, Ordering},
 };
-use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::Graphics::DirectWrite::{
+    DWRITE_FACTORY_TYPE_ISOLATED, DWRITE_FONT_SIMULATIONS_BOLD, DWRITE_FONT_SIMULATIONS_NONE,
+    DWRITE_FONT_SIMULATIONS_OBLIQUE, DWRITE_RENDERING_MODE, DWRITE_RENDERING_MODE_GDI_CLASSIC,
+    DWRITE_RENDERING_MODE_NATURAL, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWriteCreateFactory,
+    IDWriteFontFace,
+};
 
 const MAX_FACES: usize = 128;
 const MAX_MASKS: usize = 4096;
@@ -70,7 +75,7 @@ impl FontSource {
         if self
             .strikes
             .iter()
-            .any(|s| (min..=max).contains(&u16::from(*s)))
+            .any(|strike| (min..=max).contains(&u16::from(*strike)))
         {
             return (
                 if aligned {
@@ -313,7 +318,7 @@ fn paint(
     color: Color,
     glyphs: impl Iterator<Item = Glyph>,
 ) -> bool {
-    let [sx, b, c, sy, tx, ty] = transform.as_coeffs();
+    let [sx, syx, sxy, sy, tx, ty] = transform.as_coeffs();
     let images = CACHE.with_borrow_mut(|cache| {
         let cache = cache.as_mut()?;
         let cached = cache.loaded.get(&face)?;
@@ -324,7 +329,7 @@ fn paint(
         };
         let [ox, oyx, oxy, oy, _, _] = outline.as_coeffs();
         let [xx, yx, xy, yy] = [ox, oyx, oxy, oy]
-            .map(|v| (v.to_f32().unwrap_or(f32::NAN) * 1024.0 + 0.5).floor() / 1024.0);
+            .map(|coeff| (coeff.to_f32().unwrap_or(f32::NAN) * 1024.0 + 0.5).floor() / 1024.0);
         let baseline = xx.hypot(yx);
         let vertical = if yx == 0.0 {
             yy.abs()
@@ -335,26 +340,26 @@ fn paint(
         if !size.is_finite() || size <= 0.0 || !baseline.is_finite() || baseline <= 0.0 {
             return None;
         }
-        let matrix = [xx, yx, xy, yy].map(|v| (v / vertical).to_bits());
+        let matrix = [xx, yx, xy, yy].map(|coeff| (coeff / vertical).to_bits());
         let aligned = (yx == 0.0 && xy == 0.0) || (xx == 0.0 && yy == 0.0);
         let (mode, ppem, gdi_measure) = cached.base.profile.rendering(size, aligned);
         let mut images = Vec::new();
         for glyph in glyphs {
             let gx = f64::from(glyph.x);
             let gy = f64::from(glyph.y);
-            let x = sx * gx + c * gy + tx;
-            let y = b * gx + sy * gy + ty;
-            let x = if xx == 0.0 {
-                (x + 0.5).floor() * 4.0
+            let px = sx * gx + sxy * gy + tx;
+            let py = syx * gx + sy * gy + ty;
+            let snapped_x = if xx == 0.0 {
+                (px + 0.5).floor() * 4.0
             } else {
-                (x * 4.0 + 0.5).floor()
+                (px * 4.0 + 0.5).floor()
             };
-            let y = if yx == 0.0 {
-                crate::hinted_baseline(y) * 4.0
+            let snapped_y = if yx == 0.0 {
+                crate::hinted_baseline(py) * 4.0
             } else {
-                (y * 4.0 + 0.5).floor()
+                (py * 4.0 + 0.5).floor()
             };
-            if !x.is_finite() || !y.is_finite() {
+            if !snapped_x.is_finite() || !snapped_y.is_finite() {
                 return None;
             }
             let key = MaskKey {
@@ -364,7 +369,8 @@ fn paint(
                 gdi_measure,
                 mode: mode.0,
                 glyph: glyph.id.try_into().ok()?,
-                quarters: [x, y].map(|v| v.rem_euclid(4.0).to_u8().unwrap_or(0)),
+                quarters: [snapped_x, snapped_y]
+                    .map(|coord| coord.rem_euclid(4.0).to_u8().unwrap_or(0)),
             };
             let mask = match cache.masks.entry(key) {
                 Entry::Occupied(entry) => entry.into_mut(),
@@ -379,8 +385,8 @@ fn paint(
                 images.push((
                     image,
                     (
-                        x.div_euclid(4.0) + f64::from(mask.left),
-                        y.div_euclid(4.0) + f64::from(mask.top),
+                        snapped_x.div_euclid(4.0) + f64::from(mask.left),
+                        snapped_y.div_euclid(4.0) + f64::from(mask.top),
                     ),
                 ));
             }

@@ -57,8 +57,8 @@ fn open() -> Harness<Page<()>> {
     harness
 }
 
-fn expected(x: f64, y: f64, parent: &str) -> (f64, f64, Option<String>) {
-    (x, y, Some(parent.to_string()))
+fn expected(left: f64, top: f64, parent: &str) -> (f64, f64, Option<String>) {
+    (left, top, Some(parent.to_string()))
 }
 
 #[test]

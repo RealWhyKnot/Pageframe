@@ -1,5 +1,7 @@
 mod support;
 
+use std::fmt::Write as _;
+
 use pageframe::{App, Event, EventKind, Key, NamedKey, Page, Ui};
 use pageframe_test_harness::Harness;
 use support::{HEIGHT, open, pixel, render};
@@ -42,8 +44,8 @@ fn is_open(harness: &Opened) -> bool {
 
 fn click_row(harness: &mut Opened, selector: &str, row: u8) {
     let rect = harness.layout_rect(selector);
-    let y = rect.y + rect.height + 1.0 + ROW * f32::from(row) + ROW / 2.0;
-    harness.click_at(rect.x + 10.0, y);
+    let top = rect.y + rect.height + 1.0 + ROW * f32::from(row) + ROW / 2.0;
+    harness.click_at(rect.x + 10.0, top);
 }
 
 fn named(key: NamedKey) -> Key {
@@ -185,8 +187,8 @@ fn open_popup_is_painted_over_the_page() {
     assert!((layout.y - f64::from(rect.y + rect.height)).abs() < 0.01);
     assert!((layout.width - f64::from(rect.width)).abs() < 0.01);
     assert_eq!(layout.rows.len(), 3);
-    let blue = |buffer: &[u8], x: usize, y: usize| {
-        let [red, _, blue, _] = pixel(buffer, x, y);
+    let blue = |buffer: &[u8], column: usize, row: usize| {
+        let [red, _, blue, _] = pixel(buffer, column, row);
         blue > 180 && red < 80
     };
     assert!(blue(&open, 95, 45));
@@ -216,9 +218,10 @@ fn popup_opens_upwards_when_there_is_no_room_below() {
 #[test]
 fn oversized_lists_stay_inside_the_window_and_scroll() {
     let mut harness = page();
-    let rows: String = (0..2_000)
-        .map(|index| format!("<option>Row {index}</option>"))
-        .collect();
+    let mut rows = String::new();
+    for index in 0..2_000 {
+        let _ = write!(rows, "<option>Row {index}</option>");
+    }
     let html = format!("<option>{}</option>{rows}", "W".repeat(20_000));
     harness.doc.ui().select("#fruit").set_html(&html);
     harness.pump();
@@ -279,9 +282,10 @@ fn a_popup_does_not_come_back_after_focus_moved_away() {
 #[test]
 fn page_keys_move_three_options() {
     let mut harness = page();
-    let rows: String = (0..8)
-        .map(|index| format!("<option>Row {index}</option>"))
-        .collect();
+    let mut rows = String::new();
+    for index in 0..8 {
+        let _ = write!(rows, "<option>Row {index}</option>");
+    }
     harness.doc.ui().select("#plain").set_html(&rows);
     harness.pump();
     harness.click("#plain");

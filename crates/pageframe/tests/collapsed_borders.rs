@@ -183,8 +183,11 @@ fn parts(table: &str, columns: &str, row: &str) -> Vec<u8> {
     )
 }
 
-fn line(buffer: &[u8], y: usize, xs: &[usize]) -> Vec<[u8; 4]> {
-    xs.iter().map(|x| pixel(buffer, *x, y)).collect()
+fn line(buffer: &[u8], row: usize, columns: &[usize]) -> Vec<[u8; 4]> {
+    columns
+        .iter()
+        .map(|column| pixel(buffer, *column, row))
+        .collect()
 }
 
 #[test]
@@ -280,7 +283,7 @@ fn a_row_group_border_goes_around_the_group_only() {
     );
     let column: Vec<_> = [0, 5, 6, 19, 20, 21, 22, 35, 36, 41, 42]
         .iter()
-        .map(|y| pixel(&buffer, 10, *y))
+        .map(|row| pixel(&buffer, 10, *row))
         .collect();
     assert_eq!(
         column,

@@ -14,8 +14,8 @@ const ROW: &str = "<style>html,body{margin:0;background:#fff;font:14px Arial}div
 
 const STRIPES: &str = "<style>html,body{margin:0;background:white}div{width:110px;height:70px;background:repeating-linear-gradient(90deg,#000 0 6px,#fc0 6px 12px)}</style><div></div>";
 
-fn device_pixel(buffer: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
-    let offset = usize::try_from((y * width + x) * 4).expect("pixel offset fits in usize");
+fn device_pixel(buffer: &[u8], width: u32, column: u32, row: u32) -> [u8; 4] {
+    let offset = usize::try_from((row * width + column) * 4).expect("pixel offset fits in usize");
     buffer[offset..offset + 4]
         .try_into()
         .expect("a pixel has four channels")

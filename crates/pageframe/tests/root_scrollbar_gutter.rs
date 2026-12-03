@@ -31,7 +31,10 @@ fn check(html_attrs: &str, css: &str, body: &str, expected: Expected<'_>) {
             .expect("the element has a box");
         let found = [rect.x, rect.y, rect.width, rect.height];
         assert!(
-            found.iter().zip(want).all(|(a, b)| (a - b).abs() <= 0.01),
+            found
+                .iter()
+                .zip(want)
+                .all(|(got, expected)| (got - expected).abs() <= 0.01),
             "{css} {html_attrs} #{id}: found {found:?}, Chrome 157 has {want:?}"
         );
     }

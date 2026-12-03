@@ -25,9 +25,9 @@ fn draw(body: &str) -> Vec<u8> {
     )
 }
 
-fn pixel(buffer: &[u8], x: usize, y: usize) -> [u8; 4] {
+fn pixel(buffer: &[u8], column: usize, row: usize) -> [u8; 4] {
     let width = usize::try_from(WIDTH).expect("test width fits in usize");
-    let start = (y * width + x) * 4;
+    let start = (row * width + column) * 4;
     let mut rgba = [0; 4];
     rgba.copy_from_slice(&buffer[start..start + 4]);
     rgba
@@ -63,12 +63,13 @@ fn column_rules_span_the_content_box_like_chrome() {
         let buffer = draw(&body);
         for (left, right, chrome) in rules {
             let mut found: Option<[usize; 4]> = None;
-            for y in 0..usize::try_from(HEIGHT).expect("test height fits in usize") {
-                for x in left..right {
-                    if pixel(&buffer, x, y) == blue {
-                        found = Some(found.map_or([x, y, x, y], |[x0, y0, x1, _]| {
-                            [x0.min(x), y0, x1.max(x), y]
-                        }));
+            for row in 0..usize::try_from(HEIGHT).expect("test height fits in usize") {
+                for column in left..right {
+                    if pixel(&buffer, column, row) == blue {
+                        found =
+                            Some(found.map_or([column, row, column, row], |[x0, y0, x1, _]| {
+                                [x0.min(column), y0, x1.max(column), row]
+                            }));
                     }
                 }
             }

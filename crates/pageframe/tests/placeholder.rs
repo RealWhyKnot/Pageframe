@@ -70,11 +70,11 @@ fn ink(buffer: &[u8], scale: u16, top: usize, bottom: usize) -> Ink {
     for row in top * scale..bottom * scale {
         let mut inked = false;
         for column in 8 * scale..100 * scale {
-            let [r, g, b, _] = sample(column, row);
-            if r > 150 && g < 80 && b < 80 {
+            let [red_ch, green_ch, blue_ch, _] = sample(column, row);
+            if red_ch > 150 && green_ch < 80 && blue_ch < 80 {
                 red += 1;
             }
-            let low = r.min(g).min(b);
+            let low = red_ch.min(green_ch).min(blue_ch);
             if low < 230 {
                 inked = true;
                 darkest = darkest.min(low);

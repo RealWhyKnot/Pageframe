@@ -12,8 +12,7 @@ fn run(html: &str) -> (String, String, Vec<String>) {
         .expect("#out exists");
     let title = inner
         .find_title_node()
-        .map(|node| node.text_content())
-        .unwrap_or_default();
+        .map_or_default(pageframe_dom::Node::text_content);
     (
         inner.get_node(out).expect("node exists").text_content(),
         title,

@@ -102,9 +102,9 @@ fn fallback_paints_text_and_the_sized_frame() {
     ));
     let buffer = render(&mut harness);
     assert_eq!(pixel(&buffer, 40, 0), [192, 192, 192, 255]);
-    assert!((3..20).any(|y| (18..75).any(|x| {
-        let p = pixel(&buffer, x, y);
-        p[0] > 180 && p[1] < 120 && p[2] < 120
+    assert!((3..20).any(|row| (18..75).any(|column| {
+        let sample = pixel(&buffer, column, row);
+        sample[0] > 180 && sample[1] < 120 && sample[2] < 120
     })));
     assert_eq!(pixel(&buffer, 81, 10), [255, 255, 255, 255]);
 }
@@ -404,14 +404,14 @@ fn sized_alt_text_sits_on_its_last_line_in_standards_mode() {
     assert_eq!(line_and_box("<!doctype html>", padded), (40.0, 0.0));
 }
 
-fn icon_outline(doctype: &str, attributes: &str, x: usize, y: usize) -> [u8; 4] {
+fn icon_outline(doctype: &str, attributes: &str, column: usize, row: usize) -> [u8; 4] {
     let mut harness = open(App::new(
         (),
         &format!(
             "{doctype}<style>html,body{{margin:0;background:white;font:16px/20px Arial}}</style><img {attributes}>"
         ),
     ));
-    pixel(&render(&mut harness), x, y)
+    pixel(&render(&mut harness), column, row)
 }
 
 #[test]
@@ -454,14 +454,14 @@ fn standards_images_without_alt_text_need_both_dimensions_for_an_icon() {
     assert_eq!(icon_outline("<!doctype html>", attributes, 2, 12), outline);
 }
 
-fn link_pixel(attributes: &str, x: usize, y: usize) -> [u8; 4] {
+fn link_pixel(attributes: &str, column: usize, row: usize) -> [u8; 4] {
     let mut harness = open(App::new(
         (),
         &format!(
             "<style>html,body{{margin:0;background:white;font:16px/20px Arial}}</style><a href='#x'><img src='data:,bad' alt='Hello link' {attributes}></a>"
         ),
     ));
-    pixel(&render(&mut harness), x, y)
+    pixel(&render(&mut harness), column, row)
 }
 
 #[test]

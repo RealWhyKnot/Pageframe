@@ -43,7 +43,10 @@ fn check(body: &str, expected: Expected<'_>) {
             .expect("the element has a box");
         let found = [rect.x, rect.y, rect.width, rect.height];
         assert!(
-            found.iter().zip(want).all(|(a, b)| (a - b).abs() <= 0.01),
+            found
+                .iter()
+                .zip(want)
+                .all(|(got, expected_val)| (got - expected_val).abs() <= 0.01),
             "#{id}: found {found:?}, Chrome 157 has {want:?}"
         );
         let place = doc.offset_rect(node).expect("the element has an offset");

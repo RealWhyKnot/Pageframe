@@ -62,8 +62,7 @@ fn serve() -> Url {
                 let (status, kind, body) = route(&path);
                 let location = path
                     .strip_prefix("/hop/")
-                    .map(|target| format!("Location: {target}\r\n"))
-                    .unwrap_or_default();
+                    .map_or_default(|target| format!("Location: {target}\r\n"));
                 let response = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\n{location}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
@@ -261,7 +260,7 @@ document.getElementById("go").addEventListener("click", (event) => {
     assert_eq!(session.size(), (600, 400));
     session.poll();
     session.take_redraw();
-    assert!(!session.handle_input(HostInputEvent::ModifiersChanged(Default::default())));
+    assert!(!session.handle_input(HostInputEvent::ModifiersChanged(Modifiers::default())));
     let down = HostInputEvent::PointerDown {
         x: 100.0,
         y: 40.0,
@@ -442,10 +441,18 @@ fn repeated_state_events_are_coalesced() {
     assert_eq!(titles, [&HostEvent::TitleChanged(String::from("t999"))]);
 }
 
-fn click(session: &mut HostSession, x: f64, y: f64) {
+fn click(session: &mut HostSession, left: f64, top: f64) {
     let button = MouseEventButton::Main;
-    session.handle_input(HostInputEvent::PointerDown { x, y, button });
-    session.handle_input(HostInputEvent::PointerUp { x, y, button });
+    session.handle_input(HostInputEvent::PointerDown {
+        x: left,
+        y: top,
+        button,
+    });
+    session.handle_input(HostInputEvent::PointerUp {
+        x: left,
+        y: top,
+        button,
+    });
 }
 
 fn url_changes(session: &mut HostSession) -> Vec<Url> {

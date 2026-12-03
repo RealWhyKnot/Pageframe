@@ -58,12 +58,12 @@ fn boxes((numerator, denominator): (u16, u16)) -> Vec<(f64, f64)> {
         .collect()
 }
 
-fn assert_boxes(scale: (u16, u16), expected: [(f64, f64); 17]) {
+fn assert_boxes(scale: (u16, u16), expected: &[(f64, f64); 17]) {
     let found = boxes(scale);
-    for ((id, (y, height)), (want_y, want_height)) in IDS.iter().zip(found).zip(expected) {
+    for ((id, (top, height)), &(want_y, want_height)) in IDS.iter().zip(found).zip(expected) {
         assert!(
-            (y - want_y).abs() <= 0.02 && (height - want_height).abs() <= 0.02,
-            "{id} at {scale:?}: y {y} height {height}, Chrome 157 has y {want_y} height {want_height}"
+            (top - want_y).abs() <= 0.02 && (height - want_height).abs() <= 0.02,
+            "{id} at {scale:?}: y {top} height {height}, Chrome 157 has y {want_y} height {want_height}"
         );
     }
 }
@@ -72,7 +72,7 @@ fn assert_boxes(scale: (u16, u16), expected: [(f64, f64); 17]) {
 fn annotations_borrow_the_space_above_their_line() {
     assert_boxes(
         (1, 1),
-        [
+        &[
             (0.0, 40.0),
             (40.0, 34.0),
             (36.0, 7.0),
@@ -98,7 +98,7 @@ fn annotations_borrow_the_space_above_their_line() {
 fn borrowed_annotation_space_holds_at_double_scale() {
     assert_boxes(
         (2, 1),
-        [
+        &[
             (0.0, 40.0),
             (40.0, 34.5),
             (36.0, 8.0),

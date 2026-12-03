@@ -23,9 +23,9 @@ fn draw(style: &str, body: &str) -> Vec<u8> {
 
 fn has_ink(buffer: &[u8], rows: std::ops::Range<usize>) -> bool {
     let width = usize::try_from(WIDTH).expect("test width fits in usize");
-    rows.into_iter().any(|y| {
-        (0..width).any(|x| {
-            let [red, green, blue, _] = pixel(buffer, x, y);
+    rows.into_iter().any(|row| {
+        (0..width).any(|column| {
+            let [red, green, blue, _] = pixel(buffer, column, row);
             red < 128 && green < 128 && blue < 128
         })
     })
@@ -40,9 +40,9 @@ fn ink_columns(
     rows: std::ops::Range<usize>,
 ) -> impl DoubleEndedIterator<Item = usize> {
     let width = usize::try_from(WIDTH).expect("test width fits in usize");
-    (0..width).filter(move |&x| {
-        rows.clone().any(|y| {
-            let [red, green, blue, _] = pixel(buffer, x, y);
+    (0..width).filter(move |&column| {
+        rows.clone().any(|row| {
+            let [red, green, blue, _] = pixel(buffer, column, row);
             red < 128 && green < 128 && blue < 128
         })
     })
@@ -251,7 +251,7 @@ fn balance_keeps_the_start_edge_in_rtl() {
     for rows in [0..10, 10..20] {
         let left = first_ink_column(&balanced, rows.clone());
         assert!(
-            left.is_some_and(|x| x > 20),
+            left.is_some_and(|column| column > 20),
             "rows {rows:?} start at {left:?}"
         );
     }
@@ -317,7 +317,7 @@ fn balance_uses_the_first_plaintext_paragraphs_direction() {
     for rows in [0..10, 10..20] {
         let left = first_ink_column(&rtl, rows.clone());
         assert!(
-            left.is_some_and(|x| x <= 1),
+            left.is_some_and(|column| column <= 1),
             "rows {rows:?} start at {left:?}"
         );
     }
@@ -450,9 +450,9 @@ fn clamp_ellipsis_stays_inside_a_line_beside_a_float() {
          <div>aaaa bbbbb cccc bbbbb dddd eeee ffff</div></div>",
     );
     let ink = |columns: std::ops::Range<usize>, rows: std::ops::Range<usize>| {
-        rows.into_iter().any(|y| {
-            columns.clone().any(|x| {
-                let [red, green, blue, _] = pixel(&buffer, x, y);
+        rows.into_iter().any(|row| {
+            columns.clone().any(|column| {
+                let [red, green, blue, _] = pixel(&buffer, column, row);
                 red < 128 && green < 128 && blue < 128
             })
         })
@@ -470,9 +470,9 @@ fn overflow_ellipsis_stops_before_a_right_float() {
         "<div class=\"o\"><div class=\"f\"></div>aaaa bbbbb cccc dddd</div>",
     );
     assert!(has_ink(&buffer, 0..10), "the line drew no text");
-    let beside_float = (0..10).any(|y| {
-        (60..120).any(|x| {
-            let [red, green, blue, _] = pixel(&buffer, x, y);
+    let beside_float = (0..10).any(|row| {
+        (60..120).any(|column| {
+            let [red, green, blue, _] = pixel(&buffer, column, row);
             red < 128 && green < 128 && blue < 128
         })
     });
@@ -487,9 +487,9 @@ fn right_aligned_cut_line_keeps_the_letters_chrome_keeps() {
         &format!("<div class=\"c\">{row}<br>{row}<br>HHH</div>"),
     );
     let tall_ink = |columns: std::ops::Range<usize>| {
-        (11..14).any(|y| {
-            columns.clone().any(|x| {
-                let [red, green, blue, _] = pixel(&buffer, x, y);
+        (11..14).any(|row_idx| {
+            columns.clone().any(|column| {
+                let [red, green, blue, _] = pixel(&buffer, column, row_idx);
                 red < 128 && green < 128 && blue < 128
             })
         })

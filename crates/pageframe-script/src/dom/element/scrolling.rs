@@ -23,19 +23,20 @@ fn current_scroll_offset(
     } else {
         doc.get_node(node_id)
             .filter(|node| node.element_data().is_some())
-            .map(|node| *node.scroll_offset())
-            .unwrap_or(pageframe_dom::Point { x: 0.0, y: 0.0 })
+            .map_or(pageframe_dom::Point { x: 0.0, y: 0.0 }, |node| {
+                *node.scroll_offset()
+            })
     }
 }
 
-/// Convert a JS value to a scroll coordinate: WebIDL `unrestricted double`,
+/// Convert a JS value to a scroll coordinate: `WebIDL` `unrestricted double`,
 /// with non-finite values normalized to 0 per the cssom-view spec.
 fn scroll_coord(value: &JsValue, context: &mut Context) -> JsResult<f64> {
     let number = value.to_number(context)?;
     Ok(if number.is_finite() { number } else { 0.0 })
 }
 
-/// Parse a WebIDL `ScrollBehavior` enumeration value (`undefined` maps to the
+/// Parse a `WebIDL` `ScrollBehavior` enumeration value (`undefined` maps to the
 /// default, "auto"; other invalid values throw a `TypeError`)
 fn parse_scroll_behavior(value: &JsValue, context: &mut Context) -> JsResult<ScrollBehavior> {
     if value.is_undefined() {
@@ -64,9 +65,9 @@ pub(crate) struct ScrollToArgs {
     pub(crate) behavior: ScrollBehavior,
 }
 
-/// Parse the WebIDL `scrollTo(x, y)` / `scrollTo(options)` overloads: two or
+/// Parse the `WebIDL` `scrollTo(x, y)` / `scrollTo(options)` overloads: two or
 /// more arguments are coordinates; a single argument must be a `ScrollToOptions`
-/// dictionary (a single non-object argument throws a `TypeError`, per WebIDL
+/// dictionary (a single non-object argument throws a `TypeError`, per `WebIDL`
 /// dictionary conversion).
 pub(crate) fn parse_scroll_to_args(
     args: &[JsValue],
@@ -206,7 +207,7 @@ pub(super) fn scroll_by_method(
     Ok(JsValue::undefined())
 }
 
-/// Parse a WebIDL `ScrollLogicalPosition` enumeration value (`undefined` maps
+/// Parse a `WebIDL` `ScrollLogicalPosition` enumeration value (`undefined` maps
 /// to the given default; other invalid values throw a `TypeError`)
 fn parse_scroll_logical_position(
     value: &JsValue,

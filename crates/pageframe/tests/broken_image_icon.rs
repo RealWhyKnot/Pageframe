@@ -9,7 +9,7 @@ const PAGE: &str = "<!doctype html><style>html,body{margin:0;background:white;fo
 fn broken_image_icon_matches_chromes_pixels() {
     let mut harness = open(App::new((), PAGE));
     let buffer = render(&mut harness);
-    for (x, y, chrome) in [
+    for (column, row, chrome) in [
         (5, 0, 163),
         (0, 10, 149),
         (15, 12, 146),
@@ -21,10 +21,10 @@ fn broken_image_icon_matches_chromes_pixels() {
         (4, 15, 131),
         (14, 15, 131),
     ] {
-        let red = pixel(&buffer, x, y)[0];
+        let red = pixel(&buffer, column, row)[0];
         assert!(
             red.abs_diff(chrome) <= 2,
-            "({x},{y}) red {red}, Chrome {chrome}"
+            "({column},{row}) red {red}, Chrome {chrome}"
         );
     }
 }
