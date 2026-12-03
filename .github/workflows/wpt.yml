@@ -4,21 +4,21 @@ on:
   pull_request:
     branches: [main]
     paths-ignore:
-      - '**.md'
-      - 'LICENSE-*'
-      - 'NOTICE'
-      - '.gitignore'
-      - '.gitattributes'
-      - '.editorconfig'
+      - "**.md"
+      - "LICENSE-*"
+      - "NOTICE"
+      - ".gitignore"
+      - ".gitattributes"
+      - ".editorconfig"
   push:
     branches: [main]
     paths-ignore:
-      - '**.md'
-      - 'LICENSE-*'
-      - 'NOTICE'
-      - '.gitignore'
-      - '.gitattributes'
-      - '.editorconfig'
+      - "**.md"
+      - "LICENSE-*"
+      - "NOTICE"
+      - ".gitignore"
+      - ".gitattributes"
+      - ".editorconfig"
   workflow_dispatch:
 
 concurrency:
@@ -45,14 +45,14 @@ jobs:
       - name: Set up Rust
         uses: RealWhyKnot/workflows/setup-rust@v1
         with:
-          cache: 'false'
+          cache: "false"
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: pageframe-wpt-linux
-          cache-all-crates: 'true'
-          cache-workspace-crates: 'true'
+          cache-all-crates: "true"
+          cache-workspace-crates: "true"
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install Fontconfig
@@ -146,7 +146,7 @@ jobs:
         if: github.event_name == 'pull_request'
         uses: RealWhyKnot/workflows/setup-rust@v1
         with:
-          cache: 'false'
+          cache: "false"
 
       - name: Fetch the main-branch report
         id: baseline

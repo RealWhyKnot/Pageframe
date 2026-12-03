@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+shopt -s inherit_errexit
+
+repo_root=$(git rev-parse --show-toplevel)
+cd "${repo_root}"
+
+if [[ ${OS:-} == Windows_NT ]]; then
+  printf '%s\n' 'cargo test --workspace --all-targets --locked'
+  cargo test --workspace --all-targets --locked
+else
+  printf '%s\n' 'cargo test skipped: the Chrome parity references were measured with Windows fonts'
+fi
+
+printf '%s\n' 'python -m unittest discover -s .github/scripts'
+python -B -m unittest discover -s .github/scripts
+
+printf '%s\n' 'Test-UpdateChangelog.ps1'
+pwsh -NoProfile -File .github/changelog/Test-UpdateChangelog.ps1
+
+printf '%s\n' 'Test-GetNightlyBetaPlan.ps1'
+pwsh -NoProfile -File .github/scripts/Test-GetNightlyBetaPlan.ps1
+
+printf '%s\n' 'Test-NewRelease.ps1'
+pwsh -NoProfile -File .github/scripts/Test-NewRelease.ps1

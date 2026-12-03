@@ -14,8 +14,6 @@
 /crates/stylo_taffy/
 /tests/
 /wpt/
-/docs/
 /.github/scripts/
-/.github/workflows/
 package-lock.json
 bun.lock

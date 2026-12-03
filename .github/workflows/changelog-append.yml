@@ -4,16 +4,16 @@ on:
   push:
     branches: [main]
     paths-ignore:
-      - 'CHANGELOG.md'
-      - '.gitignore'
-      - '.gitattributes'
-      - '.editorconfig'
+      - "CHANGELOG.md"
+      - ".gitignore"
+      - ".gitattributes"
+      - ".editorconfig"
   workflow_dispatch:
     inputs:
       range:
-        description: 'Commit range to append, for example abc123..def456.'
+        description: "Commit range to append, for example abc123..def456."
         required: false
-        default: ''
+        default: ""
 
 permissions:
   contents: write

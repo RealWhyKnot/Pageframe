@@ -4,23 +4,23 @@ on:
   push:
     branches: [main]
     paths-ignore:
-      - '**.md'
-      - '!CHANGELOG.md'
-      - 'LICENSE-*'
-      - 'NOTICE'
-      - '.gitignore'
-      - '.gitattributes'
-      - '.editorconfig'
+      - "**.md"
+      - "!CHANGELOG.md"
+      - "LICENSE-*"
+      - "NOTICE"
+      - ".gitignore"
+      - ".gitattributes"
+      - ".editorconfig"
   pull_request:
     branches: [main]
     paths-ignore:
-      - '**.md'
-      - '!CHANGELOG.md'
-      - 'LICENSE-*'
-      - 'NOTICE'
-      - '.gitignore'
-      - '.gitattributes'
-      - '.editorconfig'
+      - "**.md"
+      - "!CHANGELOG.md"
+      - "LICENSE-*"
+      - "NOTICE"
+      - ".gitignore"
+      - ".gitattributes"
+      - ".editorconfig"
   workflow_dispatch:
 
 concurrency:
@@ -180,7 +180,7 @@ jobs:
       - name: Set up Rust
         uses: RealWhyKnot/workflows/setup-rust@v1
         with:
-          toolchain: '1.99'
+          toolchain: "1.99"
           cache-key: cargo-msrv
 
       - name: Build

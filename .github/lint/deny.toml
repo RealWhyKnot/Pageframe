@@ -16,10 +16,13 @@ allow = [
   "BSD-2-Clause",
   "BSD-3-Clause",
   "BSL-1.0",
+  "IJG",
   "ISC",
   "Zlib",
   "0BSD",
   "Unicode-3.0",
+  "CDLA-Permissive-2.0",
+  "GPL-3.0-or-later",
 ]
 confidence-threshold = 0.93
 
@@ -30,11 +33,14 @@ ignore = true
 multiple-versions = "allow"
 wildcards = "deny"
 allow-wildcard-paths = true
+deny = [
+  { crate = "openssl-sys", reason = "TLS goes through rustls (SEC-32)" },
+  { crate = "native-tls", reason = "TLS goes through rustls (SEC-32)" },
+]
 
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-
 allow-git = [
   "https://github.com/DioxusLabs/anyrender",
   "https://github.com/DioxusLabs/taffy",

@@ -3,7 +3,7 @@ name: Release
 on:
   push:
     tags:
-      - 'v*'
+      - "v*"
   workflow_dispatch:
     inputs:
       tag:
@@ -78,7 +78,7 @@ jobs:
         with:
           sha: ${{ steps.tag.outputs.sha }}
           workflow: ci.yml
-          timeout-minutes: '60'
+          timeout-minutes: "60"
 
   publish:
     name: Publish ${{ needs.validate.outputs.tag }}
@@ -110,7 +110,7 @@ jobs:
           title: Pageframe ${{ needs.validate.outputs.tag }}
           notes-file: ${{ steps.notes.outputs.file }}
           prerelease: ${{ needs.validate.outputs.prerelease }}
-          draft-first: 'true'
+          draft-first: "true"
 
   changelog:
     name: Promote the changelog for ${{ needs.validate.outputs.tag }}
