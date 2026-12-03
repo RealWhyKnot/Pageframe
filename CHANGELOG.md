@@ -12,6 +12,7 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - Upload BGRA video frames directly on GPU (cbcc3f8)
 - Optimize canvas and video frame playback (b209172)
 - **deps-dev:** Bump the lint group across 1 directory with 3 updates (731ea15)
+- **deps:** Bump pin-project-lite (c7464b7)
 
 ### Fixed
 
