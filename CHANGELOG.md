@@ -4,6 +4,12 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 
 ## Unreleased
 
+_No notable changes yet._
+
+---
+
+## [v0.1.0](https://github.com/RealWhyKnot/Pageframe/releases/tag/v0.1.0) - 2026-12-03
+
 ### Changed
 
 - **dom:** Share the Linux font substitute lookup (3af5da2)
