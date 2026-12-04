@@ -1,17 +1,17 @@
 //! Enable the dom to participate in styling by servo
-//!
 
 mod table_border;
 
+use num_traits::ToPrimitive as _;
 use pageframe_traits::node_id::NodeId;
+use std::num::NonZeroUsize;
 use std::ptr::NonNull;
 use std::sync::atomic::Ordering;
 use std::sync::{Mutex, PoisonError};
 
 use crate::StyleThreading;
 use crate::layout::damage::compute_layout_damage;
-use crate::node::Node;
-use crate::node::NodeData;
+use crate::node::{ElementData, Node, NodeData};
 use markup5ever::{LocalName, LocalNameStaticSet, Namespace, NamespaceStaticSet, local_name, ns};
 use selectors::bloom::BLOOM_HASH_MASK;
 use selectors::{
@@ -21,19 +21,12 @@ use selectors::{
     sink::Push,
 };
 use style::CaseSensitivityExt;
-use style::animation::AnimationSetKey;
-use style::animation::AnimationState;
+use style::animation::{AnimationSetKey, AnimationState, ElementAnimationSet};
 use style::applicable_declarations::ApplicableDeclarationBlock;
 use style::bloom::each_relevant_element_hash;
 use style::color::AbsoluteColor;
 use style::data::{ElementDataMut, ElementDataRef};
 use style::global_style_data::STYLE_THREAD_POOL;
-
-/// Serialises `Parallel` style traversals across documents. Stylo's per-worker
-/// caches (`StyleSharingCache`, `StyleBloom`) live in native thread-locals that
-/// a traversal borrows mutably for its whole duration, so two traversals in
-/// flight on the shared pool at once panic with `already mutably borrowed`.
-static PARALLEL_TRAVERSAL_LOCK: Mutex<()> = Mutex::new(());
 use style::invalidation::element::restyle_hints::RestyleHint;
 use style::properties::ComputedValues;
 use style::properties::{Importance, PropertyDeclaration};
@@ -43,7 +36,9 @@ use style::selector_parser::PseudoElement;
 use style::selector_parser::RestyleDamage;
 use style::stylesheets::layer_rule::LayerOrder;
 use style::stylesheets::scope_rule::ImplicitScopeRoot;
+use style::traversal::recalc_style_at;
 use style::values::AtomString;
+use style::values::computed::text::TextAlign as StyloTextAlign;
 use style::values::specified::{NoCalcPercentage, XLang};
 use style::{
     Atom,
@@ -65,7 +60,11 @@ use style::{
 };
 use style_dom::ElementState;
 
-use style::values::computed::text::TextAlign as StyloTextAlign;
+/// Serialises `Parallel` style traversals across documents. Stylo's per-worker
+/// caches (`StyleSharingCache`, `StyleBloom`) live in native thread-locals that
+/// a traversal borrows mutably for its whole duration, so two traversals in
+/// flight on the shared pool at once panic with `already mutably borrowed`.
+static PARALLEL_TRAVERSAL_LOCK: Mutex<()> = Mutex::new(());
 
 const SVG_PAINT_ATTRIBUTES: &[&str] = &[
     "fill",
@@ -85,31 +84,19 @@ const SVG_PAINT_ATTRIBUTES: &[&str] = &[
     "stroke-width",
 ];
 
+fn opaque_node_id(opaque: OpaqueNode) -> NodeId {
+    NodeId::from_u64(u64::try_from(opaque.id()).expect("pointer width fits in u64"))
+}
+
+fn node_id_to_usize(id: NodeId) -> usize {
+    usize::try_from(id.as_u64()).expect("node id fits in usize")
+}
+
 impl crate::document::BaseDocument {
-    pub fn resolve_stylist(&mut self, now: f64) {
-        style::thread_state::enter(ThreadState::LAYOUT);
-
-        let guard = &self.guard;
-        let guards = StylesheetGuards {
-            author: &guard.read(),
-            ua_or_user: &guard.read(),
-        };
-
-        let root = TDocument::as_node(&&self.nodes[self.root_node_id])
-            .first_element_child()
-            .unwrap()
-            .as_element()
-            .unwrap();
-
-        self.stylist
-            .flush(&guards)
-            .process_style(root, Some(&self.snapshots));
-        self.invalidate_relative_selectors_for_snapshots();
-
-        // Mark actively animating nodes as dirty
+    fn advance_animations_before_restyle(&mut self, now: f64) {
         let mut sets = self.animations.sets.write();
         for (key, set) in sets.iter_mut() {
-            let node_id = NodeId::from_u64(key.node.id() as u64);
+            let node_id = opaque_node_id(key.node);
 
             // Drop animations belonging to nodes that are no longer in the
             // document. A removed element is never restyled, so it would never
@@ -129,7 +116,7 @@ impl crate::document::BaseDocument {
 
             self.nodes[node_id].set_restyle_hint(RestyleHint::RESTYLE_SELF);
 
-            for animation in set.animations.iter_mut() {
+            for animation in &mut set.animations {
                 if animation.state == AnimationState::Pending && animation.started_at <= now {
                     animation.state = AnimationState::Running;
                 }
@@ -140,7 +127,7 @@ impl crate::document::BaseDocument {
                 }
             }
 
-            for transition in set.transitions.iter_mut() {
+            for transition in &mut set.transitions {
                 if transition.state == AnimationState::Pending && transition.start_time <= now {
                     transition.state = AnimationState::Running;
                 }
@@ -149,69 +136,16 @@ impl crate::document::BaseDocument {
                 }
             }
         }
-        drop(sets);
+    }
 
-        // Build the style context used by the style traversal
-        let context = SharedStyleContext {
-            traversal_flags: TraversalFlags::empty(),
-            stylist: &self.stylist,
-            options: GLOBAL_STYLE_DATA.options.clone(),
-            guards,
-            visited_styles_enabled: false,
-            animations: self.animations.clone(),
-            current_time_for_animations: now,
-            snapshot_map: &self.snapshots,
-            registered_speculative_painters: &RegisteredPaintersImpl,
-        };
-
-        // components/layout_2020/lib.rs:983
-        let root = self.root_element();
-        // dbg!(root);
-        let token = RecalcStyle::pre_traverse(root, &context);
-
-        let mut nodes_needing_style_image_flush = Vec::new();
-        let mut placeholder_hosts = Vec::new();
-        if token.should_traverse() {
-            // Style the elements, resolving their data
-            let mut traverser = RecalcStyle::new(context);
-            // `Sequential` bypasses Stylo's global pool. See `StyleThreading`.
-            let parallel = matches!(self.style_threading, StyleThreading::Parallel);
-            let _traversal_lock = parallel.then(|| {
-                PARALLEL_TRAVERSAL_LOCK
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-            });
-            let pool_guard = parallel.then(|| STYLE_THREAD_POOL.pool());
-            let rayon_pool = pool_guard.as_ref().and_then(|g| g.as_ref());
-            style::driver::traverse_dom(&traverser, token, rayon_pool);
-            nodes_needing_style_image_flush =
-                std::mem::take(traverser.nodes_needing_style_image_flush.get_mut().unwrap());
-            placeholder_hosts = std::mem::take(
-                traverser
-                    .placeholder_hosts
-                    .get_mut()
-                    .unwrap_or_else(PoisonError::into_inner),
-            );
-        }
-        self.pending_placeholder_hosts.extend(placeholder_hosts);
-        self.pending_style_image_nodes
-            .extend(nodes_needing_style_image_flush);
-
-        for opaque in self.snapshots.keys() {
-            let id = NodeId::from_u64(opaque.id() as u64);
-            if let Some(node) = self.nodes.get_mut(id) {
-                node.set_has_snapshot(false);
-            }
-        }
-        self.snapshots.clear();
-
+    fn cleanup_animations_after_restyle(&mut self) {
         let mut sets = self.animations.sets.write();
         for set in sets.values_mut() {
             set.clear_canceled_animations();
-            for animation in set.animations.iter_mut() {
+            for animation in &mut set.animations {
                 animation.is_new = false;
             }
-            for transition in set.transitions.iter_mut() {
+            for transition in &mut set.transitions {
                 transition.is_new = false;
             }
         }
@@ -229,12 +163,109 @@ impl crate::document::BaseDocument {
             if sets.keys().any(|key| key.node == node) {
                 continue;
             }
-            let node_id = NodeId::from_u64(node.id() as u64);
+            let node_id = opaque_node_id(node);
             if let Some(data) = self.nodes.get(node_id).and_then(|node| node.element_data()) {
                 data.may_have_animations.store(false, Ordering::Relaxed);
             }
         }
-        self.has_active_animations = sets.values().any(|state| state.needs_animation_ticks());
+        self.has_active_animations = sets
+            .values()
+            .any(ElementAnimationSet::needs_animation_ticks);
+    }
+
+    pub fn resolve_stylist(&mut self, now: f64) {
+        style::thread_state::enter(ThreadState::LAYOUT);
+
+        let Some(root_id) = TDocument::as_node(&&self.nodes[self.root_node_id])
+            .first_element_child()
+            .and_then(|node| node.as_element())
+            .map(|el| el.id)
+        else {
+            style::thread_state::exit(ThreadState::LAYOUT);
+            return;
+        };
+
+        // Mark actively animating nodes as dirty
+        self.advance_animations_before_restyle(now);
+
+        let (nodes_needing_style_image_flush, placeholder_hosts) = {
+            let guard = self.guard.read();
+            let guards = StylesheetGuards {
+                author: &guard,
+                ua_or_user: &guard,
+            };
+
+            let root = &self.nodes[root_id];
+            self.stylist
+                .flush(&guards)
+                .process_style(root, Some(&self.snapshots));
+            self.invalidate_relative_selectors_for_snapshots();
+
+            // Build the style context used by the style traversal
+            let context = SharedStyleContext {
+                traversal_flags: TraversalFlags::empty(),
+                stylist: &self.stylist,
+                options: GLOBAL_STYLE_DATA.options.clone(),
+                guards,
+                visited_styles_enabled: false,
+                animations: self.animations.clone(),
+                current_time_for_animations: now,
+                snapshot_map: &self.snapshots,
+                registered_speculative_painters: &RegisteredPaintersImpl,
+            };
+
+            // components/layout_2020/lib.rs:983
+            let root = self.root_element();
+            let token = RecalcStyle::pre_traverse(root, &context);
+
+            let mut nodes_needing_style_image_flush = Vec::new();
+            let mut placeholder_hosts = Vec::new();
+            if token.should_traverse() {
+                // Style the elements, resolving their data
+                let mut traverser = RecalcStyle::new(context);
+                // `Sequential` bypasses Stylo's global pool. See `StyleThreading`.
+                let parallel = matches!(self.style_threading, StyleThreading::Parallel);
+                {
+                    let _traversal_lock = parallel.then(|| {
+                        PARALLEL_TRAVERSAL_LOCK
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                    });
+                    let pool_guard = parallel.then(|| STYLE_THREAD_POOL.pool());
+                    style::driver::traverse_dom(
+                        &traverser,
+                        token,
+                        pool_guard.as_ref().and_then(|guard| guard.as_ref()),
+                    );
+                }
+                nodes_needing_style_image_flush = std::mem::take(
+                    traverser
+                        .nodes_needing_style_image_flush
+                        .get_mut()
+                        .unwrap_or_else(PoisonError::into_inner),
+                );
+                placeholder_hosts = std::mem::take(
+                    traverser
+                        .placeholder_hosts
+                        .get_mut()
+                        .unwrap_or_else(PoisonError::into_inner),
+                );
+            }
+            (nodes_needing_style_image_flush, placeholder_hosts)
+        };
+        self.pending_placeholder_hosts.extend(placeholder_hosts);
+        self.pending_style_image_nodes
+            .extend(nodes_needing_style_image_flush);
+
+        for opaque in self.snapshots.keys() {
+            let id = opaque_node_id(*opaque);
+            if let Some(node) = self.nodes.get_mut(id) {
+                node.set_has_snapshot(false);
+            }
+        }
+        self.snapshots.clear();
+
+        self.cleanup_animations_after_restyle();
 
         // Maybe run garbage collection. Stylo has internal to determine whether to run or not.
         self.stylist.rule_tree().maybe_gc();
@@ -292,7 +323,7 @@ impl crate::document::BaseDocument {
 
 /// A handle to a node that Servo's style traits are implemented against
 ///
-/// Since PageframeNodes are not persistent (IE we don't keep the pointers around between frames), we choose to just implement
+/// Since `PageframeNodes` are not persistent (IE we don't keep the pointers around between frames), we choose to just implement
 /// the tree structure in the nodes themselves, and temporarily give out pointers during the layout phase.
 pub(crate) type PageframeNode<'a> = &'a Node;
 
@@ -334,14 +365,14 @@ impl<'a> TShadowRoot for PageframeNode<'a> {
     }
 
     fn host(&self) -> <Self::ConcreteNode as TNode>::ConcreteElement {
-        todo!("Shadow roots not implemented")
+        unreachable!("Shadow roots are not implemented")
     }
 
     fn style_data<'b>(&self) -> Option<&'b style::stylist::CascadeData>
     where
         Self: 'b,
     {
-        todo!("Shadow roots not implemented")
+        unreachable!("Shadow roots are not implemented")
     }
 }
 
@@ -393,11 +424,11 @@ impl<'a> TNode for PageframeNode<'a> {
     }
 
     fn opaque(&self) -> OpaqueNode {
-        OpaqueNode(self.id.as_u64() as usize)
+        OpaqueNode(node_id_to_usize(self.id))
     }
 
     fn debug_id(self) -> usize {
-        self.id.as_u64() as usize
+        node_id_to_usize(self.id)
     }
 
     fn as_element(&self) -> Option<Self::ConcreteElement> {
@@ -431,8 +462,10 @@ impl selectors::Element for PageframeNode<'_> {
         // We should see if selectors will accept a PR that allows us to use 128bits for the OpaqueElement. Or
         // find some other solution that will enable "rehydration". This is required to enable and use the
         // Shadow DOM functionality in Stylo.
-        let non_null =
-            NonNull::new((self.id.as_u64() as usize).wrapping_add(1) as *mut ()).unwrap();
+        let non_null = NonNull::without_provenance(
+            NonZeroUsize::new(node_id_to_usize(self.id).wrapping_add(1))
+                .expect("non-zero opaque element id"),
+        );
         OpaqueElement::from_ptr(non_null)
     }
 
@@ -455,24 +488,24 @@ impl selectors::Element for PageframeNode<'_> {
     // These methods are implemented naively since we only threaded real nodes and not fake nodes
     // we should try and use `find` instead of this foward/backward stuff since its ugly and slow
     fn prev_sibling_element(&self) -> Option<Self> {
-        let mut n = 1;
-        while let Some(node) = self.backward(n) {
+        let mut offset = 1;
+        while let Some(node) = self.backward(offset) {
             if node.is_element() {
                 return Some(node);
             }
-            n += 1;
+            offset += 1;
         }
 
         None
     }
 
     fn next_sibling_element(&self) -> Option<Self> {
-        let mut n = 1;
-        while let Some(node) = self.forward(n) {
+        let mut offset = 1;
+        while let Some(node) = self.forward(offset) {
             if node.is_element() {
                 return Some(node);
             }
-            n += 1;
+            offset += 1;
         }
 
         None
@@ -480,7 +513,7 @@ impl selectors::Element for PageframeNode<'_> {
 
     fn first_element_child(&self) -> Option<Self> {
         let mut children = self.dom_children();
-        children.find(|child| child.is_element())
+        children.find(NodeInfo::is_element)
     }
 
     fn is_html_element_in_html_document(&self) -> bool {
@@ -529,44 +562,43 @@ impl selectors::Element for PageframeNode<'_> {
                 .element_state()
                 .intersects(ElementState::VISITED_OR_UNVISITED),
             NonTSPseudoClass::Checked => self.element_state().contains(ElementState::CHECKED),
-            NonTSPseudoClass::Valid => false,
-            NonTSPseudoClass::Invalid => false,
-            NonTSPseudoClass::Defined => false,
             NonTSPseudoClass::Disabled => self.element_state().contains(ElementState::DISABLED),
             NonTSPseudoClass::Enabled => self.element_state().contains(ElementState::ENABLED),
             NonTSPseudoClass::Focus => self.element_state().contains(ElementState::FOCUS),
             NonTSPseudoClass::FocusWithin => {
                 self.element_state().contains(ElementState::FOCUS_WITHIN)
             }
-            NonTSPseudoClass::FocusVisible => false,
-            NonTSPseudoClass::Fullscreen => false,
             NonTSPseudoClass::Hover => self.element_state().contains(ElementState::HOVER),
-            NonTSPseudoClass::Indeterminate => false,
-            NonTSPseudoClass::Lang(_) => false,
-            NonTSPseudoClass::CustomState(_) => false,
             NonTSPseudoClass::Link => self.element_state().contains(ElementState::UNVISITED),
-            NonTSPseudoClass::PlaceholderShown => false,
-            NonTSPseudoClass::ReadWrite => false,
-            NonTSPseudoClass::ReadOnly => false,
-            NonTSPseudoClass::ServoNonZeroBorder => false,
-            NonTSPseudoClass::Target => false,
-            NonTSPseudoClass::Visited => false,
-            NonTSPseudoClass::Autofill => false,
-            NonTSPseudoClass::Default => false,
-
-            NonTSPseudoClass::InRange => false,
             NonTSPseudoClass::Modal => self.element_state().contains(ElementState::MODAL),
             NonTSPseudoClass::MozInert => self.element_state().contains(ElementState::INERT),
             NonTSPseudoClass::Open => self.element_state().contains(ElementState::OPEN),
-            NonTSPseudoClass::Optional => false,
-            NonTSPseudoClass::OutOfRange => false,
-            NonTSPseudoClass::PopoverOpen => false,
-            NonTSPseudoClass::Required => false,
-            NonTSPseudoClass::UserInvalid => false,
-            NonTSPseudoClass::UserValid => false,
-            NonTSPseudoClass::MozMeterOptimum => false,
-            NonTSPseudoClass::MozMeterSubOptimum => false,
-            NonTSPseudoClass::MozMeterSubSubOptimum => false,
+            NonTSPseudoClass::Valid
+            | NonTSPseudoClass::Invalid
+            | NonTSPseudoClass::Defined
+            | NonTSPseudoClass::FocusVisible
+            | NonTSPseudoClass::Fullscreen
+            | NonTSPseudoClass::Indeterminate
+            | NonTSPseudoClass::Lang(_)
+            | NonTSPseudoClass::CustomState(_)
+            | NonTSPseudoClass::PlaceholderShown
+            | NonTSPseudoClass::ReadWrite
+            | NonTSPseudoClass::ReadOnly
+            | NonTSPseudoClass::ServoNonZeroBorder
+            | NonTSPseudoClass::Target
+            | NonTSPseudoClass::Visited
+            | NonTSPseudoClass::Autofill
+            | NonTSPseudoClass::Default
+            | NonTSPseudoClass::InRange
+            | NonTSPseudoClass::Optional
+            | NonTSPseudoClass::OutOfRange
+            | NonTSPseudoClass::PopoverOpen
+            | NonTSPseudoClass::Required
+            | NonTSPseudoClass::UserInvalid
+            | NonTSPseudoClass::UserValid
+            | NonTSPseudoClass::MozMeterOptimum
+            | NonTSPseudoClass::MozMeterSubOptimum
+            | NonTSPseudoClass::MozMeterSubSubOptimum => false,
         }
     }
 
@@ -575,11 +607,14 @@ impl selectors::Element for PageframeNode<'_> {
         pe: &PseudoElement,
         _context: &mut MatchingContext<Self::Impl>,
     ) -> bool {
-        let pseudo = match self.try_stylo_element_data().and_then(|s| s.get()) {
+        let pseudo = match self
+            .try_stylo_element_data()
+            .and_then(crate::node::StyloData::get)
+        {
             Some(el) => el
                 .styles
                 .get_primary()
-                .and_then(|s| s.pseudo())
+                .and_then(|primary| primary.pseudo())
                 .or(match &self.data {
                     NodeData::AnonymousBlock(_) => Some(PseudoElement::ServoAnonymousBox),
                     _ => None,
@@ -600,12 +635,12 @@ impl selectors::Element for PageframeNode<'_> {
 
         // Handle flags that apply to the parent.
         let parent_flags = flags.for_parent();
-        if !parent_flags.is_empty() {
-            if let Some(parent) = self.parent_node() {
-                parent
-                    .selector_flags()
-                    .set(parent.selector_flags().get() | parent_flags);
-            }
+        if !parent_flags.is_empty()
+            && let Some(parent) = self.parent_node()
+        {
+            parent
+                .selector_flags()
+                .set(parent.selector_flags().get() | parent_flags);
         }
     }
 
@@ -624,8 +659,7 @@ impl selectors::Element for PageframeNode<'_> {
     ) -> bool {
         self.element_data()
             .and_then(|data| data.id.as_ref())
-            .map(|id_attr| case_sensitivity.eq_atom(id_attr, id))
-            .unwrap_or(false)
+            .is_some_and(|id_attr| case_sensitivity.eq_atom(id_attr, id))
     }
 
     fn has_class(
@@ -674,6 +708,427 @@ impl selectors::Element for PageframeNode<'_> {
     }
 }
 
+fn parse_color_attr(value: &str) -> Option<(u8, u8, u8, f32)> {
+    if !value.starts_with('#') {
+        return None;
+    }
+
+    let value = &value[1..];
+    if value.len() == 3 {
+        let red = u8::from_str_radix(&value[0..1], 16).ok()?;
+        let green = u8::from_str_radix(&value[1..2], 16).ok()?;
+        let blue = u8::from_str_radix(&value[2..3], 16).ok()?;
+        return Some((red, green, blue, 1.0));
+    }
+
+    if value.len() == 6 {
+        let red = u8::from_str_radix(&value[0..2], 16).ok()?;
+        let green = u8::from_str_radix(&value[2..4], 16).ok()?;
+        let blue = u8::from_str_radix(&value[4..6], 16).ok()?;
+        return Some((red, green, blue, 1.0));
+    }
+
+    None
+}
+
+/// The HTML "rules for parsing dimension values" -- Stylo's
+/// implementation of them -- packaged as a specified
+/// `<length-percentage>`. `ignoring_zero` selects the spec's separate
+/// "maps to the dimension property (ignoring zero)" mapping, where a
+/// zero value is dropped rather than honoured.
+///
+/// <https://html.spec.whatwg.org/multipage/common-microsyntaxes.html#rules-for-parsing-dimension-values>
+fn parse_size_attr(
+    value: &str,
+    ignoring_zero: bool,
+) -> Option<style::values::specified::LengthPercentage> {
+    use style::servo::attr::{LengthOrPercentageOrAuto, parse_length, parse_nonzero_length};
+    use style::values::specified::{LengthPercentage, NoCalcLength};
+    let parsed = if ignoring_zero {
+        parse_nonzero_length(value)
+    } else {
+        parse_length(value)
+    };
+    match parsed {
+        LengthOrPercentageOrAuto::Length(length) => Some(LengthPercentage::Length(
+            NoCalcLength::from_px(length.to_f32_px()),
+        )),
+        LengthOrPercentageOrAuto::Percentage(fraction) => Some(LengthPercentage::Percentage(
+            NoCalcPercentage::new(fraction),
+        )),
+        LengthOrPercentageOrAuto::Auto => None,
+    }
+}
+
+/// Parse the value of an SVG `width`/`height` presentation attribute.
+/// Unlike the legacy HTML dimension attributes, these accept any CSS
+/// `<length-percentage>` (e.g. `1em`), and a unitless number means user
+/// units, which map to CSS px.
+fn parse_svg_size_attr(value: &str) -> Option<style::values::specified::LengthPercentage> {
+    use style::values::specified::{LengthPercentage, NoCalcLength};
+    use style_traits::ParsingMode;
+
+    let value = value.trim();
+    if let Some(number) = value.strip_suffix('%') {
+        let val: f32 = number.trim().parse().ok()?;
+        return (val >= 0.0)
+            .then(|| LengthPercentage::Percentage(NoCalcPercentage::new(val / 100.0)));
+    }
+
+    // Split into number and unit: the unit is the trailing run of
+    // ASCII alphabetic characters (this never eats into a scientific
+    // exponent such as `1e3`, which ends in a digit).
+    let number_len = value
+        .trim_end_matches(|ch: char| ch.is_ascii_alphabetic())
+        .len();
+    let (number, unit) = value.split_at(number_len);
+    let val: f32 = number.trim().parse().ok().filter(|val| *val >= 0.0)?;
+    let length = if unit.is_empty() {
+        NoCalcLength::from_px(val)
+    } else {
+        NoCalcLength::parse_dimension_with_flags(ParsingMode::DEFAULT, false, val, unit).ok()?
+    };
+    Some(LengthPercentage::Length(length))
+}
+
+fn push_svg_paint_hints(elem: &ElementData, push_style: &mut impl FnMut(PropertyDeclaration)) {
+    use style::properties::{PropertyId, SourcePropertyDeclaration, parse_one_declaration_into};
+    use style::stylesheets::{CssRuleType, Origin};
+    use style_traits::ParsingMode;
+
+    let mut url_data = None;
+    for attr in elem.attrs() {
+        if attr.name.ns != ns!() || !SVG_PAINT_ATTRIBUTES.contains(&attr.name.local.as_ref()) {
+            continue;
+        }
+        let Ok(property_id) = PropertyId::parse_enabled_for_all_content(&attr.name.local) else {
+            continue;
+        };
+        let url_data =
+            url_data.get_or_insert_with(|| crate::url::DocumentUrl::default().url_extra_data());
+        let mut source = SourcePropertyDeclaration::default();
+        if parse_one_declaration_into(
+            &mut source,
+            property_id,
+            &attr.value,
+            Origin::Author,
+            url_data,
+            None,
+            ParsingMode::ALLOW_UNITLESS_LENGTH,
+            QuirksMode::NoQuirks,
+            CssRuleType::Style,
+        )
+        .is_ok()
+        {
+            for decl in source.drain().declarations {
+                push_style(decl);
+            }
+        }
+    }
+}
+
+fn push_align_hints(
+    tag: &LocalName,
+    value: &str,
+    is_image_input: bool,
+    push_style: &mut impl FnMut(PropertyDeclaration),
+) {
+    let aligns_as_embedded = is_image_input
+        || *tag == local_name!("img")
+        || *tag == local_name!("iframe")
+        || *tag == local_name!("embed")
+        || *tag == local_name!("object");
+    if aligns_as_embedded {
+        use style::values::generics::box_::BaselineShiftKeyword;
+        use style::values::specified::{AlignmentBaseline, BaselineShift, Float};
+        let keyword = value.to_ascii_lowercase();
+        let float = match keyword.as_str() {
+            "left" => Some(Float::Left),
+            "right" => Some(Float::Right),
+            _ => None,
+        };
+        let shift = match keyword.as_str() {
+            "left" | "right" | "top" => Some(BaselineShiftKeyword::Top),
+            "absbottom" => Some(BaselineShiftKeyword::Bottom),
+            _ => None,
+        };
+        let baseline = match keyword.as_str() {
+            "absmiddle" | "abscenter" => Some(AlignmentBaseline::Middle),
+            "texttop" => Some(AlignmentBaseline::TextTop),
+            _ => None,
+        };
+        if let Some(float) = float {
+            push_style(PropertyDeclaration::Float(float));
+        }
+        if let Some(shift) = shift {
+            push_style(PropertyDeclaration::BaselineShift(BaselineShift::Keyword(
+                shift,
+            )));
+        }
+        if let Some(baseline) = baseline {
+            push_style(PropertyDeclaration::AlignmentBaseline(baseline));
+        }
+    } else if *tag != local_name!("table") {
+        use style::values::specified::TextAlign;
+        let keyword = match value.to_ascii_lowercase().as_str() {
+            "left" => Some(StyloTextAlign::MozLeft),
+            "right" => Some(StyloTextAlign::MozRight),
+            "center" | "middle" => Some(StyloTextAlign::MozCenter),
+            "justify" => Some(StyloTextAlign::Justify),
+            _ => None,
+        };
+        if let Some(keyword) = keyword {
+            push_style(PropertyDeclaration::TextAlign(TextAlign::Keyword(keyword)));
+        }
+    }
+}
+
+fn push_dimension_and_spacing_hints(
+    tag: &LocalName,
+    name: &LocalName,
+    value: &str,
+    is_image_input: bool,
+    push_style: &mut impl FnMut(PropertyDeclaration),
+) {
+    // The width/height attributes on these elements map to the
+    // corresponding dimension properties (percentages allowed):
+    // https://html.spec.whatwg.org/multipage/rendering.html#dimRendering
+    // https://html.spec.whatwg.org/multipage/rendering.html#attributes-for-embedded-content-and-images
+    // The elements whose width/height attributes map to the dimension
+    // properties. `input` only joins them as type=image, which is the
+    // one replaced input type.
+    let is_width = *name == local_name!("width");
+    let is_height = *name == local_name!("height");
+    let is_embedded = *tag == local_name!("iframe")
+        || *tag == local_name!("embed")
+        || *tag == local_name!("video")
+        || *tag == local_name!("object")
+        || *tag == local_name!("img")
+        || *tag == local_name!("marquee")
+        || is_image_input;
+    let maps_to_dimension = if is_width {
+        is_embedded
+            || *tag == local_name!("table")
+            || *tag == local_name!("col")
+            || *tag == local_name!("colgroup")
+            || *tag == local_name!("tr")
+            || *tag == local_name!("td")
+            || *tag == local_name!("th")
+            || *tag == local_name!("hr")
+    } else if is_height {
+        is_embedded
+            || *tag == local_name!("table")
+            || *tag == local_name!("thead")
+            || *tag == local_name!("tbody")
+            || *tag == local_name!("tfoot")
+            || *tag == local_name!("tr")
+            || *tag == local_name!("td")
+            || *tag == local_name!("th")
+    } else {
+        false
+    };
+    if maps_to_dimension {
+        // Three of these use the "(ignoring zero)" variant of the
+        // mapping, where a zero is dropped instead of honoured:
+        // `table width`, and `td`/`th` in both axes.
+        let is_cell = *tag == local_name!("td") || *tag == local_name!("th");
+        let ignoring_zero = is_cell || (is_width && *tag == local_name!("table"));
+        if let Some(size) = parse_size_attr(value, ignoring_zero) {
+            use style::values::generics::{NonNegative, length::Size};
+            let size = Size::LengthPercentage(NonNegative(size));
+            push_style(if is_width {
+                PropertyDeclaration::Width(size)
+            } else {
+                PropertyDeclaration::Height(size)
+            });
+        }
+    }
+
+    // hspace/vspace map to the horizontal and vertical margins as
+    // dimension properties. This is a *smaller* set than the one that
+    // takes width/height: `iframe` and `video` take width and height
+    // but not hspace/vspace, and html/rendering/unmapped-attributes
+    // checks exactly that -- browsers have got it wrong before.
+    let takes_spacing = *tag == local_name!("embed")
+        || *tag == local_name!("img")
+        || *tag == local_name!("object")
+        || *tag == local_name!("marquee")
+        || is_image_input;
+    if takes_spacing {
+        let is_horizontal_spacing = *name == local_name!("hspace");
+        let is_vertical_spacing = *name == local_name!("vspace");
+        if (is_horizontal_spacing || is_vertical_spacing)
+            && let Some(size) = parse_size_attr(value, false)
+        {
+            use style::values::generics::length::GenericMargin;
+            let margin = GenericMargin::LengthPercentage(size);
+            if is_horizontal_spacing {
+                push_style(PropertyDeclaration::MarginLeft(margin.clone()));
+                push_style(PropertyDeclaration::MarginRight(margin));
+            } else {
+                push_style(PropertyDeclaration::MarginTop(margin.clone()));
+                push_style(PropertyDeclaration::MarginBottom(margin));
+            }
+        }
+    }
+
+    // https://svgwg.org/svg2-draft/geometry.html#Sizing
+    // The `width` and `height` attributes on an `<svg>` element are
+    // presentation attributes that map to the CSS `width`/`height`
+    // properties, so e.g. `width="1em"` must resolve against the
+    // element's font-size like any other CSS length.
+    if *tag == local_name!("svg")
+        && (*name == local_name!("width") || *name == local_name!("height"))
+        && let Some(size) = parse_svg_size_attr(value)
+    {
+        use style::values::generics::{NonNegative, length::Size};
+        let size = Size::LengthPercentage(NonNegative(size));
+        push_style(if *name == local_name!("width") {
+            PropertyDeclaration::Width(size)
+        } else {
+            PropertyDeclaration::Height(size)
+        });
+    }
+}
+
+fn push_legacy_attr_hints(
+    tag: &LocalName,
+    name: &LocalName,
+    value: &str,
+    is_image_input: bool,
+    push_style: &mut impl FnMut(PropertyDeclaration),
+) {
+    // The `border` attribute maps to the four border widths as a
+    // pixel length, plus the four border styles as `solid` -- width
+    // alone would compute back to zero against the default
+    // border-style of `none`. It is only these three elements:
+    // `embed`, `iframe`, `marquee` and non-image `input` all have a
+    // `border` attribute that must stay unmapped.
+    if *name == local_name!("border")
+        && (*tag == local_name!("img") || *tag == local_name!("object") || is_image_input)
+        && let Ok(px) = style::servo::attr::parse_unsigned_integer(value.chars())
+    {
+        use style::values::specified::{BorderSideWidth, BorderStyle};
+        let width = BorderSideWidth::from_px(px.to_f32().unwrap_or(f32::MAX));
+        push_style(PropertyDeclaration::BorderTopWidth(width.clone()));
+        push_style(PropertyDeclaration::BorderRightWidth(width.clone()));
+        push_style(PropertyDeclaration::BorderBottomWidth(width.clone()));
+        push_style(PropertyDeclaration::BorderLeftWidth(width));
+        push_style(PropertyDeclaration::BorderTopStyle(BorderStyle::Solid));
+        push_style(PropertyDeclaration::BorderRightStyle(BorderStyle::Solid));
+        push_style(PropertyDeclaration::BorderBottomStyle(BorderStyle::Solid));
+        push_style(PropertyDeclaration::BorderLeftStyle(BorderStyle::Solid));
+    }
+
+    // `body` carries four legacy margin attributes, as pixel lengths:
+    // marginwidth and marginheight set both sides of an axis, and
+    // leftmargin and topmargin set one side each.
+    //
+    // There is deliberately no `rightmargin` or `bottommargin`. They
+    // look like the obvious counterparts to the two that exist, but
+    // the spec does not define them and browsers ignore them in both
+    // standards and quirks mode -- body-margin-3a/3b assert exactly
+    // that.
+    if *tag == local_name!("body") {
+        // Matched as strings: these are not in the static atom set,
+        // so `local_name!` will not compile for them.
+        let sides: &[u8] = match &**name {
+            "marginwidth" => b"lr",
+            "marginheight" => b"tb",
+            "leftmargin" => b"l",
+            "topmargin" => b"t",
+            _ => b"",
+        };
+        if !sides.is_empty()
+            && let Ok(px) = style::servo::attr::parse_unsigned_integer(value.chars())
+        {
+            use style::values::generics::length::GenericMargin;
+            use style::values::specified::{LengthPercentage, NoCalcLength};
+            let margin = GenericMargin::LengthPercentage(LengthPercentage::Length(
+                NoCalcLength::from_px(px.to_f32().unwrap_or(f32::MAX)),
+            ));
+            for side in sides {
+                push_style(match side {
+                    b'l' => PropertyDeclaration::MarginLeft(margin.clone()),
+                    b'r' => PropertyDeclaration::MarginRight(margin.clone()),
+                    b't' => PropertyDeclaration::MarginTop(margin.clone()),
+                    b'b' => PropertyDeclaration::MarginBottom(margin.clone()),
+                    _ => unreachable!("side table above only yields lrtb"),
+                });
+            }
+        }
+    }
+
+    // https://html.spec.whatwg.org/multipage/rendering.html#tables-2
+    if *name == local_name!("cellspacing")
+        && *tag == local_name!("table")
+        && let Ok(px) = style::servo::attr::parse_unsigned_integer(value.chars())
+    {
+        use style::values::specified::{BorderSpacing, NonNegativeLength};
+        let spacing = NonNegativeLength::from_px(px.to_f32().unwrap_or(f32::MAX));
+        push_style(PropertyDeclaration::BorderSpacing(BorderSpacing::new(
+            spacing.clone(),
+            spacing,
+        )));
+    }
+
+    if *name == local_name!("bgcolor") {
+        use style::values::specified::Color;
+        if let Some((red, green, blue, alpha)) = parse_color_attr(value) {
+            push_style(PropertyDeclaration::BackgroundColor(
+                Color::from_absolute_color(AbsoluteColor::srgb_legacy(red, green, blue, alpha)),
+            ));
+        }
+    }
+
+    if *name == local_name!("hidden") {
+        use style::values::specified::Display;
+        push_style(PropertyDeclaration::Display(Display::None));
+    }
+}
+
+// A table's `cellpadding` attribute maps to the padding of its cells (not
+// those of nested tables), as a pixel length. The table is the first
+// ancestor that isn't a row or row group.
+// https://html.spec.whatwg.org/multipage/rendering.html#tables-2
+fn push_table_cellpadding_hints(
+    node: PageframeNode<'_>,
+    push_style: &mut impl FnMut(PropertyDeclaration),
+) {
+    let mut ancestor = node.parent_node();
+    let mut cellpadding = None;
+    while let Some(parent) = ancestor {
+        let Some(elem) = parent.data.downcast_element() else {
+            break;
+        };
+        let name = &elem.name.local;
+        let is_table_internal = *name == local_name!("tr")
+            || *name == local_name!("tbody")
+            || *name == local_name!("thead")
+            || *name == local_name!("tfoot");
+        if !is_table_internal {
+            if *name == local_name!("table") {
+                cellpadding = elem.attr(local_name!("cellpadding")).and_then(|value| {
+                    style::servo::attr::parse_unsigned_integer(value.chars()).ok()
+                });
+            }
+            break;
+        }
+        ancestor = parent.parent_node();
+    }
+    if let Some(px) = cellpadding {
+        use style::values::generics::NonNegative;
+        use style::values::specified::{LengthPercentage, NoCalcLength};
+        let padding = NonNegative(LengthPercentage::Length(NoCalcLength::from_px(
+            px.to_f32().unwrap_or(f32::MAX),
+        )));
+        push_style(PropertyDeclaration::PaddingTop(padding.clone()));
+        push_style(PropertyDeclaration::PaddingRight(padding.clone()));
+        push_style(PropertyDeclaration::PaddingBottom(padding.clone()));
+        push_style(PropertyDeclaration::PaddingLeft(padding));
+    }
+}
+
 impl<'a> TElement for PageframeNode<'a> {
     type ConcreteNode = PageframeNode<'a>;
 
@@ -688,15 +1143,14 @@ impl<'a> TElement for PageframeNode<'a> {
         _sheet_index: usize,
     ) -> Option<ImplicitScopeRoot> {
         // We cannot currently implement this as we are using the NodeId as the OpaqueElement,
-        // and need a reference to the Slab to convert it back into an Element
+        // and need a reference to the Slab to convert it back into an Element.
         //
         // Luckily it is only needed for shadow dom.
-        todo!();
+        None
     }
 
     fn traversal_children(&self) -> style::dom::LayoutIterator<Self::TraversalChildrenIterator> {
         LayoutIterator(Traverser {
-            // dom: self.tree(),
             parent: self,
             child_index: 0,
         })
@@ -721,7 +1175,7 @@ impl<'a> TElement for PageframeNode<'a> {
             .expect("Not an element")
             .style_attribute
             .as_ref()
-            .map(|f| f.borrow_arc())
+            .map(|attr| attr.borrow_arc())
     }
 
     fn state(&self) -> ElementState {
@@ -756,7 +1210,7 @@ impl<'a> TElement for PageframeNode<'a> {
         F: FnMut(&style::LocalName),
     {
         if let Some(attrs) = self.data.attrs() {
-            for attr in attrs.iter() {
+            for attr in attrs {
                 callback(GenericAtomIdent::cast(&attr.name.local));
             }
         }
@@ -793,11 +1247,11 @@ impl<'a> TElement for PageframeNode<'a> {
     }
 
     fn store_children_to_process(&self, _n: isize) {
-        unimplemented!()
+        unreachable!("parallel work-stealing child count not used")
     }
 
     fn did_process_child(&self) -> isize {
-        unimplemented!()
+        unreachable!("parallel work-stealing child count not used")
     }
 
     unsafe fn ensure_data(&self) -> ElementDataMut<'_> {
@@ -811,7 +1265,8 @@ impl<'a> TElement for PageframeNode<'a> {
     }
 
     fn has_data(&self) -> bool {
-        self.try_stylo_element_data().is_some_and(|s| s.has_data())
+        self.try_stylo_element_data()
+            .is_some_and(crate::node::StyloData::has_data)
     }
 
     fn borrow_data(&self) -> Option<ElementDataRef<'_>> {
@@ -819,11 +1274,12 @@ impl<'a> TElement for PageframeNode<'a> {
         // unwraps the primary style of every element with data it descends into), but an
         // element here can carry data before it has styles.
         self.try_stylo_element_data()
-            .and_then(|s| s.get())
+            .and_then(crate::node::StyloData::get)
             .filter(|data| data.styles.primary.is_some())
     }
 
     fn mutate_data(&self) -> Option<ElementDataMut<'_>> {
+        // SAFETY: stylo traversal has exclusive access to element data
         unsafe { self.stylo_element_data().unsafe_stylo_only_mut() }
     }
 
@@ -912,8 +1368,8 @@ impl<'a> TElement for PageframeNode<'a> {
         // TODO: case-insensitive matching for HTML-ns attrs
         self.attrs()?
             .iter()
-            .find(|a| a.name.local == attr.0 && a.name.ns == ns.0)
-            .map(|a| a.value.clone())
+            .find(|entry| entry.name.local == attr.0 && entry.name.ns == ns.0)
+            .map(|entry| entry.value.clone())
     }
 
     fn lang_attr(&self) -> Option<style::selector_parser::AttrValue> {
@@ -929,20 +1385,16 @@ impl<'a> TElement for PageframeNode<'a> {
     }
 
     fn is_html_document_body_element(&self) -> bool {
-        // Check node is a <body> element
-        let is_body_element = self.data.is_element_with_tag_name(&local_name!("body"));
-
-        // If it isn't then return early
-        if !is_body_element {
+        // Check node is a <body> element; if it isn't then return early.
+        if !self.data.is_element_with_tag_name(&local_name!("body")) {
             return false;
         }
 
-        // If it is then check if it is a child of the root (<html>) element
+        // If it is then check if it is a child of the root (<html>) element.
         let root_node = TNode::owner_doc(self);
-        let root_element = TDocument::as_node(&root_node)
+        TDocument::as_node(&root_node)
             .first_element_child()
-            .unwrap();
-        root_element.children.contains(&self.id)
+            .is_some_and(|root_element| root_element.children.contains(&self.id))
     }
 
     fn synthesize_presentational_hints_for_legacy_attributes<V>(
@@ -995,92 +1447,6 @@ impl<'a> TElement for PageframeNode<'a> {
             .into_iter()
             .for_each(&mut push_style);
 
-        fn parse_color_attr(value: &str) -> Option<(u8, u8, u8, f32)> {
-            if !value.starts_with('#') {
-                return None;
-            }
-
-            let value = &value[1..];
-            if value.len() == 3 {
-                let r = u8::from_str_radix(&value[0..1], 16).ok()?;
-                let g = u8::from_str_radix(&value[1..2], 16).ok()?;
-                let b = u8::from_str_radix(&value[2..3], 16).ok()?;
-                return Some((r, g, b, 1.0));
-            }
-
-            if value.len() == 6 {
-                let r = u8::from_str_radix(&value[0..2], 16).ok()?;
-                let g = u8::from_str_radix(&value[2..4], 16).ok()?;
-                let b = u8::from_str_radix(&value[4..6], 16).ok()?;
-                return Some((r, g, b, 1.0));
-            }
-
-            None
-        }
-
-        /// The HTML "rules for parsing dimension values" -- Stylo's
-        /// implementation of them -- packaged as a specified
-        /// `<length-percentage>`. `ignoring_zero` selects the spec's separate
-        /// "maps to the dimension property (ignoring zero)" mapping, where a
-        /// zero value is dropped rather than honoured.
-        ///
-        /// https://html.spec.whatwg.org/multipage/common-microsyntaxes.html#rules-for-parsing-dimension-values
-        fn parse_size_attr(
-            value: &str,
-            ignoring_zero: bool,
-        ) -> Option<style::values::specified::LengthPercentage> {
-            use style::servo::attr::{
-                LengthOrPercentageOrAuto, parse_length, parse_nonzero_length,
-            };
-            use style::values::specified::{LengthPercentage, NoCalcLength};
-            let parsed = if ignoring_zero {
-                parse_nonzero_length(value)
-            } else {
-                parse_length(value)
-            };
-            match parsed {
-                LengthOrPercentageOrAuto::Length(length) => Some(LengthPercentage::Length(
-                    NoCalcLength::from_px(length.to_f32_px()),
-                )),
-                LengthOrPercentageOrAuto::Percentage(fraction) => Some(
-                    LengthPercentage::Percentage(NoCalcPercentage::new(fraction)),
-                ),
-                LengthOrPercentageOrAuto::Auto => None,
-            }
-        }
-
-        /// Parse the value of an SVG `width`/`height` presentation attribute.
-        /// Unlike the legacy HTML dimension attributes, these accept any CSS
-        /// <length-percentage> (e.g. `1em`), and a unitless number means user
-        /// units, which map to CSS px.
-        fn parse_svg_size_attr(value: &str) -> Option<style::values::specified::LengthPercentage> {
-            use style::values::specified::{LengthPercentage, NoCalcLength};
-            use style_traits::ParsingMode;
-
-            let value = value.trim();
-            if let Some(number) = value.strip_suffix('%') {
-                let val: f32 = number.trim().parse().ok()?;
-                return (val >= 0.0)
-                    .then(|| LengthPercentage::Percentage(NoCalcPercentage::new(val / 100.0)));
-            }
-
-            // Split into number and unit: the unit is the trailing run of
-            // ASCII alphabetic characters (this never eats into a scientific
-            // exponent such as `1e3`, which ends in a digit).
-            let number_len = value
-                .trim_end_matches(|c: char| c.is_ascii_alphabetic())
-                .len();
-            let (number, unit) = value.split_at(number_len);
-            let val: f32 = number.trim().parse().ok().filter(|v| *v >= 0.0)?;
-            let length = if unit.is_empty() {
-                NoCalcLength::from_px(val)
-            } else {
-                NoCalcLength::parse_dimension_with_flags(ParsingMode::DEFAULT, false, val, unit)
-                    .ok()?
-            };
-            Some(LengthPercentage::Length(length))
-        }
-
         // `<input type=image>` is the only input type that is replaced
         // content, and it is the only one that takes the embedded-content
         // presentational attributes. The type attribute is matched ASCII
@@ -1091,44 +1457,7 @@ impl<'a> TElement for PageframeNode<'a> {
             });
 
         if elem.name.ns == ns!(svg) {
-            use style::properties::{
-                PropertyId, SourcePropertyDeclaration, parse_one_declaration_into,
-            };
-            use style::stylesheets::{CssRuleType, Origin};
-            use style_traits::ParsingMode;
-
-            let mut url_data = None;
-            for attr in elem.attrs() {
-                if attr.name.ns != ns!()
-                    || !SVG_PAINT_ATTRIBUTES.contains(&attr.name.local.as_ref())
-                {
-                    continue;
-                }
-                let Ok(property_id) = PropertyId::parse_enabled_for_all_content(&attr.name.local)
-                else {
-                    continue;
-                };
-                let url_data = url_data
-                    .get_or_insert_with(|| crate::url::DocumentUrl::default().url_extra_data());
-                let mut source = SourcePropertyDeclaration::default();
-                if parse_one_declaration_into(
-                    &mut source,
-                    property_id,
-                    &attr.value,
-                    Origin::Author,
-                    url_data,
-                    None,
-                    ParsingMode::ALLOW_UNITLESS_LENGTH,
-                    QuirksMode::NoQuirks,
-                    CssRuleType::Style,
-                )
-                .is_ok()
-                {
-                    for decl in source.drain().declarations {
-                        push_style(decl);
-                    }
-                }
-            }
+            push_svg_paint_hints(elem, &mut push_style);
         }
 
         // https://html.spec.whatwg.org/multipage/#the-lang-and-xml:lang-attributes
@@ -1146,283 +1475,15 @@ impl<'a> TElement for PageframeNode<'a> {
                     lang = lang.or(Some(value));
                 }
             }
-
-            let aligns_as_embedded = is_image_input
-                || *tag == local_name!("img")
-                || *tag == local_name!("iframe")
-                || *tag == local_name!("embed")
-                || *tag == local_name!("object");
-            if *name == local_name!("align") && aligns_as_embedded {
-                use style::values::generics::box_::BaselineShiftKeyword;
-                use style::values::specified::{AlignmentBaseline, BaselineShift, Float};
-                let keyword = value.to_ascii_lowercase();
-                let float = match keyword.as_str() {
-                    "left" => Some(Float::Left),
-                    "right" => Some(Float::Right),
-                    _ => None,
-                };
-                let shift = match keyword.as_str() {
-                    "left" | "right" | "top" => Some(BaselineShiftKeyword::Top),
-                    "absbottom" => Some(BaselineShiftKeyword::Bottom),
-                    _ => None,
-                };
-                let baseline = match keyword.as_str() {
-                    "absmiddle" | "abscenter" => Some(AlignmentBaseline::Middle),
-                    "texttop" => Some(AlignmentBaseline::TextTop),
-                    _ => None,
-                };
-                if let Some(float) = float {
-                    push_style(PropertyDeclaration::Float(float));
-                }
-                if let Some(shift) = shift {
-                    push_style(PropertyDeclaration::BaselineShift(BaselineShift::Keyword(
-                        shift,
-                    )));
-                }
-                if let Some(baseline) = baseline {
-                    push_style(PropertyDeclaration::AlignmentBaseline(baseline));
-                }
-            } else if *name == local_name!("align") && *tag != local_name!("table") {
-                use style::values::specified::TextAlign;
-                let keyword = match value.to_ascii_lowercase().as_str() {
-                    "left" => Some(StyloTextAlign::MozLeft),
-                    "right" => Some(StyloTextAlign::MozRight),
-                    "center" | "middle" => Some(StyloTextAlign::MozCenter),
-                    "justify" => Some(StyloTextAlign::Justify),
-                    _ => None,
-                };
-
-                if let Some(keyword) = keyword {
-                    push_style(PropertyDeclaration::TextAlign(TextAlign::Keyword(keyword)));
-                }
+            if *name == local_name!("align") {
+                push_align_hints(tag, value, is_image_input, &mut push_style);
             }
-
-            // The width/height attributes on these elements map to the
-            // corresponding dimension properties (percentages allowed):
-            // https://html.spec.whatwg.org/multipage/rendering.html#dimRendering
-            // https://html.spec.whatwg.org/multipage/rendering.html#attributes-for-embedded-content-and-images
-            let is_width = *name == local_name!("width");
-            let is_height = *name == local_name!("height");
-            // The elements whose width/height attributes map to the dimension
-            // properties. `input` only joins them as type=image, which is the
-            // one replaced input type.
-            let is_embedded = *tag == local_name!("iframe")
-                || *tag == local_name!("embed")
-                || *tag == local_name!("video")
-                || *tag == local_name!("object")
-                || *tag == local_name!("img")
-                || *tag == local_name!("marquee")
-                || is_image_input;
-            let maps_to_dimension = if is_width {
-                is_embedded
-                    || *tag == local_name!("table")
-                    || *tag == local_name!("col")
-                    || *tag == local_name!("colgroup")
-                    || *tag == local_name!("tr")
-                    || *tag == local_name!("td")
-                    || *tag == local_name!("th")
-                    || *tag == local_name!("hr")
-            } else if is_height {
-                is_embedded
-                    || *tag == local_name!("table")
-                    || *tag == local_name!("thead")
-                    || *tag == local_name!("tbody")
-                    || *tag == local_name!("tfoot")
-                    || *tag == local_name!("tr")
-                    || *tag == local_name!("td")
-                    || *tag == local_name!("th")
-            } else {
-                false
-            };
-            if maps_to_dimension {
-                // Three of these use the "(ignoring zero)" variant of the
-                // mapping, where a zero is dropped instead of honoured:
-                // `table width`, and `td`/`th` in both axes.
-                let is_cell = *tag == local_name!("td") || *tag == local_name!("th");
-                let ignoring_zero = is_cell || (is_width && *tag == local_name!("table"));
-                if let Some(size) = parse_size_attr(value, ignoring_zero) {
-                    use style::values::generics::{NonNegative, length::Size};
-                    let size = Size::LengthPercentage(NonNegative(size));
-                    push_style(if is_width {
-                        PropertyDeclaration::Width(size)
-                    } else {
-                        PropertyDeclaration::Height(size)
-                    });
-                }
-            }
-
-            // hspace/vspace map to the horizontal and vertical margins as
-            // dimension properties. This is a *smaller* set than the one that
-            // takes width/height: `iframe` and `video` take width and height
-            // but not hspace/vspace, and html/rendering/unmapped-attributes
-            // checks exactly that -- browsers have got it wrong before.
-            let takes_spacing = *tag == local_name!("embed")
-                || *tag == local_name!("img")
-                || *tag == local_name!("object")
-                || *tag == local_name!("marquee")
-                || is_image_input;
-            if takes_spacing {
-                let is_hspace = *name == local_name!("hspace");
-                let is_vspace = *name == local_name!("vspace");
-                if is_hspace || is_vspace {
-                    if let Some(size) = parse_size_attr(value, false) {
-                        use style::values::generics::length::GenericMargin;
-                        let margin = GenericMargin::LengthPercentage(size);
-                        if is_hspace {
-                            push_style(PropertyDeclaration::MarginLeft(margin.clone()));
-                            push_style(PropertyDeclaration::MarginRight(margin));
-                        } else {
-                            push_style(PropertyDeclaration::MarginTop(margin.clone()));
-                            push_style(PropertyDeclaration::MarginBottom(margin));
-                        }
-                    }
-                }
-            }
-
-            // https://svgwg.org/svg2-draft/geometry.html#Sizing
-            // The `width` and `height` attributes on an `<svg>` element are
-            // presentation attributes that map to the CSS `width`/`height`
-            // properties, so e.g. `width="1em"` must resolve against the
-            // element's font-size like any other CSS length.
-            if *tag == local_name!("svg")
-                && (*name == local_name!("width") || *name == local_name!("height"))
-            {
-                if let Some(size) = parse_svg_size_attr(value) {
-                    use style::values::generics::{NonNegative, length::Size};
-                    let size = Size::LengthPercentage(NonNegative(size));
-                    push_style(if *name == local_name!("width") {
-                        PropertyDeclaration::Width(size)
-                    } else {
-                        PropertyDeclaration::Height(size)
-                    });
-                }
-            }
-
-            // The `border` attribute maps to the four border widths as a
-            // pixel length, plus the four border styles as `solid` -- width
-            // alone would compute back to zero against the default
-            // border-style of `none`. It is only these three elements:
-            // `embed`, `iframe`, `marquee` and non-image `input` all have a
-            // `border` attribute that must stay unmapped.
-            if *name == local_name!("border")
-                && (*tag == local_name!("img") || *tag == local_name!("object") || is_image_input)
-            {
-                if let Ok(px) = style::servo::attr::parse_unsigned_integer(value.chars()) {
-                    use style::values::specified::{BorderSideWidth, BorderStyle};
-                    let width = BorderSideWidth::from_px(px as f32);
-                    push_style(PropertyDeclaration::BorderTopWidth(width.clone()));
-                    push_style(PropertyDeclaration::BorderRightWidth(width.clone()));
-                    push_style(PropertyDeclaration::BorderBottomWidth(width.clone()));
-                    push_style(PropertyDeclaration::BorderLeftWidth(width));
-                    push_style(PropertyDeclaration::BorderTopStyle(BorderStyle::Solid));
-                    push_style(PropertyDeclaration::BorderRightStyle(BorderStyle::Solid));
-                    push_style(PropertyDeclaration::BorderBottomStyle(BorderStyle::Solid));
-                    push_style(PropertyDeclaration::BorderLeftStyle(BorderStyle::Solid));
-                }
-            }
-
-            // `body` carries four legacy margin attributes, as pixel lengths:
-            // marginwidth and marginheight set both sides of an axis, and
-            // leftmargin and topmargin set one side each.
-            //
-            // There is deliberately no `rightmargin` or `bottommargin`. They
-            // look like the obvious counterparts to the two that exist, but
-            // the spec does not define them and browsers ignore them in both
-            // standards and quirks mode -- body-margin-3a/3b assert exactly
-            // that.
-            if *tag == local_name!("body") {
-                // Matched as strings: these are not in the static atom set,
-                // so `local_name!` will not compile for them.
-                let sides: &[u8] = match &**name {
-                    "marginwidth" => b"lr",
-                    "marginheight" => b"tb",
-                    "leftmargin" => b"l",
-                    "topmargin" => b"t",
-                    _ => b"",
-                };
-                if !sides.is_empty() {
-                    if let Ok(px) = style::servo::attr::parse_unsigned_integer(value.chars()) {
-                        use style::values::generics::length::GenericMargin;
-                        use style::values::specified::{LengthPercentage, NoCalcLength};
-                        let margin = GenericMargin::LengthPercentage(LengthPercentage::Length(
-                            NoCalcLength::from_px(px as f32),
-                        ));
-                        for side in sides {
-                            push_style(match side {
-                                b'l' => PropertyDeclaration::MarginLeft(margin.clone()),
-                                b'r' => PropertyDeclaration::MarginRight(margin.clone()),
-                                b't' => PropertyDeclaration::MarginTop(margin.clone()),
-                                b'b' => PropertyDeclaration::MarginBottom(margin.clone()),
-                                _ => unreachable!("side table above only yields lrtb"),
-                            });
-                        }
-                    }
-                }
-            }
-
-            // https://html.spec.whatwg.org/multipage/rendering.html#tables-2
-            if *name == local_name!("cellspacing") && *tag == local_name!("table") {
-                if let Ok(px) = style::servo::attr::parse_unsigned_integer(value.chars()) {
-                    use style::values::specified::{BorderSpacing, NonNegativeLength};
-                    let spacing = NonNegativeLength::from_px(px as f32);
-                    push_style(PropertyDeclaration::BorderSpacing(BorderSpacing::new(
-                        spacing.clone(),
-                        spacing,
-                    )));
-                }
-            }
-
-            if *name == local_name!("bgcolor") {
-                use style::values::specified::Color;
-                if let Some((r, g, b, a)) = parse_color_attr(value) {
-                    push_style(PropertyDeclaration::BackgroundColor(
-                        Color::from_absolute_color(AbsoluteColor::srgb_legacy(r, g, b, a)),
-                    ));
-                }
-            }
-
-            if *name == local_name!("hidden") {
-                use style::values::specified::Display;
-                push_style(PropertyDeclaration::Display(Display::None));
-            }
+            push_dimension_and_spacing_hints(tag, name, value, is_image_input, &mut push_style);
+            push_legacy_attr_hints(tag, name, value, is_image_input, &mut push_style);
         }
 
-        // A table's `cellpadding` attribute maps to the padding of its cells (not
-        // those of nested tables), as a pixel length. The table is the first
-        // ancestor that isn't a row or row group.
-        // https://html.spec.whatwg.org/multipage/rendering.html#tables-2
         if *tag == local_name!("td") || *tag == local_name!("th") {
-            let mut ancestor = self.parent_node();
-            let mut cellpadding = None;
-            while let Some(node) = ancestor {
-                let Some(elem) = node.data.downcast_element() else {
-                    break;
-                };
-                let name = &elem.name.local;
-                let is_table_internal = *name == local_name!("tr")
-                    || *name == local_name!("tbody")
-                    || *name == local_name!("thead")
-                    || *name == local_name!("tfoot");
-                if !is_table_internal {
-                    if *name == local_name!("table") {
-                        cellpadding = elem.attr(local_name!("cellpadding")).and_then(|value| {
-                            style::servo::attr::parse_unsigned_integer(value.chars()).ok()
-                        });
-                    }
-                    break;
-                }
-                ancestor = node.parent_node();
-            }
-            if let Some(px) = cellpadding {
-                use style::values::generics::NonNegative;
-                use style::values::specified::{LengthPercentage, NoCalcLength};
-                let padding =
-                    NonNegative(LengthPercentage::Length(NoCalcLength::from_px(px as f32)));
-                push_style(PropertyDeclaration::PaddingTop(padding.clone()));
-                push_style(PropertyDeclaration::PaddingRight(padding.clone()));
-                push_style(PropertyDeclaration::PaddingBottom(padding.clone()));
-                push_style(PropertyDeclaration::PaddingLeft(padding));
-            }
+            push_table_cellpadding_hints(self, &mut push_style);
         }
 
         if let Some(lang) = lang {
@@ -1482,32 +1543,10 @@ impl<'a> TElement for PageframeNode<'a> {
 
     fn compute_layout_damage(old: &ComputedValues, new: &ComputedValues) -> RestyleDamage {
         compute_layout_damage(old, new)
-        // ALL_DAMAGE
     }
-
-    // fn update_animations(
-    //     &self,
-    //     before_change_style: Option<Arc<ComputedValues>>,
-    //     tasks: style::context::UpdateAnimationsTasks,
-    // ) {
-    //     todo!()
-    // }
-
-    // fn process_post_animation(&self, tasks: style::context::PostAnimationTasks) {
-    //     todo!()
-    // }
-
-    // fn needs_transitions_update(
-    //     &self,
-    //     before_change_style: &ComputedValues,
-    //     after_change_style: &ComputedValues,
-    // ) -> bool {
-    //     todo!()
-    // }
 }
 
 pub struct Traverser<'a> {
-    // dom: &'a Slab<Node>,
     parent: PageframeNode<'a>,
     child_index: usize,
 }
@@ -1527,23 +1566,19 @@ impl<'a> Iterator for Traverser<'a> {
 
 impl std::hash::Hash for PageframeNode<'_> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        state.write_u64(self.id.as_u64())
+        state.write_u64(self.id.as_u64());
     }
 }
 
 /// Handle custom painters like images for layouting
-///
-/// todo: actually implement this
-pub struct RegisteredPaintersImpl;
+pub(crate) struct RegisteredPaintersImpl;
 impl RegisteredSpeculativePainters for RegisteredPaintersImpl {
     fn get(&self, _name: &Atom) -> Option<&dyn RegisteredSpeculativePainter> {
         None
     }
 }
 
-use style::traversal::recalc_style_at;
-
-pub struct RecalcStyle<'a> {
+pub(crate) struct RecalcStyle<'a> {
     context: SharedStyleContext<'a>,
     /// Nodes whose `background-image`/`mask-image`/`border-image-source` layers need flushing to
     /// dedicated storage on the node (see `flush_image_layers_from_style`)
@@ -1553,7 +1588,7 @@ pub struct RecalcStyle<'a> {
 }
 
 impl<'a> RecalcStyle<'a> {
-    pub fn new(context: SharedStyleContext<'a>) -> Self {
+    pub(crate) fn new(context: SharedStyleContext<'a>) -> Self {
         RecalcStyle {
             context,
             nodes_needing_style_image_flush: Mutex::new(Vec::new()),
@@ -1562,7 +1597,6 @@ impl<'a> RecalcStyle<'a> {
     }
 }
 
-#[allow(unsafe_code)]
 impl<'dom> DomTraversal<PageframeNode<'dom>> for RecalcStyle<'_> {
     fn process_preorder<F: FnMut(PageframeNode<'dom>)>(
         &self,
@@ -1571,7 +1605,7 @@ impl<'dom> DomTraversal<PageframeNode<'dom>> for RecalcStyle<'_> {
         note_child: F,
     ) {
         if let Some(el) = node.as_element() {
-            // let mut data = el.mutate_data().unwrap();
+            // SAFETY: stylo traversal has exclusive access to this element's style data
             let mut data = unsafe { el.ensure_data() };
             recalc_style_at(self, context, el, &mut data, note_child);
 
@@ -1602,7 +1636,7 @@ impl<'dom> DomTraversal<PageframeNode<'dom>> for RecalcStyle<'_> {
                 {
                     self.nodes_needing_style_image_flush
                         .lock()
-                        .unwrap()
+                        .unwrap_or_else(PoisonError::into_inner)
                         .push(el.id);
                 }
             }
@@ -1646,13 +1680,6 @@ impl<'dom> DomTraversal<PageframeNode<'dom>> for RecalcStyle<'_> {
 /// has been restyled, because that is where the old and new pseudo styles can
 /// be diffed precisely (the pseudo node's stored primary style is the "old"
 /// style; the owner's just-computed pseudo styles are the "new" ones).
-///
-/// SAFETY: the style traversal has exclusive access to the tree, and each
-/// pseudo-element node is only ever accessed from its owning element's
-/// `process_preorder` (pseudo nodes are not part of the DOM child list and are
-/// not themselves visited by the traversal), so mutating the pseudo node's
-/// stylo data here cannot race with any other traversal thread.
-#[allow(unsafe_code)]
 fn sync_pseudo_element_styles(
     el: &Node,
     data: &style::data::ElementData,
@@ -1680,14 +1707,18 @@ fn sync_pseudo_element_styles(
         let Some(stylo_data) = pe_node.try_stylo_element_data() else {
             continue;
         };
-        let mut pe_data = match unsafe { stylo_data.unsafe_stylo_only_mut() } {
-            Some(data) => data,
-            None => continue,
+        // SAFETY: the style traversal has exclusive access to the tree, and each
+        // pseudo-element node is only ever accessed from its owning element's
+        // `process_preorder` (pseudo nodes are not part of the DOM child list and are
+        // not themselves visited by the traversal), so mutating the pseudo node's
+        // stylo data here cannot race with any other traversal thread.
+        let Some(mut pe_data) = (unsafe { stylo_data.unsafe_stylo_only_mut() }) else {
+            continue;
         };
         let Some(old_style) = pe_data.styles.primary.clone() else {
             continue;
         };
-        if std::ptr::eq(&*old_style, &*pe_style) {
+        if std::ptr::eq(&raw const *old_style, &raw const *pe_style) {
             continue;
         }
 
@@ -1699,7 +1730,7 @@ fn sync_pseudo_element_styles(
             if needs_style_image_flush(pe_node, &pe_style) {
                 nodes_needing_style_image_flush
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(PoisonError::into_inner)
                     .push(pe_node_id);
             }
         }
@@ -1729,8 +1760,7 @@ fn needs_style_image_flush(node: &Node, style: &ComputedValues) -> bool {
         std::iter::zip(style_images, stored).any(|(style_image, stored)| {
             match (style_image, stored) {
                 (Image::Url(ComputedUrl::Valid(url)), Some(data)) => **url != *data.url,
-                (Image::Url(ComputedUrl::Valid(_)), None) => true,
-                (_, Some(_)) => true,
+                (Image::Url(ComputedUrl::Valid(_)), None) | (_, Some(_)) => true,
                 (_, None) => false,
             }
         })

@@ -56,6 +56,7 @@ pub enum CssomError {
 
 impl CssomError {
     /// The `DOMException` name corresponding to this error
+    #[must_use]
     pub fn dom_exception_name(self) -> &'static str {
         match self {
             Self::NotFound => "NotFoundError",
@@ -119,18 +120,26 @@ enum DeclarationTarget {
     FontFace(ServoArc<Locked<FontFaceRule>>),
 }
 
+#[expect(
+    clippy::as_conversions,
+    reason = "CssRuleType is a repr(u8) enum without Into<u16>"
+)]
+fn css_rule_type_number(rule_type: CssRuleType) -> u16 {
+    rule_type as u16
+}
+
 fn child_rule_list(rule: &CssRule, guard: &SharedRwLockReadGuard) -> Option<RuleList> {
     let rules = match rule {
-        CssRule::Style(r) => r.read_with(guard).rules.clone()?,
-        CssRule::Media(r) => r.rules.clone(),
-        CssRule::Supports(r) => r.rules.clone(),
-        CssRule::Container(r) => r.rules.clone(),
-        CssRule::Page(r) => r.read_with(guard).rules.clone(),
-        CssRule::Document(r) => r.rules.clone(),
-        CssRule::LayerBlock(r) => r.rules.clone(),
-        CssRule::Scope(r) => r.rules.clone(),
-        CssRule::StartingStyle(r) => r.rules.clone(),
-        CssRule::Keyframes(r) => return Some(RuleList::Keyframes(r.clone())),
+        CssRule::Style(inner) => inner.read_with(guard).rules.clone()?,
+        CssRule::Media(inner) => inner.rules.clone(),
+        CssRule::Supports(inner) => inner.rules.clone(),
+        CssRule::Container(inner) => inner.rules.clone(),
+        CssRule::Page(inner) => inner.read_with(guard).rules.clone(),
+        CssRule::Document(inner) => inner.rules.clone(),
+        CssRule::LayerBlock(inner) => inner.rules.clone(),
+        CssRule::Scope(inner) => inner.rules.clone(),
+        CssRule::StartingStyle(inner) => inner.rules.clone(),
+        CssRule::Keyframes(inner) => return Some(RuleList::Keyframes(inner.clone())),
         _ => return None,
     };
     Some(RuleList::Css(rules))
@@ -141,17 +150,23 @@ fn declaration_target(
     guard: &SharedRwLockReadGuard,
 ) -> Option<DeclarationTarget> {
     let (block, rule_type) = match handle {
-        RuleHandle::Keyframe(k) => (k.read_with(guard).block.clone(), CssRuleType::Keyframe),
+        RuleHandle::Keyframe(keyframe) => (
+            keyframe.read_with(guard).block.clone(),
+            CssRuleType::Keyframe,
+        ),
         RuleHandle::Rule(rule) => match rule {
-            CssRule::Style(r) => (r.read_with(guard).block.clone(), CssRuleType::Style),
-            CssRule::Page(r) => (r.read_with(guard).block.clone(), CssRuleType::Page),
-            CssRule::Margin(r) => (r.block.clone(), CssRuleType::Margin),
-            CssRule::NestedDeclarations(r) => (
-                r.read_with(guard).block.clone(),
+            CssRule::Style(inner) => (inner.read_with(guard).block.clone(), CssRuleType::Style),
+            CssRule::Page(inner) => (inner.read_with(guard).block.clone(), CssRuleType::Page),
+            CssRule::Margin(inner) => (inner.block.clone(), CssRuleType::Margin),
+            CssRule::NestedDeclarations(inner) => (
+                inner.read_with(guard).block.clone(),
                 CssRuleType::NestedDeclarations,
             ),
-            CssRule::PositionTry(r) => (r.read_with(guard).block.clone(), CssRuleType::PositionTry),
-            CssRule::FontFace(r) => return Some(DeclarationTarget::FontFace(r.clone())),
+            CssRule::PositionTry(inner) => (
+                inner.read_with(guard).block.clone(),
+                CssRuleType::PositionTry,
+            ),
+            CssRule::FontFace(inner) => return Some(DeclarationTarget::FontFace(inner.clone())),
             _ => return None,
         },
     };
@@ -190,8 +205,8 @@ fn css_rule_interface(rule: &CssRule) -> &'static str {
 /// Join the CSS serializations of `items` with `", "`
 fn comma_separated<'a, T: ToCss + 'a>(items: impl IntoIterator<Item = &'a T>) -> String {
     let mut css = CssStringWriter::new();
-    for (i, item) in items.into_iter().enumerate() {
-        if i > 0 {
+    for (idx, item) in items.into_iter().enumerate() {
+        if idx > 0 {
             css.push_str(", ");
         }
         let _ = item.to_css(&mut style_traits::CssWriter::new(&mut css));
@@ -201,47 +216,53 @@ fn comma_separated<'a, T: ToCss + 'a>(items: impl IntoIterator<Item = &'a T>) ->
 
 fn rule_attributes(rule: &CssRule, guard: &SharedRwLockReadGuard) -> Vec<(&'static str, String)> {
     match rule {
-        CssRule::Style(r) => {
-            vec![("selectorText", r.read_with(guard).selectors.to_css_string())]
+        CssRule::Style(inner) => {
+            vec![(
+                "selectorText",
+                inner.read_with(guard).selectors.to_css_string(),
+            )]
         }
-        CssRule::Namespace(r) => vec![
-            ("namespaceURI", r.url.to_string()),
+        CssRule::Namespace(inner) => vec![
+            ("namespaceURI", inner.url.to_string()),
             (
                 "prefix",
-                r.prefix.as_ref().map(|p| p.to_string()).unwrap_or_default(),
+                inner
+                    .prefix
+                    .as_ref()
+                    .map_or_default(|prefix| prefix.0.to_string()),
             ),
         ],
-        CssRule::Import(r) => {
-            let r = r.read_with(guard);
+        CssRule::Import(inner) => {
+            let import_rule = inner.read_with(guard);
             vec![
-                ("href", r.url.as_str().to_string()),
+                ("href", import_rule.url.as_str().to_string()),
                 (
                     "media",
-                    r.stylesheet
+                    import_rule
+                        .stylesheet
                         .media(guard)
-                        .map(|m| m.to_css_string())
-                        .unwrap_or_default(),
+                        .map_or_default(ToCss::to_css_string),
                 ),
             ]
         }
-        CssRule::Media(r) => vec![(
+        CssRule::Media(inner) => vec![(
             "conditionText",
-            r.media_queries.read_with(guard).to_css_string(),
+            inner.media_queries.read_with(guard).to_css_string(),
         )],
-        CssRule::Supports(r) => vec![("conditionText", r.condition.to_css_string())],
-        CssRule::Container(r) => vec![("conditionText", r.conditions.to_css_string())],
-        CssRule::Page(r) => vec![("selectorText", r.read_with(guard).selectors.to_css_string())],
-        CssRule::Keyframes(r) => vec![("name", r.read_with(guard).name.to_css_string())],
-        CssRule::LayerBlock(r) => vec![(
+        CssRule::Supports(inner) => vec![("conditionText", inner.condition.to_css_string())],
+        CssRule::Container(inner) => vec![("conditionText", inner.conditions.to_css_string())],
+        CssRule::Page(inner) => vec![(
+            "selectorText",
+            inner.read_with(guard).selectors.to_css_string(),
+        )],
+        CssRule::Keyframes(inner) => vec![("name", inner.read_with(guard).name.to_css_string())],
+        CssRule::LayerBlock(inner) => vec![(
             "name",
-            r.name
-                .as_ref()
-                .map(|n| n.to_css_string())
-                .unwrap_or_default(),
+            inner.name.as_ref().map_or_default(ToCss::to_css_string),
         )],
-        CssRule::LayerStatement(r) => vec![("nameList", comma_separated(r.names.iter()))],
-        CssRule::Property(r) => {
-            let mut attrs = vec![("name", r.name.to_css_string())];
+        CssRule::LayerStatement(inner) => vec![("nameList", comma_separated(inner.names.iter()))],
+        CssRule::Property(inner) => {
+            let mut attrs = vec![("name", inner.name.to_css_string())];
             for (attr, id) in [
                 ("syntax", style::properties::property::DescriptorId::Syntax),
                 (
@@ -254,29 +275,34 @@ fn rule_attributes(rule: &CssRule, guard: &SharedRwLockReadGuard) -> Vec<(&'stat
                 ),
             ] {
                 let mut css = CssStringWriter::new();
-                let _ = r.descriptors.get(id, &mut css);
+                let _ = inner.descriptors.get(id, &mut css);
                 attrs.push((attr, css));
             }
             attrs
         }
-        CssRule::CounterStyle(r) => vec![("name", r.read_with(guard).name().to_css_string())],
-        CssRule::FontFeatureValues(r) => {
-            vec![("fontFamily", comma_separated(r.family_names.iter()))]
+        CssRule::CounterStyle(inner) => {
+            vec![("name", inner.read_with(guard).name().to_css_string())]
         }
-        CssRule::FontPaletteValues(r) => vec![
-            ("name", r.name.to_css_string()),
-            ("fontFamily", comma_separated(r.family_names.iter())),
+        CssRule::FontFeatureValues(inner) => {
+            vec![("fontFamily", comma_separated(inner.family_names.iter()))]
+        }
+        CssRule::FontPaletteValues(inner) => vec![
+            ("name", inner.name.to_css_string()),
+            ("fontFamily", comma_separated(inner.family_names.iter())),
             (
                 "basePalette",
-                r.base_palette
+                inner
+                    .base_palette
                     .as_ref()
-                    .map(|b| b.to_css_string())
-                    .unwrap_or_default(),
+                    .map_or_default(ToCss::to_css_string),
             ),
-            ("overrideColors", comma_separated(r.override_colors.iter())),
+            (
+                "overrideColors",
+                comma_separated(inner.override_colors.iter()),
+            ),
         ],
-        CssRule::Margin(r) => vec![("name", format!("{:?}", r.rule_type))],
-        CssRule::PositionTry(r) => vec![("name", r.read_with(guard).name.to_css_string())],
+        CssRule::Margin(inner) => vec![("name", format!("{:?}", inner.rule_type))],
+        CssRule::PositionTry(inner) => vec![("name", inner.read_with(guard).name.to_css_string())],
         _ => Vec::new(),
     }
 }
@@ -333,8 +359,8 @@ impl BaseDocument {
         StylesheetLoader {
             tx: self.tx.clone(),
             doc_id: self.id(),
-            net_provider: self.net_provider.clone(),
-            shell_provider: self.shell_provider.clone(),
+            net_provider: std::sync::Arc::clone(&self.net_provider),
+            shell_provider: std::sync::Arc::clone(&self.shell_provider),
             abort_signal: self.abort_signal.clone(),
             import_depth: 0,
         }
@@ -417,7 +443,7 @@ impl BaseDocument {
                 let _ = rule.to_css(&guard, &mut css_text);
                 CssRuleInfo {
                     interface: css_rule_interface(&rule),
-                    rule_type: rule.rule_type() as u16,
+                    rule_type: css_rule_type_number(rule.rule_type()),
                     css_text,
                     has_child_rules: child_rule_list(&rule, &guard).is_some(),
                     has_style,
@@ -429,7 +455,7 @@ impl BaseDocument {
                 let _ = keyframe.to_css(&guard, &mut css_text);
                 CssRuleInfo {
                     interface: "CSSKeyframeRule",
-                    rule_type: CssRuleType::Keyframe as u16,
+                    rule_type: css_rule_type_number(CssRuleType::Keyframe),
                     css_text,
                     has_child_rules: false,
                     has_style,
@@ -474,7 +500,7 @@ impl BaseDocument {
                             .fold(CssRuleTypes::default(), |types, rule| {
                                 CssRuleTypes::from_bits(types.bits() | rule.rule_type().bit())
                             });
-                    let parse_relative_rule_type = ancestors.last().map(|rule| rule.rule_type());
+                    let parse_relative_rule_type = ancestors.last().map(CssRule::rule_type);
                     rules.read_with(&guard).parse_rule_for_insert(
                         lock,
                         rule,
@@ -499,7 +525,8 @@ impl BaseDocument {
                 let keyframe = {
                     let guard = lock.read();
                     let contents = sheet.contents(&guard);
-                    Keyframe::parse(rule, contents, lock).map_err(|_| CssomError::Syntax)?
+                    Keyframe::parse(rule, contents, lock)
+                        .map_err(|_parse_err| CssomError::Syntax)?
                 };
                 let index = {
                     let mut guard = lock.write();
@@ -514,14 +541,16 @@ impl BaseDocument {
         let guard = lock.read();
         if let CssRule::FontFace(_) = &new_rule {
             crate::net::fetch_font_face_rules(
+                &crate::net::FontFaceFetchCtx {
+                    tx: &self.tx,
+                    doc_id: self.id(),
+                    node_id: Some(node_id),
+                    network_provider: &self.net_provider,
+                    shell_provider: &self.shell_provider,
+                    abort_signal: self.abort_signal.as_ref(),
+                },
                 std::iter::once(&new_rule),
-                self.tx.clone(),
-                self.id(),
-                Some(node_id),
-                &self.net_provider,
-                &self.shell_provider,
                 &guard,
-                self.abort_signal.as_ref(),
             );
         }
         let (change_kind, ancestors) = match &list {
@@ -673,7 +702,7 @@ impl BaseDocument {
             DeclarationTarget::FontFace(rule) => {
                 let descriptors = &rule.read_with(&guard).descriptors;
                 (0..descriptors.len())
-                    .filter_map(|i| descriptors.at(i))
+                    .filter_map(|idx| descriptors.at(idx))
                     .map(|id| id.name().to_string())
                     .collect()
             }
@@ -779,10 +808,10 @@ impl BaseDocument {
                     Some(CssRuleType::FontFace),
                     ParsingMode::DEFAULT,
                     QuirksMode::NoQuirks,
-                    Default::default(),
+                    std::borrow::Cow::default(),
                     None,
                     None,
-                    Default::default(),
+                    style::custom_properties::AttrTaint::default(),
                 );
                 let mut parser = Parser::new(value);
                 let mut guard = lock.write();

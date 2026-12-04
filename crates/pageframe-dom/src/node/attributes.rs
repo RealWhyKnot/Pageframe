@@ -18,6 +18,7 @@ pub struct Attributes {
 }
 
 impl Attributes {
+    #[must_use]
     pub fn new(inner: Vec<Attribute>) -> Self {
         Self {
             inner: inner.into_iter().collect(),
@@ -29,13 +30,13 @@ impl Attributes {
     }
 
     pub fn set(&mut self, name: QualName, value: &str) {
-        let existing_attr = self.inner.iter_mut().find(|a| a.name == name);
+        let existing_attr = self.inner.iter_mut().find(|attr| attr.name == name);
         if let Some(existing_attr) = existing_attr {
             existing_attr.value.clear();
             existing_attr.value.push_str(value);
         } else {
             self.push(Attribute {
-                name: name.clone(),
+                name,
                 value: value.to_string(),
             });
         }

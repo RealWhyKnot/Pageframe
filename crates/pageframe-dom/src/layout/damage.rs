@@ -61,7 +61,7 @@ impl BaseDocument {
         };
         if let Some(mut data) = self.nodes[body_id]
             .try_stylo_element_data_mut()
-            .and_then(|stylo| stylo.get_mut())
+            .and_then(crate::node::StyloData::get_mut)
         {
             data.damage.insert(RestyleDamage::RELAYOUT);
         }
@@ -79,7 +79,7 @@ impl BaseDocument {
     pub(crate) fn propagate_damage_flags(&mut self, node_id: NodeId) -> RestyleDamage {
         let own_damage = if let Some(data) = self.nodes[node_id]
             .try_stylo_element_data_mut()
-            .and_then(|s| s.get_mut())
+            .and_then(crate::node::StyloData::get_mut)
         {
             data.damage
         } else {
@@ -104,7 +104,7 @@ impl BaseDocument {
 
         let mut damage_from_children = RestyleDamage::empty();
         let children = std::mem::take(&mut self.nodes[node_id].children);
-        for child in children.iter() {
+        for child in &children {
             damage_from_children |= self.propagate_damage_flags(*child);
         }
         if let Some(before_id) = self.nodes[node_id].before() {
@@ -251,7 +251,9 @@ impl BaseDocument {
                 let Some(node) = self.nodes.get_mut(anonymous_id) else {
                     continue;
                 };
-                let Some(mut data) = node.try_stylo_element_data_mut().and_then(|s| s.get_mut())
+                let Some(mut data) = node
+                    .try_stylo_element_data_mut()
+                    .and_then(crate::node::StyloData::get_mut)
                 else {
                     continue;
                 };
@@ -326,7 +328,7 @@ impl BaseDocument {
             return;
         };
         let is_anonymous = node.is_anonymous();
-        let has_damage = node.damage().is_some_and(|d| !d.is_empty());
+        let has_damage = node.damage().is_some_and(|damage| !damage.is_empty());
         if !has_damage && !node.has_damaged_descendants() && !is_anonymous {
             return;
         }
@@ -334,11 +336,11 @@ impl BaseDocument {
         let children = std::mem::take(&mut node.children);
         let (before, after) = (node.before(), node.after());
 
-        for anon_id in anonymous_blocks.iter() {
+        for anon_id in &anonymous_blocks {
             self.clear_damage_and_dirty_flags(*anon_id);
         }
         if !is_anonymous {
-            for child in children.iter() {
+            for child in &children {
                 self.clear_damage_and_dirty_flags(*child);
             }
         }
@@ -477,15 +479,7 @@ pub(crate) fn compute_layout_damage(old: &ComputedValues, new: &ComputedValues) 
             || old.get_border() != new.get_border())
     };
 
-    #[allow(
-        clippy::if_same_then_else,
-        reason = "these branches will soon be different"
-    )]
-    if box_tree_needs_rebuild() {
-        ALL_DAMAGE
-    } else if text_shaping_needs_recollect() {
-        ALL_DAMAGE
-    } else if table_needs_rebuild() {
+    if box_tree_needs_rebuild() || text_shaping_needs_recollect() || table_needs_rebuild() {
         ALL_DAMAGE
     } else if old.get_position().order != new.get_position().order
         // `position` is unchanged here (else the box tree would be rebuilt), so
@@ -550,7 +544,9 @@ impl BaseDocument {
                 }
             } else if let Some(input) = element.text_input_data_mut() {
                 input.set_scale(scale);
-                let mut font_ctx = font_ctx.lock().unwrap();
+                let mut font_ctx = font_ctx
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 input.refresh_layout(&mut font_ctx, layout_ctx);
                 node.insert_damage(ONLY_RELAYOUT);
             }
@@ -585,12 +581,16 @@ impl BaseDocument {
     /// from style to dedicated storage on the node, fetching any images which are not yet loaded.
     fn flush_image_layers_from_style(&mut self, node_id: NodeId, kind: ImageLayerKind) {
         let doc_id = self.id();
-        let node = self.nodes.get_mut(node_id).unwrap();
+        let Some(node) = self.nodes.get_mut(node_id) else {
+            return;
+        };
         // Clone the primary style `Arc` into an owned value so the immutable
         // borrow of `node` (held by the stylo element data guard) is released
         // before we take a mutable borrow of `node.data` below.
         let style = {
-            let stylo_element_data = node.try_stylo_element_data().and_then(|s| s.get());
+            let stylo_element_data = node
+                .try_stylo_element_data()
+                .and_then(crate::node::StyloData::get);
             let primary_styles = stylo_element_data
                 .as_ref()
                 .and_then(|data| data.styles.get_primary());
@@ -661,7 +661,7 @@ impl BaseDocument {
                                 self.tx.clone(),
                                 doc_id,
                                 None, // Don't pass node_id, we'll handle via pending_images
-                                self.shell_provider.clone(),
+                                std::sync::Arc::clone(&self.shell_provider),
                                 ImageHandler::new(kind.image_type(idx)),
                             ),
                         );

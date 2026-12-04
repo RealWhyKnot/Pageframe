@@ -35,7 +35,7 @@ use crate::layout::LayoutPassState;
 use super::damage::{CONSTRUCT_BOX, CONSTRUCT_DESCENDENT, CONSTRUCT_FC};
 use super::resolve_calc_value;
 
-pub struct TableTreeWrapper<'a, 'doc> {
+pub(crate) struct TableTreeWrapper<'a, 'doc> {
     pub(crate) doc: &'a mut LayoutPassState<'doc>,
     pub(crate) ctx: Arc<TableContext>,
     pub(crate) style: Option<taffy::Style<Atom>>,
@@ -74,7 +74,10 @@ pub struct TableContext {
     pub captions: Vec<TableCaption>,
     /// Backing storage for `calc()` track sizes synthesised by the table layout code.
     /// Taffy stores calc values as raw pointers, so these must outlive the `style`.
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "Keeps heap-allocated CalcLengthPercentage values alive while style holds raw pointers into them"
+    )]
     calc_values: Vec<LengthPercentage>,
 }
 
@@ -126,14 +129,18 @@ struct ColumnCursor {
 impl ColumnCursor {
     fn start_row(&mut self) {
         self.col = 0;
-        for remaining in self.rowspans.iter_mut() {
+        for remaining in &mut self.rowspans {
             *remaining = remaining.saturating_sub(1);
         }
     }
 
     /// Advance past occupied columns, returning the column of the next cell
     fn next_free(&mut self) -> usize {
-        while self.rowspans.get(self.col).is_some_and(|r| *r > 0) {
+        while self
+            .rowspans
+            .get(self.col)
+            .is_some_and(|remaining| *remaining > 0)
+        {
             self.col += 1;
         }
         self.col
@@ -181,7 +188,6 @@ pub struct TableRow {
 /// border-style in computed styles, so a border with `none`/`hidden` style
 /// must be treated as zero-width.
 /// The writing mode the table's grid runs in (the table's own)
-#[cfg_attr(not(feature = "writing-mode"), allow(unused_variables))]
 fn table_wm(doc: &BaseDocument, table_root_node_id: NodeId) -> WritingMode {
     #[cfg(feature = "writing-mode")]
     {
@@ -193,6 +199,7 @@ fn table_wm(doc: &BaseDocument, table_root_node_id: NodeId) -> WritingMode {
     }
     #[cfg(not(feature = "writing-mode"))]
     {
+        let _ = (doc, table_root_node_id);
         WritingMode::empty()
     }
 }
@@ -551,32 +558,359 @@ fn percent_plus_length(
     let value = LengthPercentage::new_calc(node, AllowedNumericType::NonNegative);
     let dim = match value.unpack() {
         UnpackedLengthPercentage::Calc(calc) => {
-            let ptr = calc as *const CalcLengthPercentage as *const ();
+            let ptr = std::ptr::from_ref::<CalcLengthPercentage>(calc).cast::<()>();
             // SAFETY: the pointer targets the heap allocation owned by `value`, which
             // is kept alive by `calc_values` for as long as the TableContext exists.
             unsafe { taffy::Dimension::from_raw(taffy::CompactLength::calc(ptr)) }
         }
         UnpackedLengthPercentage::Length(len) => style_helpers::length(len.px()),
-        UnpackedLengthPercentage::Percentage(p) => style_helpers::percent(p.0),
+        UnpackedLengthPercentage::Percentage(pct) => style_helpers::percent(pct.0),
     };
     calc_values.push(value);
     dim.into()
+}
+
+struct TableCellCollector {
+    wm: WritingMode,
+    is_fixed: bool,
+    border_collapse: BorderCollapse,
+    row: u16,
+    cursor: ColumnCursor,
+    cells: Vec<TableCell>,
+    oof_children: Vec<(NodeId, taffy::Position)>,
+    rows: Vec<TableRow>,
+    column_sizes: Vec<TrackSizingFunction>,
+    /// Percentage widths set on first-row cells: (column index, percentage, padding + border)
+    percent_columns: Vec<(usize, f32, f32)>,
+}
+
+fn compact_empty_spanned_columns(
+    doc: &BaseDocument,
+    cells: &mut [TableCell],
+    columns: &mut Vec<TableColumn>,
+    column_sizes: &mut Vec<TrackSizingFunction>,
+    percent_columns: &mut [(usize, f32, f32)],
+    cursor: &mut ColumnCursor,
+) {
+    if !cells.iter().any(|cell| cell.column_span > 1) {
+        return;
+    }
+    let length = cursor.num_columns.max(column_sizes.len());
+    let mut occupied = vec![false; length];
+    for cell in cells.iter() {
+        occupied[cell.column] = true;
+    }
+    for (index, column) in columns.iter().enumerate() {
+        let sized = column_sizes.get(index).is_some_and(|track| {
+            track_length(track).is_some_and(|width| width > 0.0)
+                || (track.min.into_raw().tag() == taffy::CompactLength::LENGTH_TAG
+                    && track.min.into_raw().value() > 0.0)
+        });
+        let percent = doc.nodes[column.node_id]
+            .primary_styles()
+            .is_some_and(|style| {
+                let width = stylo_taffy::convert::dimension(style.get_width());
+                width.tag() == taffy::CompactLength::PERCENT_TAG && width.value() > 0.0
+            });
+        occupied[index] |= sized || percent;
+    }
+    if !occupied.iter().any(|&occupied| !occupied) {
+        return;
+    }
+    let mut offsets = Vec::with_capacity(length + 1);
+    offsets.push(0_usize);
+    for &occupied in &occupied {
+        offsets.push(offsets.last().copied().unwrap_or(0) + usize::from(occupied));
+    }
+    for cell in cells {
+        let start = cell.column;
+        let end = start + cell.column_span;
+        cell.column = offsets[start];
+        cell.column_span = offsets[end] - offsets[start];
+        cell.style.grid_column.end =
+            style_helpers::span(u16::try_from(cell.column_span).unwrap_or(u16::MAX));
+    }
+    cursor.num_columns = offsets[cursor.num_columns];
+    let kept_columns = std::mem::take(columns)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, column)| occupied[index].then_some(column))
+        .collect();
+    *columns = kept_columns;
+    let kept_sizes = std::mem::take(column_sizes)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, column)| occupied[index].then_some(column))
+        .collect();
+    *column_sizes = kept_sizes;
+    for (column, _, _) in percent_columns {
+        *column = offsets[*column];
+    }
+}
+
+fn apply_table_border_collapse(
+    doc: &mut BaseDocument,
+    table_root_node_id: NodeId,
+    style: &mut taffy::Style<Atom>,
+    collector: &mut TableCellCollector,
+    columns: &[TableColumn],
+    num_columns: usize,
+) {
+    if collector.border_collapse != BorderCollapse::Collapse {
+        for cell in &collector.cells {
+            if let Some(element) = doc.nodes[cell.node_id].element_data_mut() {
+                element.collapsed_border = None;
+            }
+        }
+        return;
+    }
+    let wm = collector.wm;
+    let own = style.border.resolve_or_zero(None, resolve_calc_value);
+    let table_style = doc.nodes[table_root_node_id].primary_styles();
+    let is_rtl = table_style
+        .as_ref()
+        .is_some_and(|style| style.clone_direction() == Direction::Rtl);
+    let own = match &table_style {
+        Some(style) => mark_hidden(own, style, wm),
+        None => own,
+    };
+    drop(table_style);
+    let frame = Frame {
+        wm,
+        is_ltr: wm.direction() == taffy::Direction::Ltr && !is_rtl,
+    };
+    let tracks = TrackBorders::new(doc, &collector.rows, columns, frame);
+    style.border = resolve_collapsed_borders(doc, &mut collector.cells, num_columns, &tracks, own);
+    for cell in &collector.cells {
+        let Some(counted) = cell.column_width_border else {
+            continue;
+        };
+        let border = cell.style.border.resolve_or_zero(None, resolve_calc_value);
+        let growth = border.left + border.right - counted;
+        if let Some(column) = collector.column_sizes.get_mut(cell.column)
+            && column.max.into_raw().tag() == taffy::CompactLength::LENGTH_TAG
+        {
+            *column = style_helpers::length(column.max.into_raw().value() + growth);
+        }
+        for (column, _, extra) in &mut collector.percent_columns {
+            if *column == cell.column {
+                *extra += growth;
+            }
+        }
+    }
+}
+
+fn apply_fixed_column_tracks(
+    column_sizes: &mut [TrackSizingFunction],
+    columns: &[TableColumn],
+    percent_columns: Vec<(usize, f32, f32)>,
+    calc_values: &mut Vec<LengthPercentage>,
+    remaining_column: TrackSizingFunction,
+    spacing_x: f32,
+    num_columns: usize,
+) {
+    // In the fixed table layout algorithm, percentage column widths resolve against
+    // the table's content width minus the horizontal border-spacing between columns,
+    // whereas Taffy resolves percentage tracks against the container's inner width
+    // (from which only the outer border-spacing has been removed via padding). Fold
+    // the inner border-spacing into the percentage using `calc(N% - N * spacing)`.
+    let inner_spacing = spacing_x * count(num_columns.saturating_sub(1));
+    let mut percent_track = |percent: f32, extra: f32| -> TrackSizingFunction {
+        let extra = extra - percent * inner_spacing;
+        if extra == 0.0 {
+            style_helpers::percent(percent)
+        } else {
+            percent_plus_length(calc_values, percent, extra)
+        }
+    };
+
+    for column in &mut *column_sizes {
+        if column.max.is_auto() {
+            *column = remaining_column;
+        } else if column.max.into_raw().tag() == taffy::CompactLength::PERCENT_TAG {
+            *column = percent_track(column.max.into_raw().value(), 0.0);
+        }
+    }
+
+    // Percentage widths on cells apply to the cell's content box, so the
+    // cell's horizontal padding and border must be added to the column width.
+    for (col_idx, percent, extra) in percent_columns {
+        if let Some(column) = column_sizes.get_mut(col_idx) {
+            *column = percent_track(percent, extra);
+        }
+    }
+
+    if columns.iter().any(|column| column.is_collapsed)
+        && column_sizes
+            .iter()
+            .all(|column| track_length(column).is_some())
+    {
+        for column in column_sizes {
+            let width = track_length(column).unwrap_or(0.0);
+            *column = style_helpers::minmax(
+                style_helpers::length(width),
+                style_helpers::fr(width.max(1.0)),
+            );
+        }
+    }
+}
+
+fn build_row_tracks(
+    rows: &mut [TableRow],
+    style: &taffy::Style<Atom>,
+    wm: WritingMode,
+) -> (Vec<taffy::GridTemplateComponent<Atom>>, bool) {
+    let is_sized = !(style.size.height.is_auto() && style.min_size.height.is_auto());
+    if !is_sized {
+        for row in rows.iter_mut() {
+            row.percent = None;
+        }
+    }
+    let spreads_rows = rows.len() > 1 && !wm.is_vertical();
+    let mut unclaimed = 1.0_f32;
+    let shares: Vec<Option<f32>> = rows
+        .iter()
+        .map(|row| {
+            let share = row.percent?.clamp(0.0, unclaimed);
+            unclaimed -= share;
+            Some(share)
+        })
+        .collect();
+    let claimed = 1.0 - unclaimed;
+    let has_plain_rows = shares.iter().any(Option::is_none);
+    let has_unconstrained_rows = rows
+        .iter()
+        .zip(&shares)
+        .any(|(row, share)| !row.is_constrained && share.is_none());
+    // A row's `height` is a minimum: the row grows to fit the content of its cells.
+    // Excess table height is distributed to unconstrained rows (via the stretching of
+    // `auto` tracks) if there are any, and to all rows otherwise. So constrained rows
+    // use a `max-content` (rather than `auto`) maximum when there are unconstrained rows.
+    let tracks = rows
+        .iter()
+        .zip(shares)
+        .map(|(row, share)| {
+            let min = match row.height {
+                Some(height) => style_helpers::length(height),
+                None if share.is_some() => style_helpers::min_content(),
+                None => style_helpers::auto(),
+            };
+            let max = match share {
+                _ if spreads_rows => style_helpers::max_content(),
+                Some(share) if has_plain_rows => style_helpers::percent(share),
+                Some(share) if claimed > 0.0 => style_helpers::percent(share / claimed),
+                _ if row.is_constrained && has_unconstrained_rows => style_helpers::max_content(),
+                _ => style_helpers::auto(),
+            };
+            style_helpers::minmax(min, max)
+        })
+        .collect();
+    (tracks, spreads_rows)
+}
+
+fn collect_table_captions(
+    doc: &BaseDocument,
+    children: &[NodeId],
+    wm: WritingMode,
+) -> Vec<TableCaption> {
+    children
+        .iter()
+        .copied()
+        .filter_map(|child_id| {
+            let styles = doc.nodes[child_id].primary_styles()?;
+            let is_caption = styles.clone_display().outside() == DisplayOutside::TableCaption
+                && !styles.clone_position().is_absolutely_positioned()
+                && !wm.is_vertical();
+            is_caption.then(|| TableCaption {
+                node_id: child_id,
+                is_below: styles.get_inherited_table().caption_side == CaptionSide::Bottom,
+            })
+        })
+        .collect()
+}
+
+fn clamp_cell_row_spans(cells: &mut [TableCell], rows: &[TableRow]) {
+    for cell in cells {
+        let start = usize::from(cell.row);
+        let Some(first_row) = rows.get(start) else {
+            continue;
+        };
+        let section_rows = rows[start..]
+            .iter()
+            .take_while(|row| row.group == first_row.group)
+            .count();
+        cell.row_span = cell
+            .row_span
+            .min(u16::try_from(section_rows).unwrap_or(u16::MAX));
+        cell.style.grid_row.end = style_helpers::span(cell.row_span);
+    }
+}
+
+fn apply_table_gap_and_padding(
+    style: &mut taffy::Style<Atom>,
+    border_collapse: BorderCollapse,
+    spacing_x: f32,
+    spacing_y: f32,
+) {
+    style.gap = match border_collapse {
+        BorderCollapse::Separate => {
+            // In the separated borders model, `border-spacing` also applies between
+            // the table border and the outermost cells, in addition to between cells.
+            let padding = style.padding.resolve_or_zero(None, resolve_calc_value);
+            style.padding = taffy::Rect {
+                left: style_helpers::length(padding.left + spacing_x),
+                right: style_helpers::length(padding.right + spacing_x),
+                top: style_helpers::length(padding.top + spacing_y),
+                bottom: style_helpers::length(padding.bottom + spacing_y),
+            };
+            taffy::Size {
+                width: style_helpers::length(spacing_x),
+                height: style_helpers::length(spacing_y),
+            }
+        }
+        BorderCollapse::Collapse => taffy::Size::ZERO.map(style_helpers::length),
+    };
+}
+
+fn compute_collapsed_table_sets(
+    cells: &[TableCell],
+    rows: &[TableRow],
+    columns: &[TableColumn],
+) -> (bool, HashSet<NodeId>, HashSet<NodeId>) {
+    let has_collapsed_columns = columns.iter().any(|column| column.is_collapsed);
+    let collapsed_column_cells = cells
+        .iter()
+        .filter_map(|cell| {
+            (cell.column..(cell.column + cell.column_span))
+                .all(|index| columns.get(index).is_some_and(|column| column.is_collapsed))
+                .then_some(cell.node_id)
+        })
+        .collect();
+    let collapsed_cells = cells
+        .iter()
+        .filter_map(|cell| {
+            (rows
+                .get(usize::from(cell.row))
+                .is_some_and(|row| row.is_collapsed)
+                || (cell.column..(cell.column + cell.column_span))
+                    .all(|index| columns.get(index).is_some_and(|column| column.is_collapsed)))
+            .then_some(cell.node_id)
+        })
+        .collect();
+    (
+        has_collapsed_columns,
+        collapsed_column_cells,
+        collapsed_cells,
+    )
 }
 
 pub(crate) fn build_table_context(
     doc: &mut BaseDocument,
     table_root_node_id: NodeId,
 ) -> (TableContext, Vec<NodeId>) {
-    let mut cells: Vec<TableCell> = Vec::new();
-    let mut oof_children: Vec<(NodeId, taffy::Position)> = Vec::new();
-    let mut rows: Vec<TableRow> = Vec::new();
-    let mut row = 0u16;
-    let mut cursor = ColumnCursor::default();
-
     let wm = table_wm(doc, table_root_node_id);
     let scale = doc.nodes.device_scale();
     let root_node = &mut doc.nodes[table_root_node_id];
-
     let children = std::mem::take(&mut root_node.children);
 
     let Some(stylo_styles) = root_node.primary_styles() else {
@@ -599,10 +933,8 @@ pub(crate) fn build_table_context(
         TableLayout::Fixed => !style.size.width.is_auto(),
         TableLayout::Auto => false,
     };
-
     let border_collapse = stylo_styles.clone_border_collapse();
     let border_spacing = stylo_styles.clone_border_spacing().0;
-
     drop(stylo_styles);
 
     let mut columns: Vec<TableColumn> = Vec::new();
@@ -612,127 +944,36 @@ pub(crate) fn build_table_context(
     }
     // Percentage column widths only take effect in the fixed table layout algorithm
     if !is_fixed {
-        for column in column_sizes.iter_mut() {
+        for column in &mut column_sizes {
             if column.max.into_raw().tag() == taffy::CompactLength::PERCENT_TAG {
                 *column = style_helpers::auto();
             }
         }
     }
-    // Percentage widths set on first-row cells: (column index, percentage, padding + border)
-    let mut percent_columns: Vec<(usize, f32, f32)> = Vec::new();
-    let mut calc_values: Vec<LengthPercentage> = Vec::new();
-    // Header row groups are laid out before other rows, and footer row groups after
-    let row_group_order = |doc: &BaseDocument, child_id: NodeId| -> u8 {
-        let display = doc.nodes[child_id]
-            .primary_styles()
-            .map(|s| s.clone_display());
-        match display.map(|d| d.inside()) {
-            Some(DisplayInside::TableHeaderGroup) => 0,
-            Some(DisplayInside::TableFooterGroup) => 2,
-            _ => 1,
-        }
+    let calc_values: Vec<LengthPercentage> = Vec::new();
+    let captions = collect_table_captions(doc, &children, wm);
+    let mut collector = TableCellCollector {
+        wm,
+        is_fixed,
+        border_collapse,
+        row: 0,
+        cursor: ColumnCursor::default(),
+        cells: Vec::new(),
+        oof_children: Vec::new(),
+        rows: Vec::new(),
+        column_sizes,
+        percent_columns: Vec::new(),
     };
-    let captions: Vec<TableCaption> = children
-        .iter()
-        .copied()
-        .filter_map(|child_id| {
-            let styles = doc.nodes[child_id].primary_styles()?;
-            let is_caption = styles.clone_display().outside() == DisplayOutside::TableCaption
-                && !styles.clone_position().is_absolutely_positioned()
-                && !wm.is_vertical();
-            is_caption.then(|| TableCaption {
-                node_id: child_id,
-                is_below: styles.get_inherited_table().caption_side == CaptionSide::Bottom,
-            })
-        })
-        .collect();
-    let is_caption = |child_id: NodeId| captions.iter().any(|caption| caption.node_id == child_id);
-    for order in 0..3 {
-        for child_id in children.iter().copied() {
-            if row_group_order(doc, child_id) != order || is_caption(child_id) {
-                continue;
-            }
-            collect_table_cells(
-                doc,
-                child_id,
-                wm,
-                is_fixed,
-                border_collapse,
-                &mut row,
-                &mut cursor,
-                &mut cells,
-                &mut oof_children,
-                &mut rows,
-                &mut column_sizes,
-                &mut percent_columns,
-                u16::MAX,
-            );
-        }
-    }
-    for cell in &mut cells {
-        let start = usize::from(cell.row);
-        let Some(first_row) = rows.get(start) else {
-            continue;
-        };
-        let section_rows = rows[start..]
-            .iter()
-            .take_while(|row| row.group == first_row.group)
-            .count();
-        cell.row_span = cell
-            .row_span
-            .min(u16::try_from(section_rows).unwrap_or(u16::MAX));
-        cell.style.grid_row.end = style_helpers::span(cell.row_span);
-    }
-    if cells.iter().any(|cell| cell.column_span > 1) {
-        let length = cursor.num_columns.max(column_sizes.len());
-        let mut occupied = vec![false; length];
-        for cell in &cells {
-            occupied[cell.column] = true;
-        }
-        for (index, column) in columns.iter().enumerate() {
-            let sized = column_sizes.get(index).is_some_and(|track| {
-                track_length(track).is_some_and(|width| width > 0.0)
-                    || (track.min.into_raw().tag() == taffy::CompactLength::LENGTH_TAG
-                        && track.min.into_raw().value() > 0.0)
-            });
-            let percent = doc.nodes[column.node_id]
-                .primary_styles()
-                .is_some_and(|style| {
-                    let width = stylo_taffy::convert::dimension(style.get_width());
-                    width.tag() == taffy::CompactLength::PERCENT_TAG && width.value() > 0.0
-                });
-            occupied[index] |= sized || percent;
-        }
-        if occupied.iter().any(|&occupied| !occupied) {
-            let mut offsets = Vec::with_capacity(length + 1);
-            offsets.push(0_usize);
-            for &occupied in &occupied {
-                offsets.push(offsets.last().copied().unwrap_or(0) + usize::from(occupied));
-            }
-            for cell in &mut cells {
-                let start = cell.column;
-                let end = start + cell.column_span;
-                cell.column = offsets[start];
-                cell.column_span = offsets[end] - offsets[start];
-                cell.style.grid_column.end =
-                    style_helpers::span(u16::try_from(cell.column_span).unwrap_or(u16::MAX));
-            }
-            cursor.num_columns = offsets[cursor.num_columns];
-            columns = columns
-                .into_iter()
-                .enumerate()
-                .filter_map(|(index, column)| occupied[index].then_some(column))
-                .collect();
-            column_sizes = column_sizes
-                .into_iter()
-                .enumerate()
-                .filter_map(|(index, column)| occupied[index].then_some(column))
-                .collect();
-            for (column, _, _) in &mut percent_columns {
-                *column = offsets[*column];
-            }
-        }
-    }
+    collect_ordered_table_cells(doc, &children, &captions, &mut collector);
+    clamp_cell_row_spans(&mut collector.cells, &collector.rows);
+    compact_empty_spanned_columns(
+        doc,
+        &mut collector.cells,
+        &mut columns,
+        &mut collector.column_sizes,
+        &mut collector.percent_columns,
+        &mut collector.cursor,
+    );
 
     let remaining_column = if is_fixed {
         style_helpers::minmax(style_helpers::length(0.0), style_helpers::fr(1.0))
@@ -741,222 +982,133 @@ pub(crate) fn build_table_context(
     };
     // Trailing `<col>` columns which contain no cells and have no definite width
     // (i.e. would be zero-width) are dropped, so they don't add border-spacing.
-    while column_sizes.len() > cursor.num_columns
-        && column_sizes
+    while collector.column_sizes.len() > collector.cursor.num_columns
+        && collector
+            .column_sizes
             .last()
-            .is_some_and(|c| c.min.into_raw().tag() == taffy::CompactLength::AUTO_TAG)
+            .is_some_and(|col| col.min.into_raw().tag() == taffy::CompactLength::AUTO_TAG)
     {
-        column_sizes.pop();
+        collector.column_sizes.pop();
         columns.pop();
     }
-    let num_columns = cursor.num_columns.max(column_sizes.len());
-    column_sizes.resize(num_columns, remaining_column);
-    if border_collapse == BorderCollapse::Collapse {
-        let own = style.border.resolve_or_zero(None, resolve_calc_value);
-        let table_style = doc.nodes[table_root_node_id].primary_styles();
-        let is_rtl = table_style
-            .as_ref()
-            .is_some_and(|style| style.clone_direction() == Direction::Rtl);
-        let own = match &table_style {
-            Some(style) => mark_hidden(own, style, wm),
-            None => own,
-        };
-        drop(table_style);
-        let frame = Frame {
-            wm,
-            is_ltr: wm.direction() == taffy::Direction::Ltr && !is_rtl,
-        };
-        let tracks = TrackBorders::new(doc, &rows, &columns, frame);
-        style.border = resolve_collapsed_borders(doc, &mut cells, num_columns, &tracks, own);
-        for cell in &cells {
-            let Some(counted) = cell.column_width_border else {
-                continue;
-            };
-            let border = cell.style.border.resolve_or_zero(None, resolve_calc_value);
-            let growth = border.left + border.right - counted;
-            if let Some(column) = column_sizes.get_mut(cell.column) {
-                if column.max.into_raw().tag() == taffy::CompactLength::LENGTH_TAG {
-                    *column = style_helpers::length(column.max.into_raw().value() + growth);
-                }
-            }
-            for (column, _, extra) in percent_columns.iter_mut() {
-                if *column == cell.column {
-                    *extra += growth;
-                }
-            }
-        }
-    } else {
-        for cell in &cells {
-            if let Some(element) = doc.nodes[cell.node_id].element_data_mut() {
-                element.collapsed_border = None;
-            }
-        }
-    }
-    if is_fixed {
-        // In the fixed table layout algorithm, percentage column widths resolve against
-        // the table's content width minus the horizontal border-spacing between columns,
-        // whereas Taffy resolves percentage tracks against the container's inner width
-        // (from which only the outer border-spacing has been removed via padding). Fold
-        // the inner border-spacing into the percentage using `calc(N% - N * spacing)`.
-        let spacing_x = match border_collapse {
-            BorderCollapse::Separate => border_spacing.width.px(),
-            BorderCollapse::Collapse => 0.0,
-        };
-        let inner_spacing = spacing_x * num_columns.saturating_sub(1) as f32;
-        let mut percent_track = |percent: f32, extra: f32| -> TrackSizingFunction {
-            let extra = extra - percent * inner_spacing;
-            if extra == 0.0 {
-                style_helpers::percent(percent)
-            } else {
-                percent_plus_length(&mut calc_values, percent, extra)
-            }
-        };
+    let num_columns = collector
+        .cursor
+        .num_columns
+        .max(collector.column_sizes.len());
+    collector.column_sizes.resize(num_columns, remaining_column);
+    apply_table_border_collapse(
+        doc,
+        table_root_node_id,
+        &mut style,
+        &mut collector,
+        &columns,
+        num_columns,
+    );
+    let (context, layout_children) = finalize_table_context(
+        style,
+        collector,
+        columns,
+        captions,
+        calc_values,
+        (border_spacing.width.px(), border_spacing.height.px()),
+        remaining_column,
+    );
+    doc.nodes[table_root_node_id].children = children;
+    (context, layout_children)
+}
 
-        for column in column_sizes.iter_mut() {
-            if column.max.is_auto() {
-                *column = remaining_column;
-            } else if column.max.into_raw().tag() == taffy::CompactLength::PERCENT_TAG {
-                *column = percent_track(column.max.into_raw().value(), 0.0);
-            }
+fn collect_ordered_table_cells(
+    doc: &mut BaseDocument,
+    children: &[NodeId],
+    captions: &[TableCaption],
+    collector: &mut TableCellCollector,
+) {
+    // Header row groups are laid out before other rows, and footer row groups after
+    let row_group_order = |doc: &BaseDocument, child_id: NodeId| -> u8 {
+        match doc.nodes[child_id]
+            .primary_styles()
+            .map(|computed| computed.clone_display().inside())
+        {
+            Some(DisplayInside::TableHeaderGroup) => 0,
+            Some(DisplayInside::TableFooterGroup) => 2,
+            _ => 1,
         }
-
-        // Percentage widths on cells apply to the cell's content box, so the
-        // cell's horizontal padding and border must be added to the column width.
-        for (col_idx, percent, extra) in percent_columns {
-            if let Some(column) = column_sizes.get_mut(col_idx) {
-                *column = percent_track(percent, extra);
-            }
-        }
-    }
-
-    if is_fixed
-        && columns.iter().any(|column| column.is_collapsed)
-        && column_sizes
-            .iter()
-            .all(|column| track_length(column).is_some())
-    {
-        for column in &mut column_sizes {
-            let width = track_length(column).unwrap_or(0.0);
-            *column = style_helpers::minmax(
-                style_helpers::length(width),
-                style_helpers::fr(width.max(1.0)),
-            );
-        }
-    }
-
-    let auto_columns = (!is_fixed && !wm.is_vertical()).then(|| AutoColumns {
-        tracks: column_sizes.clone(),
-        spacing: match border_collapse {
-            BorderCollapse::Separate => border_spacing.width.px(),
-            BorderCollapse::Collapse => 0.0,
-        },
-    });
-    style.grid_template_columns = column_sizes.into_iter().map(|dim| dim.into()).collect();
-    // A row's `height` is a minimum: the row grows to fit the content of its cells.
-    // Excess table height is distributed to unconstrained rows (via the stretching of
-    // `auto` tracks) if there are any, and to all rows otherwise. So constrained rows
-    // use a `max-content` (rather than `auto`) maximum when there are unconstrained rows.
-    let is_sized = !(style.size.height.is_auto() && style.min_size.height.is_auto());
-    if !is_sized {
-        for row in &mut rows {
-            row.percent = None;
-        }
-    }
-    let spreads_rows = rows.len() > 1 && !wm.is_vertical();
-    let mut unclaimed = 1.0_f32;
-    let shares: Vec<Option<f32>> = rows
-        .iter()
-        .map(|row| {
-            let share = row.percent?.clamp(0.0, unclaimed);
-            unclaimed -= share;
-            Some(share)
-        })
-        .collect();
-    let claimed = 1.0 - unclaimed;
-    let has_plain_rows = shares.iter().any(Option::is_none);
-    let has_unconstrained_rows = rows
-        .iter()
-        .zip(&shares)
-        .any(|(row, share)| !row.is_constrained && share.is_none());
-    style.grid_template_rows = rows
-        .iter()
-        .zip(shares)
-        .map(|(row, share)| {
-            let min = match row.height {
-                Some(height) => style_helpers::length(height),
-                None if share.is_some() => style_helpers::min_content(),
-                None => style_helpers::auto(),
-            };
-            let max = match share {
-                _ if spreads_rows => style_helpers::max_content(),
-                Some(share) if has_plain_rows => style_helpers::percent(share),
-                Some(share) if claimed > 0.0 => style_helpers::percent(share / claimed),
-                _ if row.is_constrained && has_unconstrained_rows => style_helpers::max_content(),
-                _ => style_helpers::auto(),
-            };
-            style_helpers::minmax(min, max)
-        })
-        .collect();
-
-    style.gap = match border_collapse {
-        BorderCollapse::Separate => {
-            // In the separated borders model, `border-spacing` also applies between
-            // the table border and the outermost cells, in addition to between cells.
-            let spacing_x = border_spacing.width.px();
-            let spacing_y = border_spacing.height.px();
-            let padding = style.padding.resolve_or_zero(None, resolve_calc_value);
-            style.padding = taffy::Rect {
-                left: style_helpers::length(padding.left + spacing_x),
-                right: style_helpers::length(padding.right + spacing_x),
-                top: style_helpers::length(padding.top + spacing_y),
-                bottom: style_helpers::length(padding.bottom + spacing_y),
-            };
-            taffy::Size {
-                width: style_helpers::length(spacing_x),
-                height: style_helpers::length(spacing_y),
-            }
-        }
-        BorderCollapse::Collapse => taffy::Size::ZERO.map(style_helpers::length),
     };
+    let is_caption = |child_id: NodeId| captions.iter().any(|caption| caption.node_id == child_id);
+    for order in 0..3 {
+        for child_id in children.iter().copied() {
+            if row_group_order(doc, child_id) != order || is_caption(child_id) {
+                continue;
+            }
+            collect_table_cells(doc, child_id, collector, u16::MAX);
+        }
+    }
+}
 
-    let has_collapsed_columns = columns.iter().any(|column| column.is_collapsed);
-    let collapsed_column_cells = cells
-        .iter()
-        .filter_map(|cell| {
-            (cell.column..(cell.column + cell.column_span))
-                .all(|index| columns.get(index).is_some_and(|column| column.is_collapsed))
-                .then_some(cell.node_id)
-        })
+fn finalize_table_context(
+    mut style: taffy::Style<Atom>,
+    mut collector: TableCellCollector,
+    columns: Vec<TableColumn>,
+    captions: Vec<TableCaption>,
+    mut calc_values: Vec<LengthPercentage>,
+    border_spacing: (f32, f32),
+    remaining_column: taffy::TrackSizingFunction,
+) -> (TableContext, Vec<NodeId>) {
+    let num_columns = collector.column_sizes.len();
+    let spacing_x = match collector.border_collapse {
+        BorderCollapse::Separate => border_spacing.0,
+        BorderCollapse::Collapse => 0.0,
+    };
+    if collector.is_fixed {
+        apply_fixed_column_tracks(
+            &mut collector.column_sizes,
+            &columns,
+            collector.percent_columns,
+            &mut calc_values,
+            remaining_column,
+            spacing_x,
+            num_columns,
+        );
+    }
+
+    let auto_columns = (!collector.is_fixed && !collector.wm.is_vertical()).then(|| AutoColumns {
+        tracks: collector.column_sizes.clone(),
+        spacing: spacing_x,
+    });
+    style.grid_template_columns = collector
+        .column_sizes
+        .into_iter()
+        .map(std::convert::Into::into)
         .collect();
-    let collapsed_cells = cells
-        .iter()
-        .filter_map(|cell| {
-            (rows
-                .get(usize::from(cell.row))
-                .is_some_and(|row| row.is_collapsed)
-                || (cell.column..(cell.column + cell.column_span))
-                    .all(|index| columns.get(index).is_some_and(|column| column.is_collapsed)))
-            .then_some(cell.node_id)
-        })
-        .collect();
-    let layout_children = cells
+    let (grid_template_rows, spreads_rows) =
+        build_row_tracks(&mut collector.rows, &style, collector.wm);
+    style.grid_template_rows = grid_template_rows;
+    apply_table_gap_and_padding(
+        &mut style,
+        collector.border_collapse,
+        spacing_x,
+        border_spacing.1,
+    );
+
+    let (has_collapsed_columns, collapsed_column_cells, collapsed_cells) =
+        compute_collapsed_table_sets(&collector.cells, &collector.rows, &columns);
+    let layout_children = collector
+        .cells
         .iter()
         .map(|cell| cell.node_id)
-        .chain(oof_children.iter().map(|(node_id, _)| *node_id))
+        .chain(collector.oof_children.iter().map(|(node_id, _)| *node_id))
         .chain(captions.iter().map(|caption| caption.node_id))
         .collect();
-    let root_node = &mut doc.nodes[table_root_node_id];
-    root_node.children = children;
 
     (
         TableContext {
             style,
-            cells,
-            oof_children,
-            rows,
+            cells: collector.cells,
+            oof_children: collector.oof_children,
+            rows: collector.rows,
             columns,
             computed_grid_info: AtomicRefCell::new(None),
-            border_collapse,
+            border_collapse: collector.border_collapse,
             auto_columns,
             spreads_rows,
             collapsed_cells,
@@ -1007,18 +1159,16 @@ fn collect_columns(
             }
         }
         DisplayInside::TableColumn | DisplayInside::TableColumnGroup => {
-            let is_collapsed = node
-                .primary_styles()
-                .unwrap()
-                .get_inherited_box()
-                .visibility
+            let Some(primary) = node.primary_styles() else {
+                return;
+            };
+            let is_collapsed = primary.get_inherited_box().visibility
                 == style::computed_values::visibility::T::Collapse;
-            let style = table_taffy_style(&node.primary_styles().unwrap(), wm, scale);
+            let style = table_taffy_style(&primary, wm, scale);
             let span: u16 = node
                 .attr(local_name!("span"))
                 .and_then(|val| val.parse::<u16>().ok())
-                .map(|v| v.max(1))
-                .unwrap_or(1);
+                .map_or(1, |val| val.max(1));
             let column: TrackSizingFunction = match style.size.width.tag() {
                 taffy::CompactLength::LENGTH_TAG => {
                     // A definite `max-width` clamps the column width; a zero width is treated as auto
@@ -1079,20 +1229,10 @@ fn table_row_count(doc: &BaseDocument, node_id: NodeId) -> u16 {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn collect_table_cells(
     doc: &mut BaseDocument,
     node_id: NodeId,
-    wm: WritingMode,
-    is_fixed: bool,
-    border_collapse: BorderCollapse,
-    row: &mut u16,
-    cursor: &mut ColumnCursor,
-    cells: &mut Vec<TableCell>,
-    oof_children: &mut Vec<(NodeId, taffy::Position)>,
-    rows: &mut Vec<TableRow>,
-    columns: &mut Vec<TrackSizingFunction>,
-    percent_columns: &mut Vec<(usize, f32, f32)>,
+    collector: &mut TableCellCollector,
     section_end: u16,
 ) {
     let scale = doc.nodes.device_scale();
@@ -1113,11 +1253,17 @@ fn collect_table_cells(
         return;
     }
 
+    let Some(primary_styles) = node.primary_styles() else {
+        return;
+    };
+    let position = primary_styles.clone_position();
+    drop(primary_styles);
     // Absolutely positioned boxes are out-of-flow: they are laid out by their containing
     // block rather than as part of the table grid.
-    let position = node.primary_styles().unwrap().clone_position();
     if position.is_absolutely_positioned() {
-        oof_children.push((node_id, stylo_taffy::convert::position(position)));
+        collector
+            .oof_children
+            .push((node_id, stylo_taffy::convert::position(position)));
         return;
     }
 
@@ -1126,68 +1272,23 @@ fn collect_table_cells(
         | DisplayInside::TableHeaderGroup
         | DisplayInside::TableFooterGroup
         | DisplayInside::Contents => {
-            let first_row = rows.len();
-            let section_end = if display.inside() == DisplayInside::Contents {
-                section_end
-            } else {
-                cursor.rowspans.fill(0);
-                row.saturating_add(table_row_count(doc, node_id))
-            };
-            let children = std::mem::take(&mut doc.nodes[node_id].children);
-            for child_id in children.iter().copied() {
-                doc.nodes[child_id]
-                    .remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-                collect_table_cells(
-                    doc,
-                    child_id,
-                    wm,
-                    is_fixed,
-                    border_collapse,
-                    row,
-                    cursor,
-                    cells,
-                    oof_children,
-                    rows,
-                    columns,
-                    percent_columns,
-                    section_end,
-                );
-            }
-            doc.nodes[node_id].children = children;
-            if display.inside() != DisplayInside::Contents {
-                cursor.rowspans.fill(0);
-                let is_body = !matches!(
-                    display.inside(),
-                    DisplayInside::TableHeaderGroup | DisplayInside::TableFooterGroup
-                );
-                let is_collapsed = doc.nodes[node_id].primary_styles().is_some_and(|style| {
-                    style.clone_visibility() == style::computed_values::visibility::T::Collapse
-                });
-                for row in rows[first_row..]
-                    .iter_mut()
-                    .filter(|row| row.group.is_none())
-                {
-                    row.group = Some(node_id);
-                    row.is_body = is_body;
-                    row.is_collapsed |= is_collapsed;
-                }
-            }
+            collect_table_row_group(doc, node_id, display.inside(), collector, section_end);
         }
         DisplayInside::TableRow => {
             node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-            *row += 1;
-            cursor.start_row();
+            collector.row += 1;
+            collector.cursor.start_row();
 
             let specified = node
                 .primary_styles()
                 .map(|style| stylo_taffy::convert::dimension(style.get_height()));
             let height = specified
                 .filter(|height| height.tag() == taffy::CompactLength::LENGTH_TAG)
-                .map(|height| height.value());
+                .map(taffy::Dimension::value);
             let percent = specified
                 .filter(|height| height.tag() == taffy::CompactLength::PERCENT_TAG)
-                .map(|height| height.value());
-            rows.push(TableRow {
+                .map(taffy::Dimension::value);
+            collector.rows.push(TableRow {
                 node_id,
                 group: None,
                 height,
@@ -1201,183 +1302,219 @@ fn collect_table_cells(
 
             let children = std::mem::take(&mut doc.nodes[node_id].children);
             for child_id in children.iter().copied() {
-                collect_table_cells(
-                    doc,
-                    child_id,
-                    wm,
-                    is_fixed,
-                    border_collapse,
-                    row,
-                    cursor,
-                    cells,
-                    oof_children,
-                    rows,
-                    columns,
-                    percent_columns,
-                    section_end,
-                );
+                collect_table_cells(doc, child_id, collector, section_end);
             }
             doc.nodes[node_id].children = children;
         }
         DisplayInside::TableCell => {
-            // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-            let stylo_style = &node.primary_styles().unwrap();
-            let colspan: u16 = node
-                .attr(local_name!("colspan"))
-                .and_then(|val| val.parse::<u32>().ok())
-                .and_then(|span| u16::try_from(span.clamp(1, 1000)).ok())
-                .unwrap_or(1);
-            let rowspan: u16 = node
-                .attr(local_name!("rowspan"))
-                .and_then(|val| val.parse::<u16>().ok())
-                .map(|v| if v == 0 { 65534 } else { v.min(65534) })
-                .unwrap_or(1)
-                .min(section_end.saturating_sub(*row).saturating_add(1));
-            let mut style = table_taffy_style(stylo_style, wm, scale);
-            style.inset = style_helpers::auto();
-            let col = cursor.next_free();
-
-            if border_collapse == BorderCollapse::Collapse {
-                let border = style.border.resolve_or_zero(None, resolve_calc_value);
-                style.border = border.map(|width| style_helpers::length(width / 2.0));
-            }
-
-            // In the fixed table layout algorithm the widths of columns are not
-            // affected by cell contents, so cells must not impose a min-content
-            // floor on their tracks.
-            if is_fixed {
-                style.min_size.width = style_helpers::length(0.0);
-            }
-
-            // Column widths from `<col>` elements take precedence over cell widths
-            let col_needs_width = col >= columns.len() || columns[col].max.is_auto();
-            let mut column_width_border = None;
-            if *row == 1 && col_needs_width {
-                let column: TrackSizingFunction = match style.size.width.tag() {
-                    taffy::CompactLength::LENGTH_TAG => {
-                        let len = style.size.width.value();
-                        let padding = style.padding.resolve_or_zero(None, resolve_calc_value);
-                        let border = style.border.resolve_or_zero(None, resolve_calc_value);
-                        match style.box_sizing {
-                            taffy::BoxSizing::ContentBox => {
-                                column_width_border = Some(border.left + border.right);
-                                style_helpers::length(
-                                    len + padding.left + padding.right + border.left + border.right,
-                                )
-                            }
-                            taffy::BoxSizing::BorderBox => style_helpers::length(len),
-                        }
-                    }
-                    taffy::CompactLength::PERCENT_TAG => {
-                        if is_fixed {
-                            let extra = match style.box_sizing {
-                                taffy::BoxSizing::ContentBox => {
-                                    let padding =
-                                        style.padding.resolve_or_zero(None, resolve_calc_value);
-                                    let border =
-                                        style.border.resolve_or_zero(None, resolve_calc_value);
-                                    column_width_border = Some(border.left + border.right);
-                                    padding.left + padding.right + border.left + border.right
-                                }
-                                taffy::BoxSizing::BorderBox => 0.0,
-                            };
-                            // Resolved in `build_table_context` once the column count is known
-                            percent_columns.push((col, style.size.width.value(), extra));
-                            style_helpers::percent(style.size.width.value())
-                        } else {
-                            style_helpers::auto()
-                        }
-                    }
-                    taffy::CompactLength::AUTO_TAG => style_helpers::auto(),
-                    // Dimension values are always length, percentage, auto or calc(),
-                    // so any other tag is a calc() value. Pass it through so that
-                    // Taffy resolves it against the table's inner width.
-                    _ => style.size.width.into(),
-                };
-                if col < columns.len() {
-                    if !column.max.is_auto() {
-                        columns[col] = column;
-                    }
-                } else {
-                    columns.resize(col, style_helpers::auto());
-                    columns.push(column);
-                }
-            }
-
-            // The margin properties do not apply to table-internal elements
-            style.margin = taffy::Rect::ZERO.map(style_helpers::length);
-
-            // Let Taffy auto-place the column. Combined with
-            // `grid_auto_flow: RowDense` set on the table root, each cell
-            // scans from the first track in its row for a free position,
-            // which makes cells automatically skip columns occupied by
-            // rowspan cells from earlier rows.
-            style.grid_column = taffy::Line {
-                start: style_helpers::auto(),
-                end: style_helpers::span(colspan),
-            };
-            style.grid_row = taffy::Line {
-                start: style_helpers::line(*row as i16),
-                end: style_helpers::span(rowspan),
-            };
-            if style.size.height.tag() == taffy::CompactLength::LENGTH_TAG {
-                if rowspan == 1
-                    && let Some(row) = rows.last_mut()
-                {
-                    row.is_constrained = true;
-                }
-                style.min_size.height = style_helpers::length(style.size.height.value());
-                style.size.height = style_helpers::auto();
-            } else if style.size.height.tag() == taffy::CompactLength::PERCENT_TAG {
-                if rowspan == 1
-                    && let Some(row) = rows.last_mut()
-                {
-                    let percent = style.size.height.value();
-                    row.percent = Some(row.percent.map_or(percent, |seen| seen.max(percent)));
-                }
-                style.size.height = style_helpers::auto();
-            } else {
-                style.size.height = style_helpers::auto();
-            }
-
-            let percent_width = (style.size.width.tag() == taffy::CompactLength::PERCENT_TAG)
-                .then(|| style.size.width.value());
-            style.size.width = style_helpers::auto();
-            cells.push(TableCell {
-                node_id,
-                row: row.saturating_sub(1),
-                column: col,
-                column_span: usize::from(colspan),
-                row_span: rowspan,
-                column_width_border,
-                percent_width,
-                style,
-            });
-
-            cursor.place(usize::from(colspan), rowspan);
+            collect_single_table_cell(node, node_id, scale, collector, section_end);
         }
         DisplayInside::Flow
         | DisplayInside::FlowRoot
         | DisplayInside::Flex
         | DisplayInside::Grid
         | DisplayInside::WebkitBox
-        | DisplayInside::GridLanes => {
+        | DisplayInside::GridLanes
+        | DisplayInside::TableColumnGroup
+        | DisplayInside::TableColumn
+        | DisplayInside::Table
+        | DisplayInside::None => {
             node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-            // Probably a table caption: ignore
-            // println!(
-            //     "Warning: ignoring non-table typed descendent of table ({:?})",
-            //     display.inside()
-            // );
-        }
-        DisplayInside::TableColumnGroup | DisplayInside::TableColumn | DisplayInside::Table => {
-            node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-            //Ignore
-        }
-        DisplayInside::None => {
-            node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-            // Ignore
         }
     }
+}
+
+fn collect_table_row_group(
+    doc: &mut BaseDocument,
+    node_id: NodeId,
+    display_inside: DisplayInside,
+    collector: &mut TableCellCollector,
+    section_end: u16,
+) {
+    let first_row = collector.rows.len();
+    let section_end = if display_inside == DisplayInside::Contents {
+        section_end
+    } else {
+        collector.cursor.rowspans.fill(0);
+        collector.row.saturating_add(table_row_count(doc, node_id))
+    };
+    let children = std::mem::take(&mut doc.nodes[node_id].children);
+    for child_id in children.iter().copied() {
+        doc.nodes[child_id].remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+        collect_table_cells(doc, child_id, collector, section_end);
+    }
+    doc.nodes[node_id].children = children;
+    if display_inside != DisplayInside::Contents {
+        collector.cursor.rowspans.fill(0);
+        let is_body = !matches!(
+            display_inside,
+            DisplayInside::TableHeaderGroup | DisplayInside::TableFooterGroup
+        );
+        let is_collapsed = doc.nodes[node_id].primary_styles().is_some_and(|style| {
+            style.clone_visibility() == style::computed_values::visibility::T::Collapse
+        });
+        for row in collector.rows[first_row..]
+            .iter_mut()
+            .filter(|row| row.group.is_none())
+        {
+            row.group = Some(node_id);
+            row.is_body = is_body;
+            row.is_collapsed |= is_collapsed;
+        }
+    }
+}
+
+fn record_first_row_cell_width(
+    style: &taffy::Style<Atom>,
+    col: usize,
+    collector: &mut TableCellCollector,
+) -> Option<f32> {
+    // Column widths from `<col>` elements take precedence over cell widths
+    let col_needs_width =
+        col >= collector.column_sizes.len() || collector.column_sizes[col].max.is_auto();
+    if collector.row != 1 || !col_needs_width {
+        return None;
+    }
+    let mut column_width_border = None;
+    let column: TrackSizingFunction = match style.size.width.tag() {
+        taffy::CompactLength::LENGTH_TAG => {
+            let len = style.size.width.value();
+            let padding = style.padding.resolve_or_zero(None, resolve_calc_value);
+            let border = style.border.resolve_or_zero(None, resolve_calc_value);
+            match style.box_sizing {
+                taffy::BoxSizing::ContentBox => {
+                    column_width_border = Some(border.left + border.right);
+                    style_helpers::length(
+                        len + padding.left + padding.right + border.left + border.right,
+                    )
+                }
+                taffy::BoxSizing::BorderBox => style_helpers::length(len),
+            }
+        }
+        taffy::CompactLength::PERCENT_TAG => {
+            if collector.is_fixed {
+                let extra = match style.box_sizing {
+                    taffy::BoxSizing::ContentBox => {
+                        let padding = style.padding.resolve_or_zero(None, resolve_calc_value);
+                        let border = style.border.resolve_or_zero(None, resolve_calc_value);
+                        column_width_border = Some(border.left + border.right);
+                        padding.left + padding.right + border.left + border.right
+                    }
+                    taffy::BoxSizing::BorderBox => 0.0,
+                };
+                // Resolved in `build_table_context` once the column count is known
+                collector
+                    .percent_columns
+                    .push((col, style.size.width.value(), extra));
+                style_helpers::percent(style.size.width.value())
+            } else {
+                style_helpers::auto()
+            }
+        }
+        taffy::CompactLength::AUTO_TAG => style_helpers::auto(),
+        // Dimension values are always length, percentage, auto or calc(),
+        // so any other tag is a calc() value. Pass it through so that
+        // Taffy resolves it against the table's inner width.
+        _ => style.size.width.into(),
+    };
+    if col < collector.column_sizes.len() {
+        if !column.max.is_auto() {
+            collector.column_sizes[col] = column;
+        }
+    } else {
+        collector.column_sizes.resize(col, style_helpers::auto());
+        collector.column_sizes.push(column);
+    }
+    column_width_border
+}
+
+fn collect_single_table_cell(
+    node: &crate::Node,
+    node_id: NodeId,
+    scale: f32,
+    collector: &mut TableCellCollector,
+    section_end: u16,
+) {
+    let Some(stylo_style) = node.primary_styles() else {
+        return;
+    };
+    let colspan: u16 = node
+        .attr(local_name!("colspan"))
+        .and_then(|val| val.parse::<u32>().ok())
+        .and_then(|span| u16::try_from(span.clamp(1, 1000)).ok())
+        .unwrap_or(1);
+    let rowspan: u16 = node
+        .attr(local_name!("rowspan"))
+        .and_then(|val| val.parse::<u16>().ok())
+        .map_or(1, |val| if val == 0 { 65534 } else { val.min(65534) })
+        .min(section_end.saturating_sub(collector.row).saturating_add(1));
+    let mut style = table_taffy_style(&stylo_style, collector.wm, scale);
+    style.inset = style_helpers::auto();
+    let col = collector.cursor.next_free();
+
+    if collector.border_collapse == BorderCollapse::Collapse {
+        let border = style.border.resolve_or_zero(None, resolve_calc_value);
+        style.border = border.map(|width| style_helpers::length(width / 2.0));
+    }
+    if collector.is_fixed {
+        // In the fixed table layout algorithm the widths of columns are not
+        // affected by cell contents, so cells must not impose a min-content
+        // floor on their tracks.
+        style.min_size.width = style_helpers::length(0.0);
+    }
+
+    let column_width_border = record_first_row_cell_width(&style, col, collector);
+
+    // The margin properties do not apply to table-internal elements
+    style.margin = taffy::Rect::ZERO.map(style_helpers::length);
+    // Let Taffy auto-place the column. Combined with
+    // `grid_auto_flow: RowDense` set on the table root, each cell
+    // scans from the first track in its row for a free position,
+    // which makes cells automatically skip columns occupied by
+    // rowspan cells from earlier rows.
+    style.grid_column = taffy::Line {
+        start: style_helpers::auto(),
+        end: style_helpers::span(colspan),
+    };
+    style.grid_row = taffy::Line {
+        start: style_helpers::line(collector.row.cast_signed()),
+        end: style_helpers::span(rowspan),
+    };
+    if style.size.height.tag() == taffy::CompactLength::LENGTH_TAG {
+        if rowspan == 1
+            && let Some(row) = collector.rows.last_mut()
+        {
+            row.is_constrained = true;
+        }
+        style.min_size.height = style_helpers::length(style.size.height.value());
+        style.size.height = style_helpers::auto();
+    } else if style.size.height.tag() == taffy::CompactLength::PERCENT_TAG {
+        if rowspan == 1
+            && let Some(row) = collector.rows.last_mut()
+        {
+            let percent = style.size.height.value();
+            row.percent = Some(row.percent.map_or(percent, |seen| seen.max(percent)));
+        }
+        style.size.height = style_helpers::auto();
+    } else {
+        style.size.height = style_helpers::auto();
+    }
+
+    let percent_width = (style.size.width.tag() == taffy::CompactLength::PERCENT_TAG)
+        .then(|| style.size.width.value());
+    style.size.width = style_helpers::auto();
+    collector.cells.push(TableCell {
+        node_id,
+        row: collector.row.saturating_sub(1),
+        column: col,
+        column_span: usize::from(colspan),
+        row_span: rowspan,
+        column_width_border,
+        percent_width,
+        style,
+    });
+
+    collector.cursor.place(usize::from(colspan), rowspan);
 }
 
 fn track_length(track: &TrackSizingFunction) -> Option<f32> {
@@ -1452,9 +1589,9 @@ fn spread_rows(rows: &[TableRow], heights: &mut [f32], spare: f32, gap: f32) {
         let growth: Vec<f32> = section
             .clone()
             .map(|index| {
-                let share = rows[index].percent.unwrap_or(0.0).clamp(0.0, unclaimed);
-                unclaimed -= share;
-                (total * share - heights[index]).max(0.0)
+                let percent_share = rows[index].percent.unwrap_or(0.0).clamp(0.0, unclaimed);
+                unclaimed -= percent_share;
+                (total * percent_share - heights[index]).max(0.0)
             })
             .collect();
         let requested: f32 = growth.iter().sum();
@@ -1825,11 +1962,12 @@ impl TableTreeWrapper<'_, '_> {
         }
     }
 
-    pub(crate) fn size_auto_columns(&mut self, inputs: &taffy::tree::LayoutInput) {
-        let ctx = Arc::clone(&self.ctx);
-        let Some(auto) = &ctx.auto_columns else {
-            return;
-        };
+    fn preferred_auto_column_widths(
+        &self,
+        ctx: &TableContext,
+        auto: &AutoColumns,
+        inputs: &taffy::tree::LayoutInput,
+    ) -> Vec<Option<f32>> {
         let mut preferred: Vec<Option<f32>> = auto.tracks.iter().map(track_length).collect();
         for cell in &ctx.cells {
             let has_column_width = ctx.columns.get(cell.column).is_some_and(|column| {
@@ -1866,6 +2004,15 @@ impl TableTreeWrapper<'_, '_> {
                 *preferred = Some(preferred.map_or(width, |seen| seen.max(width)));
             }
         }
+        preferred
+    }
+
+    pub(crate) fn size_auto_columns(&mut self, inputs: &taffy::tree::LayoutInput) {
+        let ctx = Arc::clone(&self.ctx);
+        let Some(auto) = &ctx.auto_columns else {
+            return;
+        };
+        let preferred = self.preferred_auto_column_widths(&ctx, auto, inputs);
         let is_plain = auto
             .tracks
             .iter()
@@ -1887,49 +2034,8 @@ impl TableTreeWrapper<'_, '_> {
             })
             .collect();
         let mut limits = self.column_limits(inputs, &fixed, &preferred, auto.spacing);
-
-        let parent_width = inputs.parent_size.width;
-        let padding = ctx
-            .style
-            .padding
-            .resolve_or_zero(parent_width, resolve_calc_value);
-        let border = ctx
-            .style
-            .border
-            .resolve_or_zero(parent_width, resolve_calc_value);
-        let frame = padding.left + padding.right + border.left + border.right;
-        let gaps = auto.spacing * (count(fixed.len()) - 1.0);
-        let outer = |width: f32| match ctx.style.box_sizing {
-            taffy::BoxSizing::BorderBox => width,
-            taffy::BoxSizing::ContentBox => width + frame,
-        };
-        let min_outer = ctx
-            .style
-            .min_size
-            .width
-            .maybe_resolve(parent_width, resolve_calc_value)
-            .map_or(0.0, outer);
-        let max_outer = ctx
-            .style
-            .max_size
-            .width
-            .maybe_resolve(parent_width, resolve_calc_value)
-            .map_or(f32::INFINITY, outer)
-            .max(min_outer);
-        let specified = inputs.known_dimensions.width.or_else(|| {
-            let width = ctx
-                .style
-                .size
-                .width
-                .maybe_resolve(parent_width, resolve_calc_value)?;
-            Some(outer(width).min(max_outer).max(min_outer))
-        });
-        let space = match (specified, inputs.available_space.width) {
-            (Some(width), _) => width - frame - gaps,
-            (None, AvailableSpace::Definite(width)) => width.min(max_outer) - frame - gaps,
-            (None, AvailableSpace::MinContent) => 0.0,
-            (None, AvailableSpace::MaxContent) => max_outer - frame - gaps,
-        };
+        let (frame, gaps, min_outer, max_outer, specified, space) =
+            resolve_auto_table_space(&ctx.style, inputs, auto.spacing, fixed.len());
         let is_stretched = specified.is_some();
         if ctx.has_collapsed_columns() && is_stretched && preferred.iter().all(Option::is_some) {
             fixed.fill(None);
@@ -2144,40 +2250,7 @@ impl TableTreeWrapper<'_, '_> {
                 };
             }
         }
-        let collapsed = |index: usize| {
-            ctx.columns
-                .get(index)
-                .is_some_and(|column| column.is_collapsed)
-        };
-        let gap = lines.get(1).map_or(0.0, |line| line.start - lines[0].end);
-        let all_collapsed = (0..lines.len()).all(collapsed);
-        let mut removed = vec![0.0; lines.len() + 1];
-        let mut positions = Vec::with_capacity(lines.len());
-        let mut seen_visible = false;
-        for (index, line) in lines.iter().enumerate() {
-            let before = removed[index];
-            let mut start = line.start - before;
-            let width = if collapsed(index) {
-                if seen_visible {
-                    start -= gap;
-                }
-                let removed_gap = if all_collapsed && index + 1 == lines.len() {
-                    0.0
-                } else {
-                    gap
-                };
-                removed[index + 1] = before + line.end - line.start + removed_gap;
-                0.0
-            } else {
-                removed[index + 1] = before;
-                seen_visible = true;
-                line.end - line.start
-            };
-            positions.push(taffy::Line {
-                start,
-                end: start + width,
-            });
-        }
+        let (mut positions, removed) = collapsed_column_positions(&ctx.columns, &lines);
         for cell in &ctx.cells {
             let start = cell.column;
             let end = start + cell.column_span;
@@ -2347,7 +2420,7 @@ impl TableTreeWrapper<'_, '_> {
                 layout.size.height = 0.0;
             } else {
                 let height = (layout.size.height - (removed[end] - removed[start])).max(0.0);
-                if height != layout.size.height {
+                if (height - layout.size.height).abs() > f32::EPSILON {
                     layout.size.height = height;
                     let cell_output = self.doc.compute_child_layout(
                         crate::taffy_node_id(cell.node_id),
@@ -2464,6 +2537,70 @@ impl TableTreeWrapper<'_, '_> {
         }
     }
 
+    fn measure_caption_box(
+        &mut self,
+        caption: &TableCaption,
+        width: f32,
+        inputs: &taffy::tree::LayoutInput,
+    ) -> CaptionBox {
+        let (margin, auto, specified) = {
+            let style = self.doc.nodes[caption.node_id].layout_style();
+            let margin = taffy::CoreStyle::margin(&style);
+            let auto = [margin.left.is_auto(), margin.right.is_auto()];
+            let frame = taffy::CoreStyle::padding(&style)
+                .resolve_or_zero(Some(width), resolve_calc_value)
+                .horizontal_axis_sum()
+                + taffy::CoreStyle::border(&style)
+                    .resolve_or_zero(Some(width), resolve_calc_value)
+                    .horizontal_axis_sum();
+            let specified = taffy::CoreStyle::size(&style)
+                .width
+                .maybe_resolve(Some(width), resolve_calc_value)
+                .map(|width| match taffy::CoreStyle::box_sizing(&style) {
+                    taffy::BoxSizing::BorderBox => width,
+                    taffy::BoxSizing::ContentBox => width + frame,
+                });
+            (
+                margin.resolve_or_zero(Some(width), resolve_calc_value),
+                auto,
+                specified,
+            )
+        };
+        let space = width - margin.left - margin.right;
+        let box_width = specified.unwrap_or(space.max(0.0));
+        let caption_inputs = taffy::tree::LayoutInput {
+            sizing_mode: taffy::SizingMode::InherentSize,
+            axis: taffy::RequestedAxis::Both,
+            known_dimensions: taffy::Size {
+                width: Some(box_width),
+                height: None,
+            },
+            parent_size: taffy::Size {
+                width: Some(width),
+                height: None,
+            },
+            available_space: taffy::Size {
+                width: AvailableSpace::Definite(box_width),
+                height: AvailableSpace::MaxContent,
+            },
+            ..*inputs
+        };
+        let node_id = crate::taffy_node_id(caption.node_id);
+        let size = self.doc.compute_child_layout(node_id, caption_inputs).size;
+        let free = (space - size.width).max(0.0);
+        let offset_x = margin.left
+            + match auto {
+                [true, true] => free / 2.0,
+                [true, false] => free,
+                _ => 0.0,
+            };
+        CaptionBox {
+            size,
+            margin,
+            offset_x,
+        }
+    }
+
     pub(crate) fn place_captions(
         &mut self,
         inputs: &taffy::tree::LayoutInput,
@@ -2477,60 +2614,7 @@ impl TableTreeWrapper<'_, '_> {
         let boxes: Vec<CaptionBox> = ctx
             .captions
             .iter()
-            .map(|caption| {
-                let (margin, auto, specified) = {
-                    let style = self.doc.nodes[caption.node_id].layout_style();
-                    let margin = taffy::CoreStyle::margin(&style);
-                    let auto = [margin.left.is_auto(), margin.right.is_auto()];
-                    let frame = taffy::CoreStyle::padding(&style)
-                        .resolve_or_zero(Some(width), resolve_calc_value)
-                        .horizontal_axis_sum()
-                        + taffy::CoreStyle::border(&style)
-                            .resolve_or_zero(Some(width), resolve_calc_value)
-                            .horizontal_axis_sum();
-                    let specified = taffy::CoreStyle::size(&style)
-                        .width
-                        .maybe_resolve(Some(width), resolve_calc_value)
-                        .map(|width| match taffy::CoreStyle::box_sizing(&style) {
-                            taffy::BoxSizing::BorderBox => width,
-                            taffy::BoxSizing::ContentBox => width + frame,
-                        });
-                    (
-                        margin.resolve_or_zero(Some(width), resolve_calc_value),
-                        auto,
-                        specified,
-                    )
-                };
-                let space = width - margin.left - margin.right;
-                let box_width = specified.unwrap_or(space.max(0.0));
-                let caption_inputs = taffy::tree::LayoutInput {
-                    sizing_mode: taffy::SizingMode::InherentSize,
-                    axis: taffy::RequestedAxis::Both,
-                    known_dimensions: taffy::Size {
-                        width: Some(box_width),
-                        height: None,
-                    },
-                    parent_size: taffy::Size {
-                        width: Some(width),
-                        height: None,
-                    },
-                    available_space: taffy::Size {
-                        width: AvailableSpace::Definite(box_width),
-                        height: AvailableSpace::MaxContent,
-                    },
-                    ..*inputs
-                };
-                let node_id = crate::taffy_node_id(caption.node_id);
-                let size = self.doc.compute_child_layout(node_id, caption_inputs).size;
-                let free = (space - size.width).max(0.0);
-                let x = margin.left
-                    + match auto {
-                        [true, true] => free / 2.0,
-                        [true, false] => free,
-                        _ => 0.0,
-                    };
-                CaptionBox { size, margin, x }
-            })
+            .map(|caption| self.measure_caption_box(caption, width, inputs))
             .collect();
         let side_height = |is_below: bool| -> f32 {
             ctx.captions
@@ -2592,7 +2676,7 @@ impl TableTreeWrapper<'_, '_> {
                 .and_then(|parent| self.doc.nodes[parent].primary_styles())
                 .is_some_and(|style| style.clone_direction() == Direction::Rtl);
             let offset = self.doc.nodes[caption.node_id].relative_offset(basis, is_rtl);
-            layout.location.x = placed.x + offset.x;
+            layout.location.x = placed.offset_x + offset.x;
             layout.location.y = *edge + placed.margin.top + offset.y;
             layout.size = placed.size;
             layout.margin = placed.margin;
@@ -2610,13 +2694,96 @@ impl TableTreeWrapper<'_, '_> {
     }
 }
 
+fn resolve_auto_table_space(
+    style: &taffy::Style<Atom>,
+    inputs: &taffy::tree::LayoutInput,
+    spacing: f32,
+    column_count: usize,
+) -> (f32, f32, f32, f32, Option<f32>, f32) {
+    let parent_width = inputs.parent_size.width;
+    let padding = style
+        .padding
+        .resolve_or_zero(parent_width, resolve_calc_value);
+    let border = style
+        .border
+        .resolve_or_zero(parent_width, resolve_calc_value);
+    let frame = padding.left + padding.right + border.left + border.right;
+    let gaps = spacing * (count(column_count) - 1.0);
+    let outer = |width: f32| match style.box_sizing {
+        taffy::BoxSizing::BorderBox => width,
+        taffy::BoxSizing::ContentBox => width + frame,
+    };
+    let min_outer = style
+        .min_size
+        .width
+        .maybe_resolve(parent_width, resolve_calc_value)
+        .map_or(0.0, outer);
+    let max_outer = style
+        .max_size
+        .width
+        .maybe_resolve(parent_width, resolve_calc_value)
+        .map_or(f32::INFINITY, outer)
+        .max(min_outer);
+    let specified = inputs.known_dimensions.width.or_else(|| {
+        let width = style
+            .size
+            .width
+            .maybe_resolve(parent_width, resolve_calc_value)?;
+        Some(outer(width).min(max_outer).max(min_outer))
+    });
+    let space = match (specified, inputs.available_space.width) {
+        (Some(width), _) => width - frame - gaps,
+        (None, AvailableSpace::Definite(width)) => width.min(max_outer) - frame - gaps,
+        (None, AvailableSpace::MinContent) => 0.0,
+        (None, AvailableSpace::MaxContent) => max_outer - frame - gaps,
+    };
+    (frame, gaps, min_outer, max_outer, specified, space)
+}
+
+fn collapsed_column_positions(
+    columns: &[TableColumn],
+    lines: &[taffy::Line<f32>],
+) -> (Vec<taffy::Line<f32>>, Vec<f32>) {
+    let collapsed = |index: usize| columns.get(index).is_some_and(|column| column.is_collapsed);
+    let gap = lines.get(1).map_or(0.0, |line| line.start - lines[0].end);
+    let all_collapsed = (0..lines.len()).all(collapsed);
+    let mut removed = vec![0.0; lines.len() + 1];
+    let mut positions = Vec::with_capacity(lines.len());
+    let mut seen_visible = false;
+    for (index, line) in lines.iter().enumerate() {
+        let before = removed[index];
+        let mut start = line.start - before;
+        let width = if collapsed(index) {
+            if seen_visible {
+                start -= gap;
+            }
+            let removed_gap = if all_collapsed && index + 1 == lines.len() {
+                0.0
+            } else {
+                gap
+            };
+            removed[index + 1] = before + line.end - line.start + removed_gap;
+            0.0
+        } else {
+            removed[index + 1] = before;
+            seen_visible = true;
+            line.end - line.start
+        };
+        positions.push(taffy::Line {
+            start,
+            end: start + width,
+        });
+    }
+    (positions, removed)
+}
+
 struct CaptionBox {
     size: taffy::Size<f32>,
     margin: taffy::Rect<f32>,
-    x: f32,
+    offset_x: f32,
 }
 
-pub struct RangeIter(Range<usize>);
+pub(crate) struct RangeIter(Range<usize>);
 
 impl Iterator for RangeIter {
     type Item = taffy::NodeId;
@@ -2632,17 +2799,17 @@ impl taffy::TraversePartialTree for TableTreeWrapper<'_, '_> {
     where
         Self: 'a;
 
-    #[inline(always)]
+    #[inline]
     fn child_ids(&self, _node_id: taffy::NodeId) -> Self::ChildIter<'_> {
         RangeIter(0..self.ctx.cells.len())
     }
 
-    #[inline(always)]
+    #[inline]
     fn child_count(&self, _node_id: taffy::NodeId) -> usize {
         self.ctx.cells.len()
     }
 
-    #[inline(always)]
+    #[inline]
     fn get_child_id(&self, _node_id: taffy::NodeId, index: usize) -> taffy::NodeId {
         index.into()
     }
@@ -2667,7 +2834,7 @@ impl taffy::LayoutPartialTree for TableTreeWrapper<'_, '_> {
 
     fn set_unrounded_layout(&mut self, node_id: taffy::NodeId, layout: &taffy::Layout) {
         let node_id = crate::taffy_node_id(self.ctx.cells[usize::from(node_id)].node_id);
-        self.doc.set_unrounded_layout(node_id, layout)
+        self.doc.set_unrounded_layout(node_id, layout);
     }
 
     fn compute_child_layout(

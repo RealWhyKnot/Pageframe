@@ -70,7 +70,7 @@ fn narrowest_max_advance(
     let mut narrow = min_advance.min(max_advance);
     let mut wide = max_advance;
     while wide - narrow > BALANCE_PRECISION {
-        let middle = (narrow + wide) / 2.0;
+        let middle = f32::midpoint(narrow, wide);
         break_balance_paragraph(layout, middle, &[]);
         if layout.len() <= line_count {
             wide = middle;
@@ -127,7 +127,7 @@ fn evenest_line_advances(
 fn balance_line_width(segments: &[BalanceSegment], start: usize, end: usize, indent: f32) -> f32 {
     let start_position = start
         .checked_sub(1)
-        .map_or(-indent, |i| segments[i].pos_no_break);
+        .map_or(-indent, |index| segments[index].pos_no_break);
     segments[end - 1].pos_if_break - start_position
 }
 

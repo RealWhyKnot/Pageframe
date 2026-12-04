@@ -1,6 +1,11 @@
 use color::{Srgb, parse_color};
+use num_traits::ToPrimitive as _;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[expect(
+    clippy::min_ident_chars,
+    reason = "public RGBA channel fields use conventional single-letter names"
+)]
 pub struct Rgba {
     pub r: f32,
     pub g: f32,
@@ -23,39 +28,41 @@ impl Rgba {
         a: 0.0,
     };
 
+    #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         let text = text.trim();
         if text.eq_ignore_ascii_case("currentcolor") {
             return Some(Self::BLACK);
         }
-        let [r, g, b, a] = parse_color(text).ok()?.to_alpha_color::<Srgb>().components;
-        let unit = |v: f32| {
-            if v.is_finite() {
-                v.clamp(0.0, 1.0)
+        let [red, green, blue, alpha] = parse_color(text).ok()?.to_alpha_color::<Srgb>().components;
+        let unit = |value: f32| {
+            if value.is_finite() {
+                value.clamp(0.0, 1.0)
             } else {
                 0.0
             }
         };
         Some(Self {
-            r: unit(r),
-            g: unit(g),
-            b: unit(b),
-            a: unit(a),
+            r: unit(red),
+            g: unit(green),
+            b: unit(blue),
+            a: unit(alpha),
         })
     }
 
     pub(crate) fn premultiplied(self, alpha: f32) -> [f32; 4] {
-        let a = self.a * alpha;
-        [self.r * a, self.g * a, self.b * a, a]
+        let scaled = self.a * alpha;
+        [self.r * scaled, self.g * scaled, self.b * scaled, scaled]
     }
 
+    #[must_use]
     pub fn serialize(self) -> String {
-        let byte = |v: f32| (v * 255.0).round() as u8;
-        let (r, g, b) = (byte(self.r), byte(self.g), byte(self.b));
+        let byte = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round().to_u8().unwrap_or(0);
+        let (red, green, blue) = (byte(self.r), byte(self.g), byte(self.b));
         if self.a >= 1.0 {
-            return format!("#{r:02x}{g:02x}{b:02x}");
+            return format!("#{red:02x}{green:02x}{blue:02x}");
         }
-        format!("rgba({r}, {g}, {b}, {})", format_alpha(self.a))
+        format!("rgba({red}, {green}, {blue}, {})", format_alpha(self.a))
     }
 }
 

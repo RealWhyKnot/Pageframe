@@ -19,8 +19,6 @@
 //! they want.
 //!
 
-#![allow(clippy::collapsible_if)]
-
 // TODO: Document features
 // ## Feature flags
 //  - `default`: Enables the features listed below.
@@ -130,12 +128,14 @@ pub use select_popup::{PopupLayout, PopupRow};
 pub use tree::NodeTree;
 
 /// Convert a Pageframe [`NodeId`] into a [`taffy::NodeId`] (which wraps a `u64`).
+#[must_use]
 #[inline]
 pub fn taffy_node_id(id: NodeId) -> taffy::NodeId {
     taffy::NodeId::from(id.as_u64())
 }
 
 /// Convert a [`taffy::NodeId`] produced by [`taffy_node_id`] back into a Pageframe [`NodeId`].
+#[must_use]
 #[inline]
 pub fn dom_node_id(id: taffy::NodeId) -> NodeId {
     NodeId::from_u64(u64::from(id))
@@ -154,6 +154,7 @@ pub use util::{Point, decode_font_bytes};
 /// fallback for every generic family. The standard setup for WASM, where
 /// browsers don't expose system fonts. WOFF/WOFF2 inputs are decoded
 /// automatically.
+#[must_use]
 pub fn build_single_font_ctx(font_data: &[u8]) -> FontContext {
     use parley::fontique::{Blob, Collection, CollectionOptions, GenericFamily, SourceCache};
     use std::sync::Arc;
@@ -166,9 +167,8 @@ pub fn build_single_font_ctx(font_data: &[u8]) -> FontContext {
         }),
     };
     let decoded = decode_font_bytes(font_data).into_owned();
-    let registered = ctx
-        .collection
-        .register_fonts(Blob::new(Arc::new(decoded) as _), None);
+    let blob_data: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(decoded);
+    let registered = ctx.collection.register_fonts(Blob::new(blob_data), None);
     let family_ids: Vec<_> = registered.iter().map(|(id, _)| *id).collect();
     for generic in [
         GenericFamily::SansSerif,

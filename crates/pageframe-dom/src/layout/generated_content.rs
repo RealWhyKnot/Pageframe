@@ -93,7 +93,7 @@ impl<'doc> Walker<'doc> {
             let start: Option<i32> = is_ordered
                 .then(|| element.attr_parsed(local_name!("start")))
                 .flatten();
-            let first = start.unwrap_or(if list_step < 0 { 0 } else { 1 });
+            let first = start.unwrap_or_else(|| i32::from(list_step >= 0));
             self.reset(
                 &Atom::from(LIST_ITEM),
                 first.saturating_sub(list_step),
@@ -114,7 +114,7 @@ impl<'doc> Walker<'doc> {
 
         let pseudos = node
             .try_stylo_element_data()
-            .and_then(|data| data.get())
+            .and_then(crate::node::StyloData::get)
             .map(|data| {
                 let pseudos = data.styles.pseudos.as_array();
                 (pseudos[BEFORE].clone(), pseudos[AFTER].clone())

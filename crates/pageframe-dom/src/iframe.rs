@@ -58,15 +58,20 @@ impl BaseDocument {
             viewport: None,
             base_url,
             ua_stylesheets: vec![UserAgentStylesheet::default_sheet()],
-            net_provider: Some(self.net_provider.clone()),
+            net_provider: Some(Arc::clone(&self.net_provider)),
             navigation_provider: Some(Arc::new(IframeNavigationProvider {
                 node_id,
                 tx: self.tx.clone(),
-                shell_provider: self.shell_provider.clone(),
+                shell_provider: Arc::clone(&self.shell_provider),
             })),
-            shell_provider: Some(self.shell_provider.clone()),
-            html_parser_provider: Some(self.html_parser_provider.clone()),
-            font_ctx: Some(self.font_ctx.lock().unwrap().clone()),
+            shell_provider: Some(Arc::clone(&self.shell_provider)),
+            html_parser_provider: Some(Arc::clone(&self.html_parser_provider)),
+            font_ctx: Some(
+                self.font_ctx
+                    .lock()
+                    .expect("font_ctx mutex poisoned")
+                    .clone(),
+            ),
             media_type: Some(self.media_type.clone()),
             style_threading: self.style_threading,
             incremental: Some(self.incremental_layout),
@@ -107,10 +112,7 @@ impl BaseDocument {
         abort_signal: AbortSignal,
     ) {
         let config = self.iframe_document_config(node_id, base_url, abort_signal);
-        let sub_doc = self
-            .html_parser_provider
-            .clone()
-            .parse_document(html, config);
+        let sub_doc = Arc::clone(&self.html_parser_provider).parse_document(html, config);
         self.set_sub_document(node_id, sub_doc);
         self.shell_provider.request_redraw();
     }
@@ -131,7 +133,7 @@ impl BaseDocument {
             self.tx.clone(),
             self.id(),
             Some(node_id),
-            self.shell_provider.clone(),
+            Arc::clone(&self.shell_provider),
             DocumentSrcHandler,
         );
         let signal = self.new_iframe_generation(node_id, Some(handler.request_id()));
@@ -163,14 +165,13 @@ impl BaseDocument {
         resolved_url: Option<String>,
         html: &str,
     ) {
-        let is_current = self
+        let Some(load) = self
             .iframe_loads
-            .get(&node_id)
-            .is_some_and(|load| load.request_id == Some(request_id));
-        if !is_current {
+            .get_mut(&node_id)
+            .filter(|load| load.request_id == Some(request_id))
+        else {
             return;
-        }
-        let load = self.iframe_loads.get_mut(&node_id).unwrap();
+        };
         load.request_id = None;
         let signal = load.abort_controller.signal.clone();
 

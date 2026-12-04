@@ -46,12 +46,18 @@ impl DeviceSnap {
         self.between(start + size - inset, start + size)
     }
 
-    fn edges(self, x: f32, y: f32, size: taffy::Size<f32>, rect: Rect<f32>) -> Rect<f32> {
+    fn edges(
+        self,
+        origin_x: f32,
+        origin_y: f32,
+        size: taffy::Size<f32>,
+        rect: Rect<f32>,
+    ) -> Rect<f32> {
         Rect {
-            left: self.shift(x, rect.left),
-            right: self.inset_from_end(x, size.width, rect.right),
-            top: self.shift(y, rect.top),
-            bottom: self.inset_from_end(y, size.height, rect.bottom),
+            left: self.shift(origin_x, rect.left),
+            right: self.inset_from_end(origin_x, size.width, rect.right),
+            top: self.shift(origin_y, rect.top),
+            bottom: self.inset_from_end(origin_y, size.height, rect.bottom),
         }
     }
 }
@@ -102,22 +108,22 @@ pub(crate) fn snap_layout(
 ) -> Point<f32> {
     let unrounded = with_scrollbar_gutter(tree.node_from_id(node_id), unrounded);
     let size = unrounded.size;
-    let x = parent.x + unrounded.location.x;
-    let y = parent.y + unrounded.location.y;
-    let (x, y) = if starts_a_snap_root(tree.node_from_id(node_id), size) {
-        (snap.round(x), snap.round(y))
+    let pos_x = parent.x + unrounded.location.x;
+    let pos_y = parent.y + unrounded.location.y;
+    let (pos_x, pos_y) = if starts_a_snap_root(tree.node_from_id(node_id), size) {
+        (snap.round(pos_x), snap.round(pos_y))
     } else {
-        (x, y)
+        (pos_x, pos_y)
     };
 
     let mut layout = unrounded;
-    layout.location.x = snap.between(parent.x, x);
-    layout.location.y = snap.between(parent.y, y);
-    layout.size.width = snap.shift(x, size.width);
-    layout.size.height = snap.shift(y, size.height);
+    layout.location.x = snap.between(parent.x, pos_x);
+    layout.location.y = snap.between(parent.y, pos_y);
+    layout.size.width = snap.shift(pos_x, size.width);
+    layout.size.height = snap.shift(pos_y, size.height);
     layout.scrollbar_size = unrounded.scrollbar_size.map(|length| snap.round(length));
-    layout.border = snap.edges(x, y, size, unrounded.border);
-    layout.padding = snap.edges(x, y, size, unrounded.padding);
+    layout.border = snap.edges(pos_x, pos_y, size, unrounded.border);
+    layout.padding = snap.edges(pos_x, pos_y, size, unrounded.padding);
 
     let overflow = unrounded.scrollable_overflow_rect.rect();
     let overflow_edge = |offset: f32, edge: f32| {
@@ -130,10 +136,10 @@ pub(crate) fn snap_layout(
     };
     layout.scrollable_overflow_rect = ScrollableOverflow::new(
         Rect {
-            left: overflow_edge(x, overflow.left),
-            right: overflow_edge(x, overflow.right),
-            top: overflow_edge(y, overflow.top),
-            bottom: overflow_edge(y, overflow.bottom),
+            left: overflow_edge(pos_x, overflow.left),
+            right: overflow_edge(pos_x, overflow.right),
+            top: overflow_edge(pos_y, overflow.top),
+            bottom: overflow_edge(pos_y, overflow.bottom),
         },
         unrounded.scrollable_overflow_rect.is_reversed(),
     );
@@ -141,8 +147,8 @@ pub(crate) fn snap_layout(
     tree.set_final_layout(node_id, &layout);
     tree.node_from_id_mut(node_id).layout_data_mut().unsnapped = crate::node::UnsnappedBox {
         offset: taffy::Point {
-            x: x - snap.round(x),
-            y: y - snap.round(y),
+            x: pos_x - snap.round(pos_x),
+            y: pos_y - snap.round(pos_y),
         },
         size,
         border: unrounded.border,
@@ -155,14 +161,14 @@ pub(crate) fn snap_layout(
         node_id,
         taffy::Point {
             x: offset(
-                x,
+                pos_x,
                 unrounded.border.left,
                 unrounded.padding.left,
                 layout.border.left,
                 layout.padding.left,
             ),
             y: offset(
-                y,
+                pos_y,
                 unrounded.border.top,
                 unrounded.padding.top,
                 layout.border.top,
@@ -170,7 +176,7 @@ pub(crate) fn snap_layout(
             ),
         },
     );
-    Point { x, y }
+    Point { x: pos_x, y: pos_y }
 }
 
 fn with_scrollbar_gutter(node: &crate::Node, mut layout: Layout) -> Layout {

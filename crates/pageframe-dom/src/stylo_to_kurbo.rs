@@ -26,22 +26,24 @@ use style::{
 // The whole matrix is built in 3D and flattened once at the end: flattening each
 // step on its own goes wrong as soon as one rotation tips the plane and a later
 // one brings its depth back into view.
+#[must_use]
 pub fn resolve_2d_transform(
     box_styles: &BoxStyleStruct,
     reference_box: Rect<CSSPixelLength>,
 ) -> Option<Affine> {
     let matrix = resolve_3d_transform(box_styles, reference_box)?;
     let resolved = flatten(&matrix, to_kurbo_rect(reference_box))?;
-    if resolved != Affine::IDENTITY {
-        Some(resolved)
-    } else {
+    if resolved == Affine::IDENTITY {
         None
+    } else {
+        Some(resolved)
     }
 }
 
 /// The full matrix of a transform that has perspective, in CSS pixels, for painting
 /// the element as the projection that `resolve_2d_transform` only approximates.
 /// Returns `None` when the transform is affine on the element's plane.
+#[must_use]
 pub fn resolve_projective_transform(
     box_styles: &BoxStyleStruct,
     reference_box: Rect<CSSPixelLength>,
@@ -50,6 +52,7 @@ pub fn resolve_projective_transform(
     has_perspective(&matrix).then_some(matrix)
 }
 
+#[must_use]
 pub fn transform_goes_beyond_a_shift(
     box_styles: &BoxStyleStruct,
     reference_box: Rect<CSSPixelLength>,
@@ -59,16 +62,16 @@ pub fn transform_goes_beyond_a_shift(
     })
 }
 
-fn has_perspective(m: &Transform3D<f64>) -> bool {
-    m.m14 != 0.0 || m.m24 != 0.0
+fn has_perspective(matrix: &Transform3D<f64>) -> bool {
+    matrix.m14 != 0.0 || matrix.m24 != 0.0
 }
 
 fn to_kurbo_rect(rect: Rect<CSSPixelLength>) -> kurbo::Rect {
     kurbo::Rect::new(
-        rect.min_x().px() as f64,
-        rect.min_y().px() as f64,
-        rect.max_x().px() as f64,
-        rect.max_y().px() as f64,
+        f64::from(rect.min_x().px()),
+        f64::from(rect.min_y().px()),
+        f64::from(rect.max_x().px()),
+        f64::from(rect.max_y().px()),
     )
 }
 
@@ -78,20 +81,20 @@ fn resolve_3d_transform(
 ) -> Option<Transform3D<f64>> {
     let mut operations = Vec::new();
 
-    if let Translate::Translate(x, y, z) = &box_styles.translate {
-        operations.push(TransformOperation::Translate3D(x.clone(), y.clone(), *z));
+    if let Translate::Translate(tx, ty, tz) = &box_styles.translate {
+        operations.push(TransformOperation::Translate3D(tx.clone(), ty.clone(), *tz));
     }
 
     match &box_styles.rotate {
         Rotate::None => {}
         Rotate::Rotate(angle) => operations.push(TransformOperation::Rotate(*angle)),
-        Rotate::Rotate3D(x, y, z, angle) => {
-            operations.push(TransformOperation::Rotate3D(*x, *y, *z, *angle))
+        Rotate::Rotate3D(ax, ay, az, angle) => {
+            operations.push(TransformOperation::Rotate3D(*ax, *ay, *az, *angle));
         }
     }
 
-    if let Scale::Scale(x, y, z) = &box_styles.scale {
-        operations.push(TransformOperation::Scale3D(*x, *y, *z));
+    if let Scale::Scale(sx, sy, sz) = &box_styles.scale {
+        operations.push(TransformOperation::Scale3D(*sx, *sy, *sz));
     }
 
     // TODO: support the "offset" property
@@ -111,15 +114,19 @@ fn resolve_3d_transform(
     //   - Applying our transform
     //   - Translating by the inverse of the origin offset
     let transform_origin = &box_styles.transform_origin;
-    let origin_x = transform_origin
-        .horizontal
-        .resolve(reference_box.width())
-        .px() as f64;
-    let origin_y = transform_origin
-        .vertical
-        .resolve(reference_box.height())
-        .px() as f64;
-    let origin_z = transform_origin.depth.px() as f64;
+    let origin_x = f64::from(
+        transform_origin
+            .horizontal
+            .resolve(reference_box.width())
+            .px(),
+    );
+    let origin_y = f64::from(
+        transform_origin
+            .vertical
+            .resolve(reference_box.height())
+            .px(),
+    );
+    let origin_z = f64::from(transform_origin.depth.px());
     Some(
         Transform3D::translation(-origin_x, -origin_y, -origin_z)
             .then(&matrix)
@@ -139,16 +146,21 @@ fn resolve_3d_transform(
 /// this approximation is what hit testing and scroll overflow see. When part of the
 /// element is behind the viewer the perspective is dropped from the approximation.
 ///
-/// See: https://drafts.csswg.org/css-transforms-2/#3d-transform-rendering
-fn flatten(m: &Transform3D<f64>, bounds: kurbo::Rect) -> Option<Affine> {
+/// See: <https://drafts.csswg.org/css-transforms-2/#3d-transform-rendering>
+fn flatten(matrix: &Transform3D<f64>, bounds: kurbo::Rect) -> Option<Affine> {
     let affine_part = || {
-        if m.m44 == 0.0 || !m.m44.is_finite() {
+        if matrix.m44 == 0.0 || !matrix.m44.is_finite() {
             return None;
         }
-        let affine = Affine::new([m.m11, m.m12, m.m21, m.m22, m.m41, m.m42].map(|v| v / m.m44));
+        let affine = Affine::new(
+            [
+                matrix.m11, matrix.m12, matrix.m21, matrix.m22, matrix.m41, matrix.m42,
+            ]
+            .map(|val| val / matrix.m44),
+        );
         affine.is_finite().then_some(affine)
     };
-    if !has_perspective(m) {
+    if !has_perspective(matrix) {
         return affine_part();
     }
 
@@ -159,8 +171,9 @@ fn flatten(m: &Transform3D<f64>, bounds: kurbo::Rect) -> Option<Affine> {
         bounds.x0 + bounds.width().max(1.0),
         bounds.y0 + bounds.height().max(1.0),
     );
-    let project = |x: f64, y: f64| {
-        m.transform_point2d(euclid::default::Point2D::new(x, y))
+    let project = |px: f64, py: f64| {
+        matrix
+            .transform_point2d(euclid::default::Point2D::new(px, py))
             .map(|point| kurbo::Vec2::new(point.x, point.y))
     };
     let corners = (

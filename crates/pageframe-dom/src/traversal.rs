@@ -44,7 +44,7 @@ macro_rules! iter_children_and_pseudos {
 pub(crate) use iter_children_and_pseudos;
 
 #[derive(Clone)]
-/// An pre-order tree traverser for a [BaseDocument](crate::document::BaseDocument).
+/// An pre-order tree traverser for a [`BaseDocument`](crate::document::BaseDocument).
 pub struct TreeTraverser<'a> {
     doc: &'a BaseDocument,
     stack: Vec<NodeId>,
@@ -75,7 +75,7 @@ impl Iterator for TreeTraverser<'_> {
 }
 
 #[derive(Clone)]
-/// An ancestor traverser for a [BaseDocument](crate::document::BaseDocument).
+/// An ancestor traverser for a [`BaseDocument`](crate::document::BaseDocument).
 pub struct AncestorTraverser<'a> {
     doc: &'a BaseDocument,
     current: NodeId,
@@ -143,7 +143,7 @@ impl BaseDocument {
         mut cb: impl FnMut(NodeId, &mut BaseDocument),
     ) {
         let children = std::mem::take(&mut self.nodes[node_id].children);
-        for child_id in children.iter().cloned() {
+        for child_id in children.iter().copied() {
             cb(child_id, self);
         }
         self.nodes[node_id].children = children;
@@ -154,20 +154,20 @@ impl BaseDocument {
         node_id: NodeId,
         mut cb: impl FnMut(NodeId, &mut BaseDocument),
     ) {
-        cb(node_id, self);
-        iter_subtree_mut_inner(self, node_id, &mut cb);
         fn iter_subtree_mut_inner(
             doc: &mut BaseDocument,
             node_id: NodeId,
             cb: &mut impl FnMut(NodeId, &mut BaseDocument),
         ) {
             let children = std::mem::take(&mut doc.nodes[node_id].children);
-            for child_id in children.iter().cloned() {
+            for child_id in children.iter().copied() {
                 cb(child_id, doc);
                 iter_subtree_mut_inner(doc, child_id, cb);
             }
             doc.nodes[node_id].children = children;
         }
+        cb(node_id, self);
+        iter_subtree_mut_inner(self, node_id, &mut cb);
     }
 
     pub fn iter_children_and_pseudos_mut(
@@ -178,7 +178,7 @@ impl BaseDocument {
         let before = self.nodes[node_id].before();
         self.nodes[node_id].set_pe_by_index(1, None);
         if let Some(before_node_id) = before {
-            cb(before_node_id, self)
+            cb(before_node_id, self);
         }
         self.nodes[node_id].set_pe_by_index(1, before);
 
@@ -187,7 +187,7 @@ impl BaseDocument {
         let after = self.nodes[node_id].after();
         self.nodes[node_id].set_pe_by_index(0, None);
         if let Some(after_node_id) = after {
-            cb(after_node_id, self)
+            cb(after_node_id, self);
         }
         self.nodes[node_id].set_pe_by_index(0, after);
     }
@@ -208,7 +208,7 @@ impl BaseDocument {
                     .children
                     .iter()
                     .position(|id| *id == node.id)
-                    .unwrap();
+                    .expect("node must be present in its parent's children");
                 // Next is next sibling
                 if let Some(sibling_id) = parent.children.get(self_idx + 1) {
                     look_in_children = true;
@@ -257,7 +257,7 @@ impl BaseDocument {
                     .children
                     .iter()
                     .position(|id| *id == node.id)
-                    .unwrap();
+                    .expect("node must be present in its parent's children");
                 // Previous is the deepest last descendant of the previous
                 // sibling, or the parent when there is no previous sibling
                 if self_idx > 0 {
@@ -299,15 +299,13 @@ impl BaseDocument {
     }
 
     pub fn maybe_node_element_ancestors(&self, node_id: Option<NodeId>) -> Vec<NodeId> {
-        node_id
-            .map(|id| self.node_element_ancestors(id))
-            .unwrap_or_default()
+        node_id.map_or_default(|id| self.node_element_ancestors(id))
     }
 
     /// Compare the document order of two nodes.
-    /// Returns Ordering::Less if node_a comes before node_b in document order.
-    /// Returns Ordering::Greater if node_a comes after node_b.
-    /// Returns Ordering::Equal if they are the same node.
+    /// Returns `Ordering::Less` if `node_a` comes before `node_b` in document order.
+    /// Returns `Ordering::Greater` if `node_a` comes after `node_b`.
+    /// Returns `Ordering::Equal` if they are the same node.
     pub fn compare_document_order(&self, node_a: NodeId, node_b: NodeId) -> Ordering {
         if node_a == node_b {
             return Ordering::Equal;
@@ -319,8 +317,8 @@ impl BaseDocument {
 
         // Find where the chains diverge
         let mut common_depth = 0;
-        for (a, b) in chain_a.iter().zip(chain_b.iter()) {
-            if a != b {
+        for (anc_a, anc_b) in chain_a.iter().zip(chain_b.iter()) {
+            if anc_a != anc_b {
                 break;
             }
             common_depth += 1;
@@ -373,7 +371,7 @@ impl BaseDocument {
         ancestors
     }
 
-    /// Collect all inline root nodes between start_node and end_node in document order.
+    /// Collect all inline root nodes between `start_node` and `end_node` in document order.
     /// Both start and end are assumed to be inline roots.
     /// Returns the nodes in document order (from first to last).
     pub fn collect_inline_roots_in_range(
@@ -403,33 +401,31 @@ impl BaseDocument {
 
         // Traverse tree in document order
         for node_id in TreeTraverser::new(self) {
-            if !found_first {
-                if node_id == first_anchor {
-                    found_first = true;
-                    if let Some(anon_id) = first_anon {
-                        // First is anonymous: collect from this parent starting at anon_id
-                        // Stop at last_anchor if different parent, or last_anon if same parent
-                        let stop_at = if first_anchor == last_anchor {
-                            // Same parent: stop at last_anon
-                            last_anon
-                        } else {
-                            // Different parents: stop at last_anchor (which is a child of first_anchor)
-                            Some(last_anchor)
-                        };
-                        self.collect_layout_children_inline_roots(
-                            node_id,
-                            Some(anon_id),
-                            stop_at,
-                            &mut result,
-                        );
-                        // If we collected up to last, we're done
-                        if result.last() == Some(&last_anchor)
-                            || last_anon.is_some_and(|la| result.last() == Some(&la))
-                        {
-                            break;
-                        }
-                        continue;
+            if !found_first && node_id == first_anchor {
+                found_first = true;
+                if let Some(anon_id) = first_anon {
+                    // First is anonymous: collect from this parent starting at anon_id
+                    // Stop at last_anchor if different parent, or last_anon if same parent
+                    let stop_at = if first_anchor == last_anchor {
+                        // Same parent: stop at last_anon
+                        last_anon
+                    } else {
+                        // Different parents: stop at last_anchor (which is a child of first_anchor)
+                        Some(last_anchor)
+                    };
+                    self.collect_layout_children_inline_roots(
+                        node_id,
+                        Some(anon_id),
+                        stop_at,
+                        &mut result,
+                    );
+                    // If we collected up to last, we're done
+                    if result.last() == Some(&last_anchor)
+                        || last_anon.is_some_and(|la| result.last() == Some(&la))
+                    {
+                        break;
                     }
+                    continue;
                 }
             }
 
@@ -477,8 +473,8 @@ impl BaseDocument {
     }
 
     /// Resolve a node for traversal purposes.
-    /// For anonymous blocks: returns (parent_id, Some(node_id))
-    /// For regular nodes: returns (node_id, None)
+    /// For anonymous blocks: returns (`parent_id`, `Some(node_id)`)
+    /// For regular nodes: returns (`node_id`, `None`)
     fn resolve_for_traversal(&self, node_id: NodeId) -> (NodeId, Option<NodeId>) {
         let node = &self.nodes[node_id];
         if node.is_anonymous() {
@@ -506,8 +502,8 @@ impl BaseDocument {
         let end_idx = children.iter().position(|&id| id == end);
 
         let (first_idx, last_idx) = match (start_idx, end_idx) {
-            (Some(s), Some(e)) if s <= e => (s, e),
-            (Some(s), Some(e)) => (e, s),
+            (Some(start_pos), Some(end_pos)) if start_pos <= end_pos => (start_pos, end_pos),
+            (Some(start_pos), Some(end_pos)) => (end_pos, start_pos),
             _ => return Vec::new(),
         };
 
@@ -524,7 +520,7 @@ impl BaseDocument {
         result
     }
 
-    /// Recursively collect all inline roots from a node's layout_children subtree
+    /// Recursively collect all inline roots from a node's `layout_children` subtree
     fn collect_all_inline_roots_in_subtree(&self, node_id: NodeId, result: &mut Vec<NodeId>) {
         let node = &self.nodes[node_id];
         let layout_children = node.layout_children.borrow();
@@ -532,7 +528,7 @@ impl BaseDocument {
             return;
         };
 
-        for &child_id in children.iter() {
+        for &child_id in children {
             let child = &self.nodes[child_id];
             if child.flags.is_inline_root() {
                 result.push(child_id);
@@ -543,7 +539,7 @@ impl BaseDocument {
         }
     }
 
-    /// Collect inline roots from a parent's layout_children.
+    /// Collect inline roots from a parent's `layout_children`.
     /// - `from`: If Some, start collecting from this node; if None, start from beginning
     /// - `until`: If Some, stop when we reach this node OR a node that contains it; if None, collect to end
     fn collect_layout_children_inline_roots(
@@ -560,16 +556,16 @@ impl BaseDocument {
         };
 
         let mut collecting = from.is_none(); // Start immediately if no 'from' specified
-        for &child_id in children.iter() {
+        for &child_id in children {
             if from == Some(child_id) {
                 collecting = true;
             }
             if collecting {
                 // Stop without adding if this child contains the 'until' node (it will be processed later)
-                if let Some(until_id) = until {
-                    if self.is_ancestor_of(child_id, until_id) {
-                        break;
-                    }
+                if let Some(until_id) = until
+                    && self.is_ancestor_of(child_id, until_id)
+                {
+                    break;
                 }
                 // Stop before processing if this child IS the 'until' node
                 if until == Some(child_id) {

@@ -1,4 +1,5 @@
 use keyboard_types::{Key, Modifiers, NamedKey};
+use num_traits::ToPrimitive;
 use pageframe_traits::{
     events::{PageframeImeEvent, PageframeKeyEvent},
     node_id::NodeId,
@@ -58,10 +59,12 @@ pub struct LineBudget {
 }
 
 impl TextLayout {
+    #[must_use]
     pub fn new() -> Self {
-        Default::default()
+        TextLayout::default()
     }
 
+    #[must_use]
     pub fn is_generated_char(&self, offset: usize, ch: char) -> bool {
         if crate::util::is_bidi_control(ch) {
             self.bidi_controls.binary_search(&offset).is_ok()
@@ -102,7 +105,7 @@ pub enum GeneratedTextInputEvent {
 }
 
 pub struct TextInputData {
-    /// A parley TextEditor instance
+    /// A parley `TextEditor` instance
     pub editor: Box<parley::PlainEditor<TextBrush>>,
     /// Whether the input is a singleline or multiline input
     pub is_multiline: bool,
@@ -133,6 +136,7 @@ impl Clone for TextInputData {
 }
 
 impl TextInputData {
+    #[must_use]
     pub fn new(is_multiline: bool) -> Self {
         let editor = Box::new(parley::PlainEditor::new(16.0));
         Self {
@@ -170,6 +174,7 @@ impl TextInputData {
         }
     }
 
+    #[must_use]
     pub fn shown_placeholder(&self) -> Option<&Placeholder> {
         self.placeholder
             .as_ref()
@@ -184,7 +189,7 @@ impl TextInputData {
     ) {
         if let Some(password) = &mut self.password {
             if password != text {
-                *password = text.to_owned();
+                text.clone_into(password);
                 self.editor.set_text(&password_mask(text));
                 self.editor.driver(font_ctx, layout_ctx).refresh_layout();
             }
@@ -196,6 +201,7 @@ impl TextInputData {
         }
     }
 
+    #[must_use]
     pub fn value(&self) -> &str {
         match &self.password {
             Some(password) => password,
@@ -253,17 +259,18 @@ impl TextInputData {
         };
 
         // Caret bounds and content/viewport extents along the scrolling axis (CSS pixels).
+        let to_css = |coord: f64| coord.to_f32().unwrap_or(0.0) / scale;
         let (caret_start, caret_end, content, viewport) = if self.is_multiline {
             (
-                caret.y0 as f32 / scale,
-                caret.y1 as f32 / scale,
+                to_css(caret.y0),
+                to_css(caret.y1),
                 layout.height() / scale,
                 content_box_height,
             )
         } else {
             (
-                caret.x0 as f32 / scale,
-                caret.x1 as f32 / scale,
+                to_css(caret.x0),
+                to_css(caret.x1),
                 layout.full_width() / scale,
                 content_box_width,
             )
@@ -292,6 +299,7 @@ impl TextInputData {
     ///
     /// `content_box_width` and `content_box_height` are the dimensions of the input's content
     /// box in CSS (unscaled) pixels.
+    #[must_use]
     pub fn max_scroll_offset(&self, content_box_width: f32, content_box_height: f32) -> f32 {
         let Some(layout) = self.editor.try_layout() else {
             return 0.0;
@@ -351,119 +359,31 @@ impl TextInputData {
         let password = &mut self.password;
         let mut driver = editor.driver(font_ctx, layout_ctx);
         match event.key {
-            Key::Character(c) if action_mod && matches!(c.as_str(), "c" | "x" | "v") => {
-                match c.to_lowercase().as_str() {
-                    "c" | "x" if password.is_some() => return None,
-                    "c" => {
-                        if let Some(text) = driver.editor.selected_text() {
-                            let _ = shell_provider.set_clipboard_text(text.to_owned());
-                        }
-                    }
-                    "x" => {
-                        if let Some(text) = driver.editor.selected_text() {
-                            let _ = shell_provider.set_clipboard_text(text.to_owned());
-                            driver.delete_selection()
-                        }
-                    }
-                    "v" => {
-                        let _ = shell_provider.request_clipboard_text();
-                        return None;
-                    }
-                    _ => unreachable!(),
-                }
-
-                return Some(GeneratedTextInputEvent::Input);
+            Key::Character(ch) if action_mod && matches!(ch.as_str(), "c" | "x" | "v") => {
+                return apply_clipboard_shortcut(
+                    &mut driver,
+                    shell_provider,
+                    &ch,
+                    password.is_some(),
+                );
             }
-            Key::Character(c) if action_mod && matches!(c.to_lowercase().as_str(), "a") => {
+            Key::Character(ch) if action_mod && matches!(ch.to_lowercase().as_str(), "a") => {
                 if shift {
-                    driver.collapse_selection()
+                    driver.collapse_selection();
                 } else {
-                    driver.select_all()
+                    driver.select_all();
                 }
                 return Some(GeneratedTextInputEvent::Select);
             }
-            Key::Named(NamedKey::ArrowLeft) => {
-                if action_mod && password.is_some() {
-                    if shift {
-                        driver.select_to_text_start()
-                    } else {
-                        driver.move_to_text_start()
-                    }
-                } else if action_mod {
-                    if shift {
-                        driver.select_word_left()
-                    } else {
-                        driver.move_word_left()
-                    }
-                } else if shift {
-                    driver.select_left()
-                } else {
-                    driver.move_left()
-                }
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            Key::Named(NamedKey::ArrowRight) => {
-                if action_mod && password.is_some() {
-                    if shift {
-                        driver.select_to_text_end()
-                    } else {
-                        driver.move_to_text_end()
-                    }
-                } else if action_mod {
-                    if shift {
-                        driver.select_word_right()
-                    } else {
-                        driver.move_word_right()
-                    }
-                } else if shift {
-                    driver.select_right()
-                } else {
-                    driver.move_right()
-                }
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            Key::Named(NamedKey::ArrowUp) => {
-                if shift {
-                    driver.select_up()
-                } else {
-                    driver.move_up()
-                }
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            Key::Named(NamedKey::ArrowDown) => {
-                if shift {
-                    driver.select_down()
-                } else {
-                    driver.move_down()
-                }
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            Key::Named(NamedKey::Home) => {
-                if action_mod {
-                    if shift {
-                        driver.select_to_text_start()
-                    } else {
-                        driver.move_to_text_start()
-                    }
-                } else if shift {
-                    driver.select_to_line_start()
-                } else {
-                    driver.move_to_line_start()
-                }
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            Key::Named(NamedKey::End) => {
-                if action_mod {
-                    if shift {
-                        driver.select_to_text_end()
-                    } else {
-                        driver.move_to_text_end()
-                    }
-                } else if shift {
-                    driver.select_to_line_end()
-                } else {
-                    driver.move_to_line_end()
-                }
+            Key::Named(
+                key @ (NamedKey::ArrowLeft
+                | NamedKey::ArrowRight
+                | NamedKey::ArrowUp
+                | NamedKey::ArrowDown
+                | NamedKey::Home
+                | NamedKey::End),
+            ) => {
+                apply_navigation_key(&mut driver, key, mods, password.is_some());
                 return Some(GeneratedTextInputEvent::Select);
             }
             Key::Named(NamedKey::Delete) => {
@@ -471,11 +391,11 @@ impl TextInputData {
                     if driver.editor.raw_selection().is_collapsed() {
                         driver.select_to_text_end();
                     }
-                    driver.delete_selection()
+                    driver.delete_selection();
                 } else if action_mod {
-                    driver.delete_word()
+                    driver.delete_word();
                 } else {
-                    driver.delete()
+                    driver.delete();
                 }
                 return Some(GeneratedTextInputEvent::Input);
             }
@@ -487,39 +407,37 @@ impl TextInputData {
                     if driver.editor.raw_selection().is_collapsed() {
                         driver.select_to_text_start();
                     }
-                    driver.delete_selection()
+                    driver.delete_selection();
                 } else if action_mod {
-                    driver.backdelete_word()
+                    driver.backdelete_word();
                 } else {
-                    driver.backdelete()
+                    driver.backdelete();
                 }
                 return Some(GeneratedTextInputEvent::Input);
             }
 
-            Key::Character(c) if c == "\n" => {
+            Key::Character(ch) if ch == "\n" => {
                 if is_multiline {
                     insert_text(&mut driver, password, "\n");
                     return Some(GeneratedTextInputEvent::Input);
-                } else {
-                    return Some(GeneratedTextInputEvent::Submit);
                 }
+                return Some(GeneratedTextInputEvent::Submit);
             }
             Key::Named(NamedKey::Enter) => {
                 if is_multiline {
                     insert_text(&mut driver, password, "\n");
                     return Some(GeneratedTextInputEvent::Input);
-                } else {
-                    return Some(GeneratedTextInputEvent::Submit);
                 }
+                return Some(GeneratedTextInputEvent::Submit);
             }
-            Key::Character(s)
+            Key::Character(text)
                 if !mods.contains(Modifiers::CONTROL) && !mods.contains(Modifiers::META) =>
             {
-                insert_text(&mut driver, password, &s);
+                insert_text(&mut driver, password, &text);
                 return Some(GeneratedTextInputEvent::Input);
             }
             _ => {}
-        };
+        }
 
         None
     }
@@ -536,433 +454,8 @@ impl TextInputData {
         let mut driver = editor.driver(font_ctx, layout_ctx);
         let is_multiline = self.is_multiline;
 
-        match command {
-            // Inserting Content
-
-            // Inserts a backtab character.
-            "insertBacktab:" => {}
-            // Inserts a container break, such as a new page break.
-            "insertContainerBreak:" => {}
-            // Inserts a double quotation mark without substituting a curly quotation mark.
-            "insertDoubleQuoteIgnoringSubstitution:" => {
-                insert_text(&mut driver, password, "\"");
-                return Some(GeneratedTextInputEvent::Input);
-            }
-            // Inserts a line break character.
-            "insertLineBreak:" => {
-                insert_text(&mut driver, password, "\n");
-                return Some(GeneratedTextInputEvent::Input);
-            }
-            // Inserts a newline character.
-            "insertNewline:" => {
-                if is_multiline {
-                    insert_text(&mut driver, password, "\n");
-                    return Some(GeneratedTextInputEvent::Input);
-                } else {
-                    return Some(GeneratedTextInputEvent::Submit);
-                }
-            }
-            // Inserts a newline character without invoking the field editor’s normal handling to end editing.
-            "insertNewlineIgnoringFieldEditor:" => {
-                insert_text(&mut driver, password, "\n");
-                return Some(GeneratedTextInputEvent::Input);
-            }
-            // Inserts a paragraph separator.
-            "insertParagraphSeparator:" => {
-                insert_text(&mut driver, password, "\n");
-                return Some(GeneratedTextInputEvent::Input);
-            }
-            "insertSingleQuoteIgnoringSubstitution:" => {
-                insert_text(&mut driver, password, "'");
-                return Some(GeneratedTextInputEvent::Input);
-            }
-            // Inserts a tab character.
-            "insertTab:" | "insertTabIgnoringFieldEditor:" => {
-                // Ignore for now seeing as parley has poor support for laying out tabs
-            }
-            // Inserts the text you specify.
-            "insertText:" => {}
-
-            // Deleting Content
-
-            // Deletes content moving backward from the current insertion point.
-            // TODO: handle deleteBackwardByDecomposingPreviousCharacter separately
-            "deleteBackward:" | "deleteBackwardByDecomposingPreviousCharacter:" => {
-                driver.backdelete();
-                return Some(GeneratedTextInputEvent::Input);
-            }
-            "deleteForward:" => {
-                driver.delete();
-                return Some(GeneratedTextInputEvent::Input);
-            }
-            // Deletes content from the insertion point to the beginning of the current line.
-            "deleteToBeginningOfLine:" => {
-                if driver.editor.raw_selection().is_collapsed() {
-                    driver.select_to_line_start();
-                }
-                driver.delete_selection();
-                return Some(GeneratedTextInputEvent::Input);
-            }
-            // Deletes content from the insertion point to the beginning of the current paragraph.
-            "deleteToEndOfLine:" => {
-                if driver.editor.raw_selection().is_collapsed() {
-                    driver.select_to_line_end();
-                }
-                driver.delete_selection();
-                return Some(GeneratedTextInputEvent::Input);
-            }
-            "deleteToBeginningOfParagraph:" => {
-                if driver.editor.raw_selection().is_collapsed() {
-                    driver.select_to_hard_line_start();
-                }
-                driver.delete_selection();
-                return Some(GeneratedTextInputEvent::Input);
-            }
-
-            // Deletes content from the insertion point to the end of the current line.
-            "deleteToEndOfParagraph:" => {
-                if driver.editor.raw_selection().is_collapsed() {
-                    driver.select_to_hard_line_end();
-                }
-                driver.delete_selection();
-                return Some(GeneratedTextInputEvent::Input);
-            }
-            // Deletes content from the insertion point to the end of the current paragraph.
-            "deleteWordBackward:" => {
-                if password.is_some() {
-                    if driver.editor.raw_selection().is_collapsed() {
-                        driver.select_to_text_start();
-                    }
-                    driver.delete_selection();
-                } else {
-                    driver.backdelete_word();
-                }
-                return Some(GeneratedTextInputEvent::Input);
-            }
-            // Deletes the word preceding the current insertion point.
-            "deleteWordForward:" => {
-                if password.is_some() {
-                    if driver.editor.raw_selection().is_collapsed() {
-                        driver.select_to_text_end();
-                    }
-                    driver.delete_selection();
-                } else {
-                    driver.delete_word();
-                }
-                return Some(GeneratedTextInputEvent::Input);
-            }
-            // Deletes the current selection, placing it in a temporary buffer, such as the Clipboard.
-            "yank:" => {
-                if password.is_some() {
-                    return None;
-                }
-                if let Some(text) = driver.editor.selected_text() {
-                    let _ = shell_provider.set_clipboard_text(text.to_owned());
-                    driver.delete_selection();
-                    return Some(GeneratedTextInputEvent::Input);
-                }
-            }
-
-            // Moving the Insertion Pointer
-
-            // Moves the insertion pointer backward in the current content.
-            "moveBackward:" => {
-                driver.move_left(); // TODO: Bidi-aware
-                return Some(GeneratedTextInputEvent::Select);
-            }
-
-            // Moves the insertion pointer down in the current content.
-            "moveDown:" => {
-                driver.move_down();
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            // Moves the insertion pointer forward in the current content.
-            "moveForward:" => {
-                driver.move_right();
-                return Some(GeneratedTextInputEvent::Select);
-            } // TODO: Bidi-aware
-
-            // Moves the insertion pointer left in the current content.
-            "moveLeft:" => {
-                driver.move_left();
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            // Moves the insertion pointer right in the current content.
-            "moveRight:" => {
-                driver.move_right();
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            // Moves the insertion pointer up in the current content.
-            "moveUp:" => {
-                driver.move_up();
-                return Some(GeneratedTextInputEvent::Select);
-            }
-
-            // Modifying the Selection
-
-            // Extends the selection to include the content before the current selection.
-            "moveBackwardAndModifySelection:" => {
-                driver.select_left(); // TODO: Bidi-aware
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            // Extends the selection to include the content below the current selection.
-            "moveDownAndModifySelection:" => {
-                driver.select_down();
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            // Extends the selection to include the content after the current selection.
-            "moveForwardAndModifySelection:" => {
-                driver.select_right(); // TODO: Bidi-aware
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            // Extends the selection to include the content to the left of the current selection.
-            "moveLeftAndModifySelection:" => {
-                driver.select_left();
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            // Extends the selection to include the content to the right of the current selection.
-            "moveRightAndModifySelection:" => {
-                driver.select_right();
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            // Extends the selection to include the content above the current selection.
-            "moveUpAndModifySelection:" => {
-                driver.select_up();
-                return Some(GeneratedTextInputEvent::Select);
-            }
-
-            // Changing the Selection
-            "selectAll:" => {
-                driver.select_all();
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            "selectLine:" => {
-                driver.move_to_line_start();
-                driver.select_to_line_end();
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            "selectParagraph:" => {
-                driver.move_to_hard_line_start();
-                driver.select_to_hard_line_end();
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            "selectWord:" => {
-                // TODO
-            }
-
-            // Moving the Selection in Documents
-            "moveToBeginningOfDocument:" => {
-                driver.move_to_text_start();
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            "moveToBeginningOfDocumentAndModifySelection:" => {
-                driver.select_to_text_start();
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            "moveToEndOfDocument:" => {
-                driver.move_to_text_end();
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            "moveToEndOfDocumentAndModifySelection:" => {
-                driver.move_to_text_end();
-                return Some(GeneratedTextInputEvent::Select);
-            }
-
-            // Moving the Selection in Paragraphs
-            "moveParagraphBackwardAndModifySelection:" => {}
-            "moveParagraphForwardAndModifySelection:" => {}
-            "moveToBeginningOfParagraph:" => {
-                driver.move_to_hard_line_start();
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            "moveToBeginningOfParagraphAndModifySelection:" => {
-                driver.select_to_hard_line_start();
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            "moveToEndOfParagraph:" => {
-                driver.move_to_hard_line_end();
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            "moveToEndOfParagraphAndModifySelection:" => {
-                driver.select_to_hard_line_end();
-                return Some(GeneratedTextInputEvent::Select);
-            }
-
-            // Moving the Selection in Lines of Text
-            "moveToBeginningOfLine:" => {
-                driver.move_to_line_start();
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            "moveToBeginningOfLineAndModifySelection:" => {
-                driver.select_to_line_start();
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            "moveToEndOfLine:" => {
-                driver.move_to_line_end();
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            "moveToEndOfLineAndModifySelection:" => {
-                driver.select_to_line_end();
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            "moveToLeftEndOfLine:" => {
-                driver.move_to_text_start();
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            "moveToLeftEndOfLineAndModifySelection:" => {
-                driver.select_to_line_start();
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            "moveToRightEndOfLine:" => {
-                driver.move_to_line_end();
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            "moveToRightEndOfLineAndModifySelection:" => {
-                driver.select_to_line_end();
-                return Some(GeneratedTextInputEvent::Select);
-            }
-
-            // Moving the Selection by Word Boundaries
-            "moveWordBackward:" => {
-                if password.is_some() {
-                    driver.move_to_text_start();
-                } else {
-                    driver.move_word_left();
-                }
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            "moveWordBackwardAndModifySelection:" => {
-                if password.is_some() {
-                    driver.select_to_text_start();
-                } else {
-                    driver.select_word_left();
-                }
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            "moveWordForward:" => {
-                if password.is_some() {
-                    driver.move_to_text_end();
-                } else {
-                    driver.move_word_right();
-                }
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            "moveWordForwardAndModifySelection:" => {
-                if password.is_some() {
-                    driver.select_to_text_end();
-                } else {
-                    driver.select_word_right();
-                }
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            "moveWordLeft:" => {
-                if password.is_some() {
-                    driver.move_to_text_start();
-                } else {
-                    driver.move_word_left();
-                }
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            "moveWordLeftAndModifySelection:" => {
-                if password.is_some() {
-                    driver.select_to_text_start();
-                } else {
-                    driver.select_word_left();
-                }
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            "moveWordRight:" => {
-                if password.is_some() {
-                    driver.move_to_text_end();
-                } else {
-                    driver.move_word_right();
-                }
-                return Some(GeneratedTextInputEvent::Select);
-            }
-            "moveWordRightAndModifySelection:" => {
-                if password.is_some() {
-                    driver.select_to_text_end();
-                } else {
-                    driver.select_word_right();
-                }
-                return Some(GeneratedTextInputEvent::Select);
-            }
-
-            // Scrolling Content
-
-            // Scrolls the content down by a page.
-            "scrollPageDown:" => {}
-            // Scrolls the content up by a page.
-            "scrollPageUp:" => {}
-            // Scrolls the content down by a line.
-            "scrollLineDown:" => {}
-            // Scrolls the content up by a line.
-            "scrollLineUp:" => {}
-            // Scrolls the content to the beginning of the document.
-            "scrollToBeginningOfDocument:" => {}
-            // Scrolls the content to the end of the document.
-            "scrollToEndOfDocument:" => {}
-            // Moves the visible content region down by a page.
-            "pageDown:" => {}
-            // Moves the visible content region up by a page.
-            "pageUp:" => {}
-            // Moves the visible content region down by a page, and extends the current selection.
-            "pageDownAndModifySelection:" => {}
-            // Moves the visible content region up by a page, and extends the current selection.
-            "pageUpAndModifySelection:" => {}
-            // Moves the visible content region so the current selection is visually centered.
-            "centerSelectionInVisibleArea:" => {}
-
-            // Transposing Elements
-
-            // Transposes the content around the current selection.
-            "transpose:" => {}
-            // Transposes the words around the current selection.
-            "transposeWords:" => {}
-
-            // Indenting Content
-            // Indents the content at the current selection.
-            "indent:" => {}
-
-            // Canceling Operations
-            // Cancels the current operation.
-            "cancelOperation:" => {}
-
-            // Supporting QuickLook
-            // Invokes QuickLook to preview the current selection.
-            "quickLookPreviewItems:" => {}
-
-            // Supporting Writing Directions
-            "makeBaseWritingDirectionLeftToRight:" => {}
-            "makeBaseWritingDirectionNatural:" => {}
-            "makeBaseWritingDirectionRightToLeft:" => {}
-            "makeTextWritingDirectionLeftToRight:" => {}
-            "makeTextWritingDirectionNatural:" => {}
-            "makeTextWritingDirectionRightToLeft:" => {}
-
-            // Changing Capitalization
-            "capitalizeWord:" => {}
-            "changeCaseOfLetter:" => {}
-            "lowercaseWord:" => {}
-            "uppercaseWord:" => {}
-
-            // Supporting Marked Selections
-            "setMark:" => {}
-            "selectToMark:" => {}
-            "deleteToMark:" => {}
-            "swapWithMark:" => {}
-
-            // Supporting Autocomplete
-            "complete:" => {}
-
-            // Instance Methods
-            "showContextMenuForSelection:" => {}
-
-            // Unknown command
-            _ => {}
-        };
-
-        None
+        apply_apple_edit_command(&mut driver, password, shell_provider, is_multiline, command)
+            .or_else(|| apply_apple_motion_command(&mut driver, password.is_some(), command))
     }
 
     pub(crate) fn apply_ime_event(
@@ -1008,6 +501,307 @@ impl TextInputData {
             }
         }
     }
+}
+
+fn apply_clipboard_shortcut(
+    driver: &mut PlainEditorDriver<'_, TextBrush>,
+    shell_provider: &dyn ShellProvider,
+    key: &str,
+    is_password: bool,
+) -> Option<GeneratedTextInputEvent> {
+    match key.to_lowercase().as_str() {
+        "c" | "x" if is_password => return None,
+        "c" => {
+            if let Some(text) = driver.editor.selected_text() {
+                let _ = shell_provider.set_clipboard_text(text.to_owned());
+            }
+        }
+        "x" => {
+            if let Some(text) = driver.editor.selected_text() {
+                let _ = shell_provider.set_clipboard_text(text.to_owned());
+                driver.delete_selection();
+            }
+        }
+        "v" => {
+            let _ = shell_provider.request_clipboard_text();
+            return None;
+        }
+        _ => unreachable!(),
+    }
+
+    Some(GeneratedTextInputEvent::Input)
+}
+
+fn apply_navigation_key(
+    driver: &mut PlainEditorDriver<'_, TextBrush>,
+    key: NamedKey,
+    mods: Modifiers,
+    is_password: bool,
+) {
+    let shift = mods.contains(Modifiers::SHIFT);
+    let action_mod = mods.contains(ACTION_MOD);
+    match key {
+        NamedKey::ArrowLeft => {
+            if action_mod && is_password {
+                if shift {
+                    driver.select_to_text_start();
+                } else {
+                    driver.move_to_text_start();
+                }
+            } else if action_mod {
+                if shift {
+                    driver.select_word_left();
+                } else {
+                    driver.move_word_left();
+                }
+            } else if shift {
+                driver.select_left();
+            } else {
+                driver.move_left();
+            }
+        }
+        NamedKey::ArrowRight => {
+            if action_mod && is_password {
+                if shift {
+                    driver.select_to_text_end();
+                } else {
+                    driver.move_to_text_end();
+                }
+            } else if action_mod {
+                if shift {
+                    driver.select_word_right();
+                } else {
+                    driver.move_word_right();
+                }
+            } else if shift {
+                driver.select_right();
+            } else {
+                driver.move_right();
+            }
+        }
+        NamedKey::ArrowUp => {
+            if shift {
+                driver.select_up();
+            } else {
+                driver.move_up();
+            }
+        }
+        NamedKey::ArrowDown => {
+            if shift {
+                driver.select_down();
+            } else {
+                driver.move_down();
+            }
+        }
+        NamedKey::Home => {
+            if action_mod {
+                if shift {
+                    driver.select_to_text_start();
+                } else {
+                    driver.move_to_text_start();
+                }
+            } else if shift {
+                driver.select_to_line_start();
+            } else {
+                driver.move_to_line_start();
+            }
+        }
+        NamedKey::End => {
+            if action_mod {
+                if shift {
+                    driver.select_to_text_end();
+                } else {
+                    driver.move_to_text_end();
+                }
+            } else if shift {
+                driver.select_to_line_end();
+            } else {
+                driver.move_to_line_end();
+            }
+        }
+        _ => {}
+    }
+}
+
+fn apply_apple_edit_command(
+    driver: &mut PlainEditorDriver<'_, TextBrush>,
+    password: &mut Option<String>,
+    shell_provider: &dyn ShellProvider,
+    is_multiline: bool,
+    command: &str,
+) -> Option<GeneratedTextInputEvent> {
+    match command {
+        // Inserting Content
+        "insertDoubleQuoteIgnoringSubstitution:" => {
+            insert_text(driver, password, "\"");
+            Some(GeneratedTextInputEvent::Input)
+        }
+        "insertLineBreak:" | "insertNewlineIgnoringFieldEditor:" | "insertParagraphSeparator:" => {
+            insert_text(driver, password, "\n");
+            Some(GeneratedTextInputEvent::Input)
+        }
+        "insertNewline:" => {
+            if is_multiline {
+                insert_text(driver, password, "\n");
+                return Some(GeneratedTextInputEvent::Input);
+            }
+            Some(GeneratedTextInputEvent::Submit)
+        }
+        "insertSingleQuoteIgnoringSubstitution:" => {
+            insert_text(driver, password, "'");
+            Some(GeneratedTextInputEvent::Input)
+        }
+        // Deleting Content
+        // TODO: handle deleteBackwardByDecomposingPreviousCharacter separately
+        "deleteBackward:" | "deleteBackwardByDecomposingPreviousCharacter:" => {
+            driver.backdelete();
+            Some(GeneratedTextInputEvent::Input)
+        }
+        "deleteForward:" => {
+            driver.delete();
+            Some(GeneratedTextInputEvent::Input)
+        }
+        "deleteToBeginningOfLine:" => {
+            if driver.editor.raw_selection().is_collapsed() {
+                driver.select_to_line_start();
+            }
+            driver.delete_selection();
+            Some(GeneratedTextInputEvent::Input)
+        }
+        "deleteToEndOfLine:" => {
+            if driver.editor.raw_selection().is_collapsed() {
+                driver.select_to_line_end();
+            }
+            driver.delete_selection();
+            Some(GeneratedTextInputEvent::Input)
+        }
+        "deleteToBeginningOfParagraph:" => {
+            if driver.editor.raw_selection().is_collapsed() {
+                driver.select_to_hard_line_start();
+            }
+            driver.delete_selection();
+            Some(GeneratedTextInputEvent::Input)
+        }
+        "deleteToEndOfParagraph:" => {
+            if driver.editor.raw_selection().is_collapsed() {
+                driver.select_to_hard_line_end();
+            }
+            driver.delete_selection();
+            Some(GeneratedTextInputEvent::Input)
+        }
+        "deleteWordBackward:" => {
+            if password.is_some() {
+                if driver.editor.raw_selection().is_collapsed() {
+                    driver.select_to_text_start();
+                }
+                driver.delete_selection();
+            } else {
+                driver.backdelete_word();
+            }
+            Some(GeneratedTextInputEvent::Input)
+        }
+        "deleteWordForward:" => {
+            if password.is_some() {
+                if driver.editor.raw_selection().is_collapsed() {
+                    driver.select_to_text_end();
+                }
+                driver.delete_selection();
+            } else {
+                driver.delete_word();
+            }
+            Some(GeneratedTextInputEvent::Input)
+        }
+        "yank:" if password.is_none() => {
+            let text = driver.editor.selected_text()?;
+            let _ = shell_provider.set_clipboard_text(text.to_owned());
+            driver.delete_selection();
+            Some(GeneratedTextInputEvent::Input)
+        }
+        // Other NSStandardKeyBindingResponding commands (including `insertTab:`,
+        // ignored for now seeing as parley has poor support for laying out tabs)
+        // fall through to motion commands or no-op.
+        _ => None,
+    }
+}
+
+fn apply_apple_motion_command(
+    driver: &mut PlainEditorDriver<'_, TextBrush>,
+    is_password: bool,
+    command: &str,
+) -> Option<GeneratedTextInputEvent> {
+    match command {
+        // Moving the Insertion Pointer
+        "moveBackward:" | "moveLeft:" => driver.move_left(),
+        "moveDown:" => driver.move_down(),
+        "moveForward:" | "moveRight:" => driver.move_right(),
+        "moveUp:" => driver.move_up(),
+        // Modifying the Selection
+        "moveBackwardAndModifySelection:" | "moveLeftAndModifySelection:" => driver.select_left(),
+        "moveDownAndModifySelection:" => driver.select_down(),
+        "moveForwardAndModifySelection:" | "moveRightAndModifySelection:" => driver.select_right(),
+        "moveUpAndModifySelection:" => driver.select_up(),
+        // Changing the Selection
+        "selectAll:" => driver.select_all(),
+        "selectLine:" => {
+            driver.move_to_line_start();
+            driver.select_to_line_end();
+        }
+        "selectParagraph:" => {
+            driver.move_to_hard_line_start();
+            driver.select_to_hard_line_end();
+        }
+        // Moving the Selection in Documents
+        "moveToBeginningOfDocument:" | "moveToLeftEndOfLine:" => driver.move_to_text_start(),
+        "moveToBeginningOfDocumentAndModifySelection:" => driver.select_to_text_start(),
+        "moveToEndOfDocument:" | "moveToEndOfDocumentAndModifySelection:" => {
+            driver.move_to_text_end();
+        }
+        // Moving the Selection in Paragraphs
+        "moveToBeginningOfParagraph:" => driver.move_to_hard_line_start(),
+        "moveToBeginningOfParagraphAndModifySelection:" => driver.select_to_hard_line_start(),
+        "moveToEndOfParagraph:" => driver.move_to_hard_line_end(),
+        "moveToEndOfParagraphAndModifySelection:" => driver.select_to_hard_line_end(),
+        // Moving the Selection in Lines of Text
+        "moveToBeginningOfLine:" => driver.move_to_line_start(),
+        "moveToBeginningOfLineAndModifySelection:" | "moveToLeftEndOfLineAndModifySelection:" => {
+            driver.select_to_line_start();
+        }
+        "moveToEndOfLine:" | "moveToRightEndOfLine:" => driver.move_to_line_end(),
+        "moveToEndOfLineAndModifySelection:" | "moveToRightEndOfLineAndModifySelection:" => {
+            driver.select_to_line_end();
+        }
+        // Moving the Selection by Word Boundaries
+        "moveWordBackward:" | "moveWordLeft:" => {
+            if is_password {
+                driver.move_to_text_start();
+            } else {
+                driver.move_word_left();
+            }
+        }
+        "moveWordBackwardAndModifySelection:" | "moveWordLeftAndModifySelection:" => {
+            if is_password {
+                driver.select_to_text_start();
+            } else {
+                driver.select_word_left();
+            }
+        }
+        "moveWordForward:" | "moveWordRight:" => {
+            if is_password {
+                driver.move_to_text_end();
+            } else {
+                driver.move_word_right();
+            }
+        }
+        "moveWordForwardAndModifySelection:" | "moveWordRightAndModifySelection:" => {
+            if is_password {
+                driver.select_to_text_end();
+            } else {
+                driver.select_word_right();
+            }
+        }
+        _ => return None,
+    }
+    Some(GeneratedTextInputEvent::Select)
 }
 
 fn insert_text(

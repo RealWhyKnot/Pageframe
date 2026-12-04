@@ -348,26 +348,17 @@ fn list_item_layout(
             Marker::String(_) => {}
         }
 
-        let mut font_ctx = doc
-            .font_ctx
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut builder =
-            doc.layout_ctx
-                .tree_builder(&mut font_ctx, doc.viewport.scale(), true, &parley_style);
-        builder.set_line_break_override(Some(crate::util::LINE_BREAK_OVERRIDE));
-        builder.set_base_direction(stylo_to_parley::base_direction(
-            styles.clone_direction(),
-            styles.clone_unicode_bidi(),
-        ));
-
-        match &marker {
-            Marker::Symbol(_) => builder.push_text(&marker.inside_text()),
-            Marker::Char(_) => builder.push_text(DISCLOSURE_MARKER_SPACER),
-            Marker::String(text) => builder.push_text(&outside_marker_text(text)),
-        };
-
-        let mut layout = builder.build().0;
+        let mut layout = build_marker_layout(
+            &mut doc.layout_ctx,
+            &mut doc
+                .font_ctx
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            doc.viewport.scale(),
+            &parley_style,
+            &styles,
+            &marker,
+        );
         let width = layout.calculate_content_widths().max;
         layout.break_all_lines(Some(width));
         Some(layout)
@@ -397,6 +388,30 @@ fn list_item_layout(
         position,
         content_box_subpixel_offset: taffy::Point::ZERO,
     })
+}
+
+fn build_marker_layout(
+    layout_ctx: &mut parley::LayoutContext<crate::node::TextBrush>,
+    font_ctx: &mut parley::FontContext,
+    scale: f32,
+    parley_style: &parley::style::TextStyle<'_, '_, crate::node::TextBrush>,
+    styles: &style::properties::ComputedValues,
+    marker: &Marker,
+) -> parley::Layout<crate::node::TextBrush> {
+    let mut builder = layout_ctx.tree_builder(font_ctx, scale, true, parley_style);
+    builder.set_line_break_override(Some(crate::util::LINE_BREAK_OVERRIDE));
+    builder.set_base_direction(stylo_to_parley::base_direction(
+        styles.clone_direction(),
+        styles.clone_unicode_bidi(),
+    ));
+
+    match marker {
+        Marker::Symbol(_) => builder.push_text(&marker.inside_text()),
+        Marker::Char(_) => builder.push_text(DISCLOSURE_MARKER_SPACER),
+        Marker::String(text) => builder.push_text(&outside_marker_text(text)),
+    }
+
+    builder.build().0
 }
 
 fn outside_marker_text(text: &str) -> String {
@@ -458,16 +473,16 @@ mod tests {
 
     use super::{marker_for_style, outside_marker_text, symbol};
 
-    fn list_style(s: &str) -> ListStyleType {
-        ListStyleType(CounterStyle::Name(CustomIdent(Atom::from(s))))
+    fn list_style(name: &str) -> ListStyleType {
+        ListStyleType(CounterStyle::Name(CustomIdent(Atom::from(name))))
     }
 
     fn text_marker(style: &str, ordinal: i32) -> Option<Marker> {
         marker_for_style(&list_style(style), ordinal)
     }
 
-    fn string(text: &str) -> Option<Marker> {
-        Some(Marker::String(text.to_string()))
+    fn string(text: &str) -> Marker {
+        Marker::String(text.to_string())
     }
 
     #[test]
@@ -494,33 +509,33 @@ mod tests {
 
     #[test]
     fn test_marker_for_decimal() {
-        assert_eq!(text_marker("decimal", 1), string("1. "));
-        assert_eq!(text_marker("decimal", 2), string("2. "));
-        assert_eq!(text_marker("decimal", -3), string("-3. "));
+        assert_eq!(text_marker("decimal", 1), Some(string("1. ")));
+        assert_eq!(text_marker("decimal", 2), Some(string("2. ")));
+        assert_eq!(text_marker("decimal", -3), Some(string("-3. ")));
     }
 
     #[test]
     fn test_marker_for_lower_alpha() {
-        assert_eq!(text_marker("lower-alpha", 1), string("a. "));
-        assert_eq!(text_marker("lower-alpha", 2), string("b. "));
-        assert_eq!(text_marker("lower-alpha", 27), string("aa. "));
-        assert_eq!(text_marker("lower-alpha", 28), string("ab. "));
+        assert_eq!(text_marker("lower-alpha", 1), Some(string("a. ")));
+        assert_eq!(text_marker("lower-alpha", 2), Some(string("b. ")));
+        assert_eq!(text_marker("lower-alpha", 27), Some(string("aa. ")));
+        assert_eq!(text_marker("lower-alpha", 28), Some(string("ab. ")));
     }
 
     #[test]
     fn test_marker_for_upper_alpha() {
-        assert_eq!(text_marker("upper-alpha", 1), string("A. "));
-        assert_eq!(text_marker("upper-alpha", 2), string("B. "));
-        assert_eq!(text_marker("upper-alpha", 27), string("AA. "));
-        assert_eq!(text_marker("upper-alpha", 28), string("AB. "));
+        assert_eq!(text_marker("upper-alpha", 1), Some(string("A. ")));
+        assert_eq!(text_marker("upper-alpha", 2), Some(string("B. ")));
+        assert_eq!(text_marker("upper-alpha", 27), Some(string("AA. ")));
+        assert_eq!(text_marker("upper-alpha", 28), Some(string("AB. ")));
     }
 
     #[test]
     fn test_marker_for_other_counter_styles() {
-        assert_eq!(text_marker("upper-roman", 9), string("IX. "));
-        assert_eq!(text_marker("decimal-leading-zero", 2), string("02. "));
-        assert_eq!(text_marker("cjk-decimal", 1), string("一、"));
-        assert_eq!(text_marker("no-such-style", 4), string("4. "));
+        assert_eq!(text_marker("upper-roman", 9), Some(string("IX. ")));
+        assert_eq!(text_marker("decimal-leading-zero", 2), Some(string("02. ")));
+        assert_eq!(text_marker("cjk-decimal", 1), Some(string("一、")));
+        assert_eq!(text_marker("no-such-style", 4), Some(string("4. ")));
     }
 
     #[test]

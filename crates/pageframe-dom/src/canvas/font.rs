@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum FontSlant {
     #[default]
@@ -54,6 +56,7 @@ const SIZE_KEYWORDS: [(&str, f32); 9] = [
 ];
 
 impl FontSpec {
+    #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         let text = text.trim();
         let mut spec = Self::default();
@@ -99,6 +102,7 @@ impl FontSpec {
         Some(spec)
     }
 
+    #[must_use]
     pub fn serialize(&self) -> String {
         let mut out = String::new();
         match self.slant {
@@ -109,21 +113,21 @@ impl FontSpec {
         if self.small_caps {
             out.push_str("small-caps ");
         }
-        if self.weight != 400.0 {
-            if self.weight == 700.0 {
+        if (self.weight - 400.0).abs() > f32::EPSILON {
+            if (self.weight - 700.0).abs() < f32::EPSILON {
                 out.push_str("bold ");
             } else {
-                out.push_str(&format!("{} ", self.weight));
+                let _ = write!(out, "{} ", self.weight);
             }
         }
         if let Some((name, _)) = STRETCHES
             .iter()
-            .find(|(name, v)| *v == self.stretch && *name != "normal")
+            .find(|(name, value)| (*value - self.stretch).abs() < f32::EPSILON && *name != "normal")
         {
             out.push_str(name);
             out.push(' ');
         }
-        out.push_str(&format!("{}px {}", format_number(self.size), self.family));
+        let _ = write!(out, "{}px {}", format_number(self.size), self.family);
         out
     }
 }
@@ -137,7 +141,7 @@ fn format_number(value: f32) -> String {
 fn split_word(text: &str) -> (&str, &str) {
     let text = text.trim_start();
     let end = text
-        .find(|c: char| c.is_whitespace() || c == '/')
+        .find(|ch: char| ch.is_whitespace() || ch == '/')
         .unwrap_or(text.len());
     (&text[..end], &text[end..])
 }
@@ -207,16 +211,15 @@ fn split_families(family: &str) -> Option<Vec<&str>> {
     let mut parts = Vec::new();
     let mut quote: Option<char> = None;
     let mut start = 0;
-    for (i, c) in family.char_indices() {
+    for (idx, ch) in family.char_indices() {
         match quote {
-            Some(q) if c == q => quote = None,
-            Some(_) => {}
-            None if c == '"' || c == '\'' => quote = Some(c),
-            None if c == ',' => {
-                parts.push(&family[start..i]);
-                start = i + 1;
+            Some(open) if ch == open => quote = None,
+            None if ch == '"' || ch == '\'' => quote = Some(ch),
+            None if ch == ',' => {
+                parts.push(&family[start..idx]);
+                start = idx + 1;
             }
-            None => {}
+            Some(_) | None => {}
         }
     }
     if quote.is_some() {

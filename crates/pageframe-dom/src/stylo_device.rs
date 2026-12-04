@@ -50,7 +50,7 @@ impl DeviceChanges {
         if old.logical_size() != new.logical_size() {
             changes |= Self::VIEWPORT_SIZE;
         }
-        if old.scale_f64() != new.scale_f64() {
+        if (old.scale_f64() - new.scale_f64()).abs() >= f64::EPSILON {
             changes |= Self::SCALE;
         }
         if old.color_scheme != new.color_scheme {

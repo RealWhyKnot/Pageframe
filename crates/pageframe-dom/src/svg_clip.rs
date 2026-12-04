@@ -214,7 +214,7 @@ fn is_convex(path: &BezPath) -> bool {
         let after = points[(index + 2) % count] - points[(index + 1) % count];
         let cross = before.cross(after);
         if cross.abs() > 1e-9 {
-            if sign != 0.0 && cross.signum() != sign {
+            if sign != 0.0 && (cross.signum() - sign).abs() > f64::EPSILON {
                 return false;
             }
             sign = cross.signum();
@@ -248,8 +248,8 @@ fn shape_of(element: &ElementData) -> Option<(BezPath, bool)> {
     };
     match &*element.name.local {
         "rect" => {
-            let x = length(local_name!("x")).unwrap_or(0.0);
-            let y = length(local_name!("y")).unwrap_or(0.0);
+            let ox = length(local_name!("x")).unwrap_or(0.0);
+            let oy = length(local_name!("y")).unwrap_or(0.0);
             let width = length(local_name!("width")).filter(|value| *value > 0.0)?;
             let height = length(local_name!("height")).filter(|value| *value > 0.0)?;
             let rx = length(local_name!("rx")).filter(|value| *value >= 0.0);
@@ -258,7 +258,7 @@ fn shape_of(element: &ElementData) -> Option<(BezPath, bool)> {
                 rx.or(ry).unwrap_or(0.0).min(width / 2.0),
                 ry.or(rx).unwrap_or(0.0).min(height / 2.0),
             );
-            let rect = Rect::new(x, y, x + width, y + height);
+            let rect = Rect::new(ox, oy, ox + width, oy + height);
             Some((rounded_rect(rect, [radius; 4]), false))
         }
         "circle" => {
@@ -272,7 +272,7 @@ fn shape_of(element: &ElementData) -> Option<(BezPath, bool)> {
         }
         "polygon" | "polyline" => {
             let numbers = parse_numbers(element.attr(local_name!("points"))?)?;
-            let mut points = numbers.as_chunks::<2>().0.iter().map(|&[x, y]| (x, y));
+            let mut points = numbers.as_chunks::<2>().0.iter().map(|&[px, py]| (px, py));
             let mut path = BezPath::new();
             path.move_to(points.next()?);
             for point in points {
@@ -330,13 +330,13 @@ fn parse_transform(list: &str) -> Option<Affine> {
         let (arguments, tail) = tail.split_once(')')?;
         let numbers = parse_numbers(arguments)?;
         let step = match (name.trim(), numbers.as_slice()) {
-            ("matrix", &[a, b, c, d, e, f]) => Affine::new([a, b, c, d, e, f]),
-            ("translate", &[x]) => Affine::translate((x, 0.0)),
-            ("translate", &[x, y]) => Affine::translate((x, y)),
+            ("matrix", &[m0, m1, m2, m3, m4, m5]) => Affine::new([m0, m1, m2, m3, m4, m5]),
+            ("translate", &[tx]) => Affine::translate((tx, 0.0)),
+            ("translate", &[tx, ty]) => Affine::translate((tx, ty)),
             ("scale", &[factor]) => Affine::scale(factor),
-            ("scale", &[x, y]) => Affine::scale_non_uniform(x, y),
+            ("scale", &[sx, sy]) => Affine::scale_non_uniform(sx, sy),
             ("rotate", &[angle]) => Affine::rotate(angle.to_radians()),
-            ("rotate", &[angle, x, y]) => Affine::rotate_about(angle.to_radians(), (x, y)),
+            ("rotate", &[angle, cx, cy]) => Affine::rotate_about(angle.to_radians(), (cx, cy)),
             ("skewX", &[angle]) => Affine::skew(angle.to_radians().tan(), 0.0),
             ("skewY", &[angle]) => Affine::skew(0.0, angle.to_radians().tan()),
             _ => return None,

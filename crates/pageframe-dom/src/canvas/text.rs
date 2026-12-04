@@ -89,9 +89,9 @@ thread_local! {
 
 pub(crate) fn prepare(text: &str) -> String {
     text.chars()
-        .map(|c| match c {
+        .map(|ch| match ch {
             '\t' | '\n' | '\u{000C}' | '\r' => ' ',
-            c => c,
+            other => other,
         })
         .collect()
 }
@@ -112,8 +112,7 @@ pub(crate) fn shape(fonts: &mut FontContext, spec: &FontSpec, text: &str) -> Rc<
     shaped
 }
 
-fn shape_uncached(fonts: &mut FontContext, spec: &FontSpec, text: &str) -> Shaped {
-    let probe = if text.is_empty() { " " } else { text };
+fn build_layout(fonts: &mut FontContext, spec: &FontSpec, probe: &str) -> parley::Layout<()> {
     let mut layout = LAYOUT.with(|layout| {
         let mut layout = layout.borrow_mut();
         let mut builder = layout.ranged_builder(fonts, probe, 1.0, false);
@@ -135,6 +134,12 @@ fn shape_uncached(fonts: &mut FontContext, spec: &FontSpec, text: &str) -> Shape
         builder.build(probe)
     });
     layout.break_all_lines(None);
+    layout
+}
+
+fn shape_uncached(fonts: &mut FontContext, spec: &FontSpec, text: &str) -> Shaped {
+    let probe = if text.is_empty() { " " } else { text };
+    let layout = build_layout(fonts, spec, probe);
     let mut outline = BezPath::new();
     let mut ink: Option<Rect> = None;
     let mut metrics = None;
@@ -190,7 +195,7 @@ fn shape_uncached(fonts: &mut FontContext, spec: &FontSpec, text: &str) -> Shape
                     gx + (local.x1 - gx).ceil(),
                     local.y1,
                 );
-                ink = Some(ink.map_or(bounds, |r: Rect| r.union(bounds)));
+                ink = Some(ink.map_or(bounds, |rect: Rect| rect.union(bounds)));
                 outline.extend(path);
             }
         }
@@ -200,8 +205,13 @@ fn shape_uncached(fonts: &mut FontContext, spec: &FontSpec, text: &str) -> Shape
     } else {
         f64::from(layout.full_width())
     };
-    let ink = ink.map_or(Rect::ZERO, |r| {
-        Rect::new(r.x0, -(-r.y0 - 0.4).ceil(), r.x1, (r.y1 - 0.5).ceil())
+    let ink = ink.map_or(Rect::ZERO, |rect| {
+        Rect::new(
+            rect.x0,
+            -(-rect.y0 - 0.4).ceil(),
+            rect.x1,
+            (rect.y1 - 0.5).ceil(),
+        )
     });
     Shaped {
         width,
@@ -235,12 +245,12 @@ fn font_metrics(font: &FontRef<'_>, size: f32, coords: &[F2Dot14]) -> FontMetric
                 f64::from(-os2.s_typo_descender()),
             )
         })
-        .filter(|(a, d)| a + d > 0.0);
-    let (a, d) = typo.unwrap_or((ascent, descent));
-    let total = a + d;
-    let snap = |v: f64| (v * 64.0).round() / 64.0;
+        .filter(|(asc, desc)| asc + desc > 0.0);
+    let (asc, desc) = typo.unwrap_or((ascent, descent));
+    let total = asc + desc;
+    let snap = |val: f64| (val * 64.0).round() / 64.0;
     let (em_ascent, em_descent) = if total > 0.0 {
-        (snap(size * a / total), snap(size * d / total))
+        (snap(size * asc / total), snap(size * desc / total))
     } else {
         (size * 0.8, size * 0.2)
     };
@@ -261,8 +271,8 @@ pub(crate) fn align_offset(align: TextAlign, width: f64) -> f64 {
 }
 
 pub(crate) fn measure(shaped: &Shaped, align: TextAlign, baseline: TextBaseline) -> TextMetrics {
-    let m = shaped.metrics;
-    let y = m.baseline(baseline);
+    let metrics = shaped.metrics;
+    let base_y = metrics.baseline(baseline);
     let dx = -align_offset(align, shaped.width);
     let (left, right, top, bottom) = if shaped.outline.is_empty() {
         (0.0, 0.0, 0.0, 0.0)
@@ -273,15 +283,15 @@ pub(crate) fn measure(shaped: &Shaped, align: TextAlign, baseline: TextBaseline)
         width: shaped.width,
         actual_left: -left + dx,
         actual_right: right - dx,
-        actual_ascent: -top - y,
-        actual_descent: bottom + y,
-        font_ascent: m.ascent - y,
-        font_descent: m.descent + y,
-        em_ascent: m.em_ascent - y,
-        em_descent: m.em_descent + y,
-        hanging_baseline: m.ascent * HANGING_RATIO - y,
-        alphabetic_baseline: -y,
-        ideographic_baseline: -m.descent - y,
+        actual_ascent: -top - base_y,
+        actual_descent: bottom + base_y,
+        font_ascent: metrics.ascent - base_y,
+        font_descent: metrics.descent + base_y,
+        em_ascent: metrics.em_ascent - base_y,
+        em_descent: metrics.em_descent + base_y,
+        hanging_baseline: metrics.ascent * HANGING_RATIO - base_y,
+        alphabetic_baseline: -base_y,
+        ideographic_baseline: -metrics.descent - base_y,
     }
 }
 
@@ -291,30 +301,30 @@ struct Pen<'a> {
 }
 
 impl Pen<'_> {
-    fn point(&self, x: f32, y: f32) -> kurbo::Point {
-        self.transform * kurbo::Point::new(f64::from(x), f64::from(y))
+    fn point(&self, px: f32, py: f32) -> kurbo::Point {
+        self.transform * kurbo::Point::new(f64::from(px), f64::from(py))
     }
 }
 
 impl OutlinePen for Pen<'_> {
     fn move_to(&mut self, x: f32, y: f32) {
-        let p = self.point(x, y);
-        self.path.move_to(p);
+        let pt = self.point(x, y);
+        self.path.move_to(pt);
     }
 
     fn line_to(&mut self, x: f32, y: f32) {
-        let p = self.point(x, y);
-        self.path.line_to(p);
+        let pt = self.point(x, y);
+        self.path.line_to(pt);
     }
 
     fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
-        let (c, p) = (self.point(cx0, cy0), self.point(x, y));
-        self.path.quad_to(c, p);
+        let (ctrl, pt) = (self.point(cx0, cy0), self.point(x, y));
+        self.path.quad_to(ctrl, pt);
     }
 
     fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
-        let (c0, c1, p) = (self.point(cx0, cy0), self.point(cx1, cy1), self.point(x, y));
-        self.path.curve_to(c0, c1, p);
+        let (c0, c1, pt) = (self.point(cx0, cy0), self.point(cx1, cy1), self.point(x, y));
+        self.path.curve_to(c0, c1, pt);
     }
 
     fn close(&mut self) {

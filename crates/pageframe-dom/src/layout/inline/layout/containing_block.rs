@@ -89,6 +89,37 @@ impl LayoutPassState<'_> {
         })
     }
 
+    fn group_candidates_by_span(
+        &self,
+        root_id: NodeId,
+        candidates: &OofCandidates,
+    ) -> (Vec<(SpanContainingBlock, OofCandidates)>, OofCandidates) {
+        let mut by_span: Vec<(SpanContainingBlock, OofCandidates)> = Vec::new();
+        let mut rest = OofCandidates::new();
+        for candidate in candidates {
+            let span = self.inline_span_containing_block(
+                root_id,
+                crate::dom_node_id(candidate.node),
+                candidate.position,
+            );
+            match span {
+                Some(span) => {
+                    if let Some((_, list)) =
+                        by_span.iter_mut().find(|(known, _)| known.id == span.id)
+                    {
+                        list.push(*candidate);
+                    } else {
+                        let mut list = OofCandidates::new();
+                        list.push(*candidate);
+                        by_span.push((span, list));
+                    }
+                }
+                None => rest.push(*candidate),
+            }
+        }
+        (by_span, rest)
+    }
+
     pub(super) fn place_span_contained_boxes(
         &mut self,
         root_id: NodeId,
@@ -97,26 +128,7 @@ impl LayoutPassState<'_> {
         padding: taffy::Rect<f32>,
         border: taffy::Rect<f32>,
     ) -> SpanPlacement {
-        let mut by_span: Vec<(SpanContainingBlock, OofCandidates)> = Vec::new();
-        let mut rest = OofCandidates::new();
-        for candidate in candidates.iter() {
-            let span = self.inline_span_containing_block(
-                root_id,
-                crate::dom_node_id(candidate.node),
-                candidate.position,
-            );
-            match span {
-                Some(span) => match by_span.iter_mut().find(|(known, _)| known.id == span.id) {
-                    Some((_, list)) => list.push(*candidate),
-                    None => {
-                        let mut list = OofCandidates::new();
-                        list.push(*candidate);
-                        by_span.push((span, list));
-                    }
-                },
-                None => rest.push(*candidate),
-            }
-        }
+        let (by_span, rest) = self.group_candidates_by_span(root_id, candidates);
         let mut placement = SpanPlacement::default();
         let is_horizontal = self.nodes[root_id]
             .primary_styles()

@@ -49,9 +49,10 @@ pub(crate) mod parley {
 
 pub(crate) fn generic_font_family(input: stylo::GenericFontFamily) -> parley::GenericFamily {
     match input {
-        stylo::GenericFontFamily::None => parley::GenericFamily::SansSerif,
+        stylo::GenericFontFamily::None | stylo::GenericFontFamily::SansSerif => {
+            parley::GenericFamily::SansSerif
+        }
         stylo::GenericFontFamily::Serif => parley::GenericFamily::Serif,
-        stylo::GenericFontFamily::SansSerif => parley::GenericFamily::SansSerif,
         stylo::GenericFontFamily::Monospace => parley::GenericFamily::Monospace,
         stylo::GenericFontFamily::Cursive => parley::GenericFamily::Cursive,
         stylo::GenericFontFamily::Fantasy => parley::GenericFamily::Fantasy,
@@ -117,7 +118,9 @@ pub(crate) fn font_variations(
     const OPSZ: parley::Tag = parley::Tag::new(b"opsz");
     let settings = &font_styles.font_variation_settings.0;
     let auto_opsz = font_styles.font_optical_sizing == stylo::FontOpticalSizing::Auto
-        && !settings.iter().any(|v| v.tag.0.to_be_bytes() == *b"opsz");
+        && !settings
+            .iter()
+            .any(|setting| setting.tag.0.to_be_bytes() == *b"opsz");
     let mut variations = Vec::with_capacity(settings.len() + usize::from(auto_opsz));
     if auto_opsz {
         variations.push(parley::FontVariation {
@@ -125,17 +128,17 @@ pub(crate) fn font_variations(
             value: font_size,
         });
     }
-    variations.extend(settings.iter().map(|v| parley::FontVariation {
-        tag: parley::Tag::from_bytes(v.tag.0.to_be_bytes()),
-        value: v.value,
+    variations.extend(settings.iter().map(|setting| parley::FontVariation {
+        tag: parley::Tag::from_bytes(setting.tag.0.to_be_bytes()),
+        value: setting.value,
     }));
     variations
 }
 
 #[inline]
-fn feature(tag: &[u8; 4], value: u16) -> parley::FontFeature {
+fn feature(tag: [u8; 4], value: u16) -> parley::FontFeature {
     parley::FontFeature {
-        tag: parley::Tag::from_bytes(*tag),
+        tag: parley::Tag::from_bytes(tag),
         value,
     }
 }
@@ -146,9 +149,9 @@ pub(crate) fn font_feature_settings(
     input: &stylo::FontFeatureSettings,
     out: &mut Vec<parley::FontFeature>,
 ) {
-    out.extend(input.0.iter().map(|v| parley::FontFeature {
-        tag: parley::Tag::from_bytes(v.tag.0.to_be_bytes()),
-        value: v.value as u16,
+    out.extend(input.0.iter().map(|setting| parley::FontFeature {
+        tag: parley::Tag::from_bytes(setting.tag.0.to_be_bytes()),
+        value: u16::try_from(setting.value.clamp(0, i32::from(u16::MAX))).unwrap_or(0),
     }));
 }
 
@@ -157,39 +160,39 @@ pub(crate) fn font_variant_ligatures(
     input: stylo::FontVariantLigatures,
     out: &mut Vec<parley::FontFeature>,
 ) {
-    use stylo::FontVariantLigatures as L;
+    use stylo::FontVariantLigatures as Ligatures;
 
     // `none` disables all optional ligature and contextual features.
-    if input.contains(L::NONE) {
-        out.push(feature(b"liga", 0));
-        out.push(feature(b"clig", 0));
-        out.push(feature(b"dlig", 0));
-        out.push(feature(b"hlig", 0));
-        out.push(feature(b"calt", 0));
+    if input.contains(Ligatures::NONE) {
+        out.push(feature(*b"liga", 0));
+        out.push(feature(*b"clig", 0));
+        out.push(feature(*b"dlig", 0));
+        out.push(feature(*b"hlig", 0));
+        out.push(feature(*b"calt", 0));
         return;
     }
 
-    if input.contains(L::COMMON_LIGATURES) {
-        out.push(feature(b"liga", 1));
-        out.push(feature(b"clig", 1));
-    } else if input.contains(L::NO_COMMON_LIGATURES) {
-        out.push(feature(b"liga", 0));
-        out.push(feature(b"clig", 0));
+    if input.contains(Ligatures::COMMON_LIGATURES) {
+        out.push(feature(*b"liga", 1));
+        out.push(feature(*b"clig", 1));
+    } else if input.contains(Ligatures::NO_COMMON_LIGATURES) {
+        out.push(feature(*b"liga", 0));
+        out.push(feature(*b"clig", 0));
     }
-    if input.contains(L::DISCRETIONARY_LIGATURES) {
-        out.push(feature(b"dlig", 1));
-    } else if input.contains(L::NO_DISCRETIONARY_LIGATURES) {
-        out.push(feature(b"dlig", 0));
+    if input.contains(Ligatures::DISCRETIONARY_LIGATURES) {
+        out.push(feature(*b"dlig", 1));
+    } else if input.contains(Ligatures::NO_DISCRETIONARY_LIGATURES) {
+        out.push(feature(*b"dlig", 0));
     }
-    if input.contains(L::HISTORICAL_LIGATURES) {
-        out.push(feature(b"hlig", 1));
-    } else if input.contains(L::NO_HISTORICAL_LIGATURES) {
-        out.push(feature(b"hlig", 0));
+    if input.contains(Ligatures::HISTORICAL_LIGATURES) {
+        out.push(feature(*b"hlig", 1));
+    } else if input.contains(Ligatures::NO_HISTORICAL_LIGATURES) {
+        out.push(feature(*b"hlig", 0));
     }
-    if input.contains(L::CONTEXTUAL) {
-        out.push(feature(b"calt", 1));
-    } else if input.contains(L::NO_CONTEXTUAL) {
-        out.push(feature(b"calt", 0));
+    if input.contains(Ligatures::CONTEXTUAL) {
+        out.push(feature(*b"calt", 1));
+    } else if input.contains(Ligatures::NO_CONTEXTUAL) {
+        out.push(feature(*b"calt", 0));
     }
 }
 
@@ -197,18 +200,18 @@ pub(crate) fn font_variant_ligatures(
 pub(crate) fn font_variant_caps(input: stylo::FontVariantCaps, out: &mut Vec<parley::FontFeature>) {
     match input {
         stylo::FontVariantCaps::Normal => {}
-        stylo::FontVariantCaps::SmallCaps => out.push(feature(b"smcp", 1)),
+        stylo::FontVariantCaps::SmallCaps => out.push(feature(*b"smcp", 1)),
         stylo::FontVariantCaps::AllSmallCaps => {
-            out.push(feature(b"smcp", 1));
-            out.push(feature(b"c2sc", 1));
+            out.push(feature(*b"smcp", 1));
+            out.push(feature(*b"c2sc", 1));
         }
-        stylo::FontVariantCaps::PetiteCaps => out.push(feature(b"pcap", 1)),
+        stylo::FontVariantCaps::PetiteCaps => out.push(feature(*b"pcap", 1)),
         stylo::FontVariantCaps::AllPetiteCaps => {
-            out.push(feature(b"pcap", 1));
-            out.push(feature(b"c2pc", 1));
+            out.push(feature(*b"pcap", 1));
+            out.push(feature(*b"c2pc", 1));
         }
-        stylo::FontVariantCaps::Unicase => out.push(feature(b"unic", 1)),
-        stylo::FontVariantCaps::TitlingCaps => out.push(feature(b"titl", 1)),
+        stylo::FontVariantCaps::Unicase => out.push(feature(*b"unic", 1)),
+        stylo::FontVariantCaps::TitlingCaps => out.push(feature(*b"titl", 1)),
     }
 }
 
@@ -219,8 +222,8 @@ pub(crate) fn font_variant_position(
 ) {
     match input {
         stylo::FontVariantPosition::Normal => {}
-        stylo::FontVariantPosition::Sub => out.push(feature(b"subs", 1)),
-        stylo::FontVariantPosition::Super => out.push(feature(b"sups", 1)),
+        stylo::FontVariantPosition::Sub => out.push(feature(*b"subs", 1)),
+        stylo::FontVariantPosition::Super => out.push(feature(*b"sups", 1)),
     }
 }
 
@@ -229,31 +232,31 @@ pub(crate) fn font_variant_numeric(
     input: stylo::FontVariantNumeric,
     out: &mut Vec<parley::FontFeature>,
 ) {
-    use stylo::FontVariantNumeric as N;
+    use stylo::FontVariantNumeric as Numeric;
 
-    if input.contains(N::LINING_NUMS) {
-        out.push(feature(b"lnum", 1));
+    if input.contains(Numeric::LINING_NUMS) {
+        out.push(feature(*b"lnum", 1));
     }
-    if input.contains(N::OLDSTYLE_NUMS) {
-        out.push(feature(b"onum", 1));
+    if input.contains(Numeric::OLDSTYLE_NUMS) {
+        out.push(feature(*b"onum", 1));
     }
-    if input.contains(N::PROPORTIONAL_NUMS) {
-        out.push(feature(b"pnum", 1));
+    if input.contains(Numeric::PROPORTIONAL_NUMS) {
+        out.push(feature(*b"pnum", 1));
     }
-    if input.contains(N::TABULAR_NUMS) {
-        out.push(feature(b"tnum", 1));
+    if input.contains(Numeric::TABULAR_NUMS) {
+        out.push(feature(*b"tnum", 1));
     }
-    if input.contains(N::DIAGONAL_FRACTIONS) {
-        out.push(feature(b"frac", 1));
+    if input.contains(Numeric::DIAGONAL_FRACTIONS) {
+        out.push(feature(*b"frac", 1));
     }
-    if input.contains(N::STACKED_FRACTIONS) {
-        out.push(feature(b"afrc", 1));
+    if input.contains(Numeric::STACKED_FRACTIONS) {
+        out.push(feature(*b"afrc", 1));
     }
-    if input.contains(N::ORDINAL) {
-        out.push(feature(b"ordn", 1));
+    if input.contains(Numeric::ORDINAL) {
+        out.push(feature(*b"ordn", 1));
     }
-    if input.contains(N::SLASHED_ZERO) {
-        out.push(feature(b"zero", 1));
+    if input.contains(Numeric::SLASHED_ZERO) {
+        out.push(feature(*b"zero", 1));
     }
 }
 
@@ -262,34 +265,34 @@ pub(crate) fn font_variant_east_asian(
     input: stylo::FontVariantEastAsian,
     out: &mut Vec<parley::FontFeature>,
 ) {
-    use stylo::FontVariantEastAsian as E;
+    use stylo::FontVariantEastAsian as EastAsian;
 
-    if input.contains(E::JIS78) {
-        out.push(feature(b"jp78", 1));
+    if input.contains(EastAsian::JIS78) {
+        out.push(feature(*b"jp78", 1));
     }
-    if input.contains(E::JIS83) {
-        out.push(feature(b"jp83", 1));
+    if input.contains(EastAsian::JIS83) {
+        out.push(feature(*b"jp83", 1));
     }
-    if input.contains(E::JIS90) {
-        out.push(feature(b"jp90", 1));
+    if input.contains(EastAsian::JIS90) {
+        out.push(feature(*b"jp90", 1));
     }
-    if input.contains(E::JIS04) {
-        out.push(feature(b"jp04", 1));
+    if input.contains(EastAsian::JIS04) {
+        out.push(feature(*b"jp04", 1));
     }
-    if input.contains(E::SIMPLIFIED) {
-        out.push(feature(b"smpl", 1));
+    if input.contains(EastAsian::SIMPLIFIED) {
+        out.push(feature(*b"smpl", 1));
     }
-    if input.contains(E::TRADITIONAL) {
-        out.push(feature(b"trad", 1));
+    if input.contains(EastAsian::TRADITIONAL) {
+        out.push(feature(*b"trad", 1));
     }
-    if input.contains(E::FULL_WIDTH) {
-        out.push(feature(b"fwid", 1));
+    if input.contains(EastAsian::FULL_WIDTH) {
+        out.push(feature(*b"fwid", 1));
     }
-    if input.contains(E::PROPORTIONAL_WIDTH) {
-        out.push(feature(b"pwid", 1));
+    if input.contains(EastAsian::PROPORTIONAL_WIDTH) {
+        out.push(feature(*b"pwid", 1));
     }
-    if input.contains(E::RUBY) {
-        out.push(feature(b"ruby", 1));
+    if input.contains(EastAsian::RUBY) {
+        out.push(feature(*b"ruby", 1));
     }
 }
 
@@ -300,7 +303,7 @@ pub(crate) fn font_variant_east_asian(
 /// high-level `font-variant-*` properties are applied first, and the low-level
 /// `font-feature-settings` property is applied last so that it takes precedence.
 ///
-/// Parley stably sorts the feature list by tag and HarfBuzz applies the last of any
+/// Parley stably sorts the feature list by tag and `HarfBuzz` applies the last of any
 /// duplicate tags, so appending `font-feature-settings` after the `font-variant-*`
 /// features gives it the higher precedence required by the spec.
 pub(crate) fn font_features(font_styles: &stylo::Font) -> Vec<parley::FontFeature> {
@@ -370,14 +373,15 @@ pub(crate) fn block_bidi_override(
 pub(crate) fn text_align(input: stylo::TextAlignKeyword) -> parley::Alignment {
     match input {
         stylo::TextAlignKeyword::Start => parley::Alignment::Start,
-        stylo::TextAlignKeyword::Left => parley::Alignment::Left,
-        stylo::TextAlignKeyword::Right => parley::Alignment::Right,
-        stylo::TextAlignKeyword::Center => parley::Alignment::Center,
+        stylo::TextAlignKeyword::Left | stylo::TextAlignKeyword::MozLeft => parley::Alignment::Left,
+        stylo::TextAlignKeyword::Right | stylo::TextAlignKeyword::MozRight => {
+            parley::Alignment::Right
+        }
+        stylo::TextAlignKeyword::Center | stylo::TextAlignKeyword::MozCenter => {
+            parley::Alignment::Center
+        }
         stylo::TextAlignKeyword::Justify => parley::Alignment::Justify,
         stylo::TextAlignKeyword::End => parley::Alignment::End,
-        stylo::TextAlignKeyword::MozCenter => parley::Alignment::Center,
-        stylo::TextAlignKeyword::MozLeft => parley::Alignment::Left,
-        stylo::TextAlignKeyword::MozRight => parley::Alignment::Right,
     }
 }
 
@@ -404,12 +408,12 @@ pub(crate) fn text_wrap_mode(input: stylo::TextWrapMode) -> parley::TextWrapMode
 pub(crate) fn white_space_collapse(input: stylo::WhiteSpaceCollapse) -> parley::WhiteSpaceCollapse {
     match input {
         stylo::WhiteSpaceCollapse::Collapse => parley::WhiteSpaceCollapse::Collapse,
-        stylo::WhiteSpaceCollapse::Preserve => parley::WhiteSpaceCollapse::Preserve,
-
+        // Parley has no mode that preserves spaces but converts segment breaks to spaces
+        stylo::WhiteSpaceCollapse::Preserve | stylo::WhiteSpaceCollapse::PreserveSpaces => {
+            parley::WhiteSpaceCollapse::Preserve
+        }
         stylo::WhiteSpaceCollapse::PreserveBreaks => parley::WhiteSpaceCollapse::PreserveBreaks,
         stylo::WhiteSpaceCollapse::BreakSpaces => parley::WhiteSpaceCollapse::BreakSpaces,
-        // Parley has no mode that preserves spaces but converts segment breaks to spaces
-        stylo::WhiteSpaceCollapse::PreserveSpaces => parley::WhiteSpaceCollapse::Preserve,
     }
 }
 
@@ -424,7 +428,7 @@ fn upright_glyphs(writing_mode: style::logical_geometry::WritingMode) -> parley:
 }
 
 pub(crate) fn tab_size(
-    input: &style::values::computed::NonNegativeLengthOrNumber,
+    input: style::values::computed::NonNegativeLengthOrNumber,
 ) -> parley::TabSize {
     match input {
         style::values::generics::length::GenericLengthOrNumber::Number(count) => {
@@ -571,10 +575,9 @@ pub(crate) fn style(
 
     // Wrapping and breaking
     let word_break = match itext_styles.word_break {
-        stylo::WordBreak::Normal => parley::WordBreak::Normal,
+        stylo::WordBreak::Normal | stylo::WordBreak::BreakWord => parley::WordBreak::Normal,
         stylo::WordBreak::BreakAll => parley::WordBreak::BreakAll,
         stylo::WordBreak::KeepAll => parley::WordBreak::KeepAll,
-        stylo::WordBreak::BreakWord => parley::WordBreak::Normal,
     };
     let line_break = match itext_styles.line_break {
         stylo::LineBreak::Loose => parley::LineBreak::Loose,
@@ -609,7 +612,7 @@ pub(crate) fn style(
         letter_spacing,
         text_wrap_mode,
         white_space_collapse: white_space_collapse(itext_styles.white_space_collapse),
-        tab_size: tab_size(&itext_styles.tab_size),
+        tab_size: tab_size(itext_styles.tab_size),
         upright_glyphs: upright_glyphs(style.writing_mode),
         inline_edge: None,
         overflow_wrap,
@@ -624,14 +627,14 @@ pub(crate) fn style(
         //
         // Instead of setting them here we pass the NodeId in the `brush` field and use that to read these
         // styles lazily when rendering.
-        has_underline: Default::default(),
-        underline_offset: Default::default(),
-        underline_size: Default::default(),
-        underline_brush: Default::default(),
-        has_strikethrough: Default::default(),
-        strikethrough_offset: Default::default(),
-        strikethrough_size: Default::default(),
-        strikethrough_brush: Default::default(),
+        has_underline: false,
+        underline_offset: None,
+        underline_size: None,
+        underline_brush: None,
+        has_strikethrough: false,
+        strikethrough_offset: None,
+        strikethrough_size: None,
+        strikethrough_brush: None,
     }
 }
 
@@ -644,7 +647,7 @@ mod tests {
     fn pairs(features: &[parley::FontFeature]) -> Vec<([u8; 4], u16)> {
         features
             .iter()
-            .map(|f| (f.tag.to_bytes(), f.value))
+            .map(|feat| (feat.tag.to_bytes(), feat.value))
             .collect()
     }
 
@@ -679,7 +682,7 @@ mod tests {
     fn ligatures_normal_emits_nothing() {
         let mut out = Vec::new();
         font_variant_ligatures(stylo::FontVariantLigatures::NORMAL, &mut out);
-        assert!(out.is_empty());
+        assert_eq!(out, []);
     }
 
     #[test]
@@ -703,7 +706,7 @@ mod tests {
 
         let mut out = Vec::new();
         font_variant_caps(stylo::FontVariantCaps::Normal, &mut out);
-        assert!(out.is_empty());
+        assert_eq!(out, []);
     }
 
     #[test]
@@ -748,7 +751,7 @@ mod tests {
 
     /// `font-feature-settings` has a higher precedence than the `font-variant-*`
     /// properties, so its entries must be appended *after* the variant-derived ones.
-    /// Parley stably sorts by tag and HarfBuzz applies the last of any duplicate tags,
+    /// Parley stably sorts by tag and `HarfBuzz` applies the last of any duplicate tags,
     /// so the trailing `font-feature-settings` value wins.
     #[test]
     fn feature_settings_override_variant_features() {
@@ -761,7 +764,11 @@ mod tests {
         let flat = pairs(&out);
         // Both are present, and the feature-settings value comes last.
         assert_eq!(flat, vec![(*b"tnum", 1), (*b"tnum", 0)]);
-        let last_tnum = flat.iter().rev().find(|(tag, _)| tag == b"tnum").unwrap();
+        let last_tnum = flat
+            .iter()
+            .rev()
+            .find(|(tag, _)| tag == b"tnum")
+            .expect("tnum feature present");
         assert_eq!(last_tnum.1, 0);
     }
 

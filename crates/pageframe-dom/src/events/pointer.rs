@@ -1,3 +1,4 @@
+use num_traits::ToPrimitive as _;
 use pageframe_traits::node_id::NodeId;
 use std::collections::VecDeque;
 use stylo_taffy::CopyStyleGetters;
@@ -8,8 +9,9 @@ use keyboard_types::Modifiers;
 use markup5ever::local_name;
 use pageframe_traits::{
     events::{
-        DomEvent, DomEventData, MouseEventButton, MouseEventButtons, PageframeInputEvent,
-        PageframePointerEvent, PageframePointerId, PageframeWheelDelta, PageframeWheelEvent,
+        DomEvent, DomEventData, HitResult, MouseEventButton, MouseEventButtons,
+        PageframeInputEvent, PageframePointerEvent, PageframePointerId, PageframeWheelDelta,
+        PageframeWheelEvent,
     },
     navigation::NavigationOptions,
 };
@@ -80,17 +82,25 @@ impl DragMode {
     }
 }
 
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|dur| u64::try_from(dur.as_millis()).ok())
+        .unwrap_or(0)
+}
+
 impl PanState {
     fn update(&mut self, time_ms: u64, screen_x: f32, screen_y: f32) -> (f64, f64) {
         // Constrain panning to the axes permitted by the `touch-action` property. Positions are
         // still tracked on both axes so that deltas remain correct after a disallowed movement.
-        let dx = if self.allow_x {
-            (screen_x - self.last_x) as f64
+        let delta_x = if self.allow_x {
+            screen_x - self.last_x
         } else {
             0.0
         };
-        let dy = if self.allow_y {
-            (screen_y - self.last_y) as f64
+        let delta_y = if self.allow_y {
+            screen_y - self.last_y
         } else {
             0.0
         };
@@ -100,12 +110,17 @@ impl PanState {
         self.samples.push_back(PanSample {
             time: time_ms,
             // TODO: account for scroll delta not applied due to clamping
-            dx: dx as f32,
-            dy: dy as f32,
+            dx: delta_x,
+            dy: delta_y,
         });
 
         // Remove samples older than 100ms
-        if self.samples.len() > 50 && time_ms - self.samples.front().unwrap().time > 100 {
+        if self.samples.len() > 50
+            && self
+                .samples
+                .front()
+                .is_some_and(|first| time_ms - first.time > 100)
+        {
             let idx = self
                 .samples
                 .partition_point(|sample| time_ms - sample.time > 100);
@@ -115,7 +130,7 @@ impl PanState {
             }
         }
 
-        (dx, dy)
+        (f64::from(delta_x), f64::from(delta_y))
     }
 
     fn generate_fling(&self, time_ms: u64) -> Option<FlingState> {
@@ -129,7 +144,7 @@ impl PanState {
 
             // Compute pan_time. Will always be <= 100ms as we ignore samples older than that.
             let pan_start_time = self.samples[idx].time;
-            let pan_time = (time_ms - pan_start_time) as f32;
+            let pan_time = (time_ms - pan_start_time).to_f32().unwrap_or(0.0);
 
             // Avoid division by 0
             if pan_time > 0.0 {
@@ -155,9 +170,9 @@ impl PanState {
 
                 return Some(FlingState {
                     target: self.target,
-                    last_seen_time: time_ms as f64,
-                    x_velocity: x_velocity as f64 * 2.0,
-                    y_velocity: y_velocity as f64 * 2.0,
+                    last_seen_time: time_ms.to_f64().unwrap_or(0.0),
+                    x_velocity: f64::from(x_velocity) * 2.0,
+                    y_velocity: f64::from(y_velocity) * 2.0,
                 });
             }
         }
@@ -176,8 +191,8 @@ impl PanState {
 /// handles. `touch-action: none` blocks panning entirely, `pan-x`/`pan-y` restrict it to a single
 /// axis, and `auto` / `manipulation` permit both.
 fn touch_action_pan_axes(doc: &BaseDocument, node_id: NodeId) -> (bool, bool) {
-    let pan_x_flags = TouchAction::AUTO | TouchAction::MANIPULATION | TouchAction::PAN_X;
-    let pan_y_flags = TouchAction::AUTO | TouchAction::MANIPULATION | TouchAction::PAN_Y;
+    let horizontal_pan_flags = TouchAction::AUTO | TouchAction::MANIPULATION | TouchAction::PAN_X;
+    let vertical_pan_flags = TouchAction::AUTO | TouchAction::MANIPULATION | TouchAction::PAN_Y;
 
     let mut allow_x = true;
     let mut allow_y = true;
@@ -191,10 +206,10 @@ fn touch_action_pan_axes(doc: &BaseDocument, node_id: NodeId) -> (bool, bool) {
         if let Some(style) = node.primary_styles() {
             let touch_action = style.clone_touch_action();
             if !done_x {
-                allow_x &= touch_action.intersects(pan_x_flags);
+                allow_x &= touch_action.intersects(horizontal_pan_flags);
             }
             if !done_y {
-                allow_y &= touch_action.intersects(pan_y_flags);
+                allow_y &= touch_action.intersects(vertical_pan_flags);
             }
 
             let (overflow_x, overflow_y) = node
@@ -217,97 +232,138 @@ fn touch_action_pan_axes(doc: &BaseDocument, node_id: NodeId) -> (bool, bool) {
     (allow_x, allow_y)
 }
 
+fn maybe_start_drag(
+    doc: &mut BaseDocument,
+    target: NodeId,
+    event: &PageframePointerEvent,
+    page_x: f32,
+    page_y: f32,
+) {
+    if event.buttons == MouseEventButtons::None || doc.drag_mode != DragMode::None {
+        return;
+    }
+    let dx = page_x - doc.mousedown_position.x;
+    let dy = page_y - doc.mousedown_position.y;
+    if dx.abs() <= 2.0 && dy.abs() <= 2.0 {
+        return;
+    }
+    match event.id {
+        PageframePointerId::Mouse | PageframePointerId::Pen => {
+            if let Some(mousedown_node_id) = doc.mousedown_node_id {
+                let node = &doc.nodes[mousedown_node_id];
+                if let Some(style) = node.primary_styles() {
+                    let user_select = style.clone_user_select();
+                    if user_select == UserSelect::Auto
+                        && let Some(parent) = node.parent
+                        && let Some(parent_style) = doc.nodes[parent].primary_styles()
+                        && parent_style.clone_user_select() != UserSelect::None
+                    {
+                        doc.drag_mode = DragMode::Selecting;
+                    }
+                }
+            }
+        }
+        PageframePointerId::Finger(_) => {
+            let (allow_x, allow_y) = touch_action_pan_axes(doc, target);
+            // If `touch-action` forbids panning on both axes (e.g. `touch-action: none`)
+            // there is nothing to scroll, so don't enter the panning drag mode.
+            if allow_x || allow_y {
+                doc.drag_mode = DragMode::Panning(PanState {
+                    target,
+                    last_x: event.screen_x(),
+                    last_y: event.screen_y(),
+                    allow_x,
+                    allow_y,
+                    samples: VecDeque::with_capacity(200),
+                });
+            }
+        }
+    }
+}
+
+fn extend_text_input_selection(doc: &mut BaseDocument, target: NodeId, hit: HitResult) -> bool {
+    let Some(el) = doc.nodes[target].data.downcast_element_mut() else {
+        return false;
+    };
+    let final_layout = el.layout_data().final_layout;
+    let SpecialElementData::TextInput(ref mut text_input_data) = el.special_data else {
+        return false;
+    };
+
+    let mut content_box_offset = taffy::Point {
+        x: final_layout.padding.left + final_layout.border.left,
+        y: final_layout.padding.top + final_layout.border.top,
+    };
+    if !text_input_data.is_multiline
+        && let Some(layout) = text_input_data.editor.try_layout()
+    {
+        let content_box_height = final_layout.content_box_height();
+        let input_height = layout.height() / layout.scale();
+        let y_offset = ((content_box_height - input_height) / 2.0).max(0.0);
+        content_box_offset.y += y_offset;
+    }
+
+    // Account for the input's scroll offset (stored in CSS pixels, scaled here to device
+    // pixels) when mapping the pointer location into the text content's coordinate space.
+    let scroll_offset = f64::from(text_input_data.scroll_offset) * doc.viewport.scale_f64();
+    let (scroll_x, scroll_y) = if text_input_data.is_multiline {
+        (0.0, scroll_offset)
+    } else {
+        (scroll_offset, 0.0)
+    };
+
+    let input_x = f64::from(hit.x - content_box_offset.x) * doc.viewport.scale_f64() + scroll_x;
+    let input_y = f64::from(hit.y - content_box_offset.y) * doc.viewport.scale_f64() + scroll_y;
+
+    text_input_data
+        .editor
+        .driver(
+            &mut doc
+                .font_ctx
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            &mut doc.layout_ctx,
+        )
+        .extend_selection_to_point(super::f64_to_f32(input_x), super::f64_to_f32(input_y));
+    true
+}
+
 pub(crate) fn handle_pointermove<F: FnMut(DomEvent)>(
     doc: &mut BaseDocument,
     target: NodeId,
     event: &PageframePointerEvent,
     mut dispatch_event: F,
 ) -> bool {
-    let x = event.page_x();
-    let y = event.page_y();
+    let page_x = event.page_x();
+    let page_y = event.page_y();
     let buttons = event.buttons;
 
-    let mut changed = doc.set_hover_to(x, y);
-    doc.hover_select_popup(x, y);
+    let mut changed = doc.set_hover_to(page_x, page_y);
+    doc.hover_select_popup(page_x, page_y);
 
     // Check if we've moved enough to be considered a selection drag (2px threshold)
-    if buttons != MouseEventButtons::None && doc.drag_mode == DragMode::None {
-        let dx = x - doc.mousedown_position.x;
-        let dy = y - doc.mousedown_position.y;
-        if dx.abs() > 2.0 || dy.abs() > 2.0 {
-            match event.id {
-                PageframePointerId::Mouse | PageframePointerId::Pen => {
-                    if let Some(mousedown_node_id) = doc.mousedown_node_id {
-                        let node = &doc.nodes[mousedown_node_id];
-                        if let Some(style) = node.primary_styles() {
-                            let user_select = style.clone_user_select();
-                            if user_select == UserSelect::None {
-                                // Do nothing. Continue with rest of function
-                            } else if user_select == UserSelect::Auto {
-                                if let Some(parent) = node.parent {
-                                    let node = &doc.nodes[parent];
-                                    if let Some(style) = node.primary_styles() {
-                                        let user_select = style.clone_user_select();
-                                        if user_select == UserSelect::None {
-                                            // Do nothing. Continue with rest of function
-                                        } else {
-                                            doc.drag_mode = DragMode::Selecting;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                PageframePointerId::Finger(_) => {
-                    let (allow_x, allow_y) = touch_action_pan_axes(doc, target);
-                    // If `touch-action` forbids panning on both axes (e.g. `touch-action: none`)
-                    // there is nothing to scroll, so don't enter the panning drag mode.
-                    if allow_x || allow_y {
-                        doc.drag_mode = DragMode::Panning(PanState {
-                            target,
-                            last_x: event.screen_x(),
-                            last_y: event.screen_y(),
-                            allow_x,
-                            allow_y,
-                            samples: VecDeque::with_capacity(200),
-                        });
-                    }
-                }
-            }
-        }
-    }
+    maybe_start_drag(doc, target, event, page_x, page_y);
 
     if let DragMode::Panning(state) = &mut doc.drag_mode {
-        let time_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_millis() as u64;
-
+        let time_ms = now_millis();
         let target = state.target;
         let (dx, dy) = state.update(time_ms, event.screen_x(), event.screen_y());
-
-        let has_changed = doc.scroll_chain_by(Some(target), dx, dy, &mut dispatch_event);
-        return has_changed;
+        return doc.scroll_chain_by(Some(target), dx, dy, &mut dispatch_event);
     }
-
     if let DragMode::Resize(state) = doc.drag_mode {
-        return resize_to(doc, state, x, y) || changed;
+        return resize_to(doc, state, page_x, page_y) || changed;
     }
-
     if let DragMode::Range(state) = doc.drag_mode {
-        return doc.drag_range(state, x, &mut dispatch_event) || changed;
+        return doc.drag_range(state, page_x, &mut dispatch_event) || changed;
     }
-
     if let DragMode::ScrollbarDrag(state) = &mut doc.drag_mode {
         let ScrollbarRef { node_id, axis } = state.scrollbar;
         let pos = match axis {
-            AbsoluteAxis::Horizontal => x,
-            AbsoluteAxis::Vertical => y,
+            AbsoluteAxis::Horizontal => page_x,
+            AbsoluteAxis::Vertical => page_y,
         };
-        let delta_px = (pos - state.last_pos) as f64;
+        let delta_px = f64::from(pos - state.last_pos);
         state.last_pos = pos;
-
         // Thumb px -> content px. scroll_by uses wheel-delta semantics
         // (positive delta decreases the offset), so negate.
         let ratio = doc.nodes[node_id].scrollbar_drag_ratio(axis);
@@ -315,11 +371,10 @@ pub(crate) fn handle_pointermove<F: FnMut(DomEvent)>(
             AbsoluteAxis::Horizontal => (-delta_px * ratio, 0.0),
             AbsoluteAxis::Vertical => (0.0, -delta_px * ratio),
         };
-        let has_changed = doc.scroll_chain_by(Some(node_id), dx, dy, &mut dispatch_event);
-        return has_changed;
+        return doc.scroll_chain_by(Some(node_id), dx, dy, &mut dispatch_event);
     }
 
-    let Some(hit) = doc.hit(x, y) else {
+    let Some(hit) = doc.hit(page_x, page_y) else {
         return changed;
     };
 
@@ -338,63 +393,39 @@ pub(crate) fn handle_pointermove<F: FnMut(DomEvent)>(
         return changed;
     }
 
-    let node = &mut doc.nodes[target];
-    let Some(el) = node.data.downcast_element_mut() else {
+    let (is_element, is_disabled, is_text_input) = doc.nodes[target]
+        .data
+        .downcast_element()
+        .map_or((false, false, false), |el| {
+            (
+                true,
+                el.is_disabled(),
+                matches!(el.special_data, SpecialElementData::TextInput(_)),
+            )
+        });
+
+    if !is_element {
         // Handle text selection extension for non-element nodes
         if buttons != MouseEventButtons::None
             && doc.drag_mode == DragMode::Selecting
-            && doc.extend_text_selection_to_point(x, y)
+            && doc.extend_text_selection_to_point(page_x, page_y)
         {
             changed = true;
         }
         return changed;
-    };
-
-    if el.is_disabled() {
+    }
+    if is_disabled {
         return changed;
     }
 
-    let final_layout = el.layout_data().final_layout;
-    if let SpecialElementData::TextInput(ref mut text_input_data) = el.special_data {
-        if buttons == MouseEventButtons::None {
-            return changed;
+    if is_text_input {
+        if buttons != MouseEventButtons::None && extend_text_input_selection(doc, target, hit) {
+            changed = true;
         }
-
-        let mut content_box_offset = taffy::Point {
-            x: final_layout.padding.left + final_layout.border.left,
-            y: final_layout.padding.top + final_layout.border.top,
-        };
-        if !text_input_data.is_multiline {
-            let layout = text_input_data.editor.try_layout().unwrap();
-            let content_box_height = final_layout.content_box_height();
-            let input_height = layout.height() / layout.scale();
-            let y_offset = ((content_box_height - input_height) / 2.0).max(0.0);
-
-            content_box_offset.y += y_offset;
-        }
-
-        // Account for the input's scroll offset (stored in CSS pixels, scaled here to device
-        // pixels) when mapping the pointer location into the text content's coordinate space.
-        let scroll_offset = text_input_data.scroll_offset as f64 * doc.viewport.scale_f64();
-        let (scroll_x, scroll_y) = if text_input_data.is_multiline {
-            (0.0, scroll_offset)
-        } else {
-            (scroll_offset, 0.0)
-        };
-
-        let x = (hit.x - content_box_offset.x) as f64 * doc.viewport.scale_f64() + scroll_x;
-        let y = (hit.y - content_box_offset.y) as f64 * doc.viewport.scale_f64() + scroll_y;
-
-        text_input_data
-            .editor
-            .driver(&mut doc.font_ctx.lock().unwrap(), &mut doc.layout_ctx)
-            .extend_selection_to_point(x as f32, y as f32);
-
-        changed = true;
     } else if event.is_mouse()
         && buttons != MouseEventButtons::None
         && doc.drag_mode == DragMode::Selecting
-        && doc.extend_text_selection_to_point(x, y)
+        && doc.extend_text_selection_to_point(page_x, page_y)
     {
         changed = true;
     }
@@ -402,11 +433,66 @@ pub(crate) fn handle_pointermove<F: FnMut(DomEvent)>(
     changed
 }
 
+enum ClickTarget {
+    TextInput {
+        content_box_offset: taffy::Point<f32>,
+        /// Scroll offset of the input along each axis, in scaled (device) pixels.
+        scroll: taffy::Point<f64>,
+    },
+    Disabled,
+    SelectableText,
+}
+
+fn classify_click_target(doc: &BaseDocument, actual_target: NodeId) -> ClickTarget {
+    let node = &doc.nodes[actual_target];
+    match node.data.downcast_element() {
+        Some(el) if el.is_disabled() => ClickTarget::Disabled,
+        Some(el) => {
+            if let SpecialElementData::TextInput(ref text_input_data) = el.special_data {
+                let mut content_box_offset = taffy::Point {
+                    x: node.final_layout().padding.left + node.final_layout().border.left,
+                    y: node.final_layout().padding.top + node.final_layout().border.top,
+                };
+                if !text_input_data.is_multiline
+                    && let Some(layout) = text_input_data.editor.try_layout()
+                {
+                    let content_box_height = node.final_layout().content_box_height();
+                    let input_height = layout.height() / layout.scale();
+                    let y_offset = ((content_box_height - input_height) / 2.0).max(0.0);
+                    content_box_offset.y += y_offset;
+                }
+                // `scroll_offset` is stored in CSS pixels; scale it to device pixels to
+                // match the editor's coordinate space.
+                let scroll_offset =
+                    f64::from(text_input_data.scroll_offset) * doc.viewport.scale_f64();
+                let scroll = if text_input_data.is_multiline {
+                    taffy::Point {
+                        x: 0.0,
+                        y: scroll_offset,
+                    }
+                } else {
+                    taffy::Point {
+                        x: scroll_offset,
+                        y: 0.0,
+                    }
+                };
+                ClickTarget::TextInput {
+                    content_box_offset,
+                    scroll,
+                }
+            } else {
+                ClickTarget::SelectableText
+            }
+        }
+        None => ClickTarget::SelectableText,
+    }
+}
+
 pub(crate) fn handle_pointerdown(
     doc: &mut BaseDocument,
     _target: NodeId,
-    x: f32,
-    y: f32,
+    page_x: f32,
+    page_y: f32,
     button: MouseEventButton,
     mods: Modifiers,
     dispatch_event: &mut dyn FnMut(DomEvent),
@@ -416,10 +502,9 @@ pub(crate) fn handle_pointerdown(
     // TODO: For text inputs, only increment click count if click maps to the same/similar caret position
     doc.click_count = if doc
         .last_mousedown_time
-        .map(|t| t.elapsed() < Duration::from_millis(500))
-        .unwrap_or(false)
-        && (doc.mousedown_position.x - x).abs() <= 2.0
-        && (doc.mousedown_position.y - y).abs() <= 2.0
+        .is_some_and(|time| time.elapsed() < Duration::from_millis(500))
+        && (doc.mousedown_position.x - page_x).abs() <= 2.0
+        && (doc.mousedown_position.y - page_y).abs() <= 2.0
     {
         doc.click_count + 1
     } else {
@@ -428,12 +513,15 @@ pub(crate) fn handle_pointerdown(
 
     // Update mousedown tracking for next click and selection drag detection
     doc.last_mousedown_time = Some(Instant::now());
-    doc.mousedown_position = taffy::Point { x, y };
+    doc.mousedown_position = taffy::Point {
+        x: page_x,
+        y: page_y,
+    };
     doc.drag_mode = DragMode::None;
     doc.scroll_animation = ScrollAnimationState::None;
-    doc.dismiss_select_popup_outside(x, y);
+    doc.dismiss_select_popup_outside(page_x, page_y);
 
-    let Some(hit) = doc.hit(x, y) else {
+    let Some(hit) = doc.hit(page_x, page_y) else {
         // Clear text selection when clicking outside any element
         doc.clear_text_selection();
         return;
@@ -443,9 +531,9 @@ pub(crate) fn handle_pointerdown(
     // are not dispatched to the page (matching native scrollbars). A
     // faded-out thumb doesn't capture: the click goes to the content.
     if button == MouseEventButton::Main {
-        let control = doc.hit_with_control(x, y).1;
+        let control = doc.hit_with_control(page_x, page_y).1;
         if let Some(node_id) = control.and_then(crate::node::OverflowControl::resizer) {
-            start_resize(doc, node_id, x, y);
+            start_resize(doc, node_id, page_x, page_y);
             return;
         }
         if let Some(scrollbar) = control.and_then(crate::node::OverflowControl::scrollbar)
@@ -454,8 +542,8 @@ pub(crate) fn handle_pointerdown(
             doc.drag_mode = DragMode::ScrollbarDrag(ScrollbarDragState {
                 scrollbar,
                 last_pos: match scrollbar.axis {
-                    AbsoluteAxis::Horizontal => x,
-                    AbsoluteAxis::Vertical => y,
+                    AbsoluteAxis::Horizontal => page_x,
+                    AbsoluteAxis::Vertical => page_y,
                 },
             });
             doc.shell_provider.request_redraw();
@@ -469,7 +557,7 @@ pub(crate) fn handle_pointerdown(
             .is_some_and(|el| el.is_range_input() && !el.is_disabled())
     {
         doc.clear_text_selection();
-        doc.start_range_drag(hit.node_id, x, dispatch_event);
+        doc.start_range_drag(hit.node_id, page_x, dispatch_event);
         return;
     }
 
@@ -478,66 +566,11 @@ pub(crate) fn handle_pointerdown(
     // but not DOM children), so we use the hit result for text selection.
     let actual_target = hit.node_id;
 
-    // Check what kind of element we're dealing with and extract needed info
-    enum ClickTarget {
-        TextInput {
-            content_box_offset: taffy::Point<f32>,
-            /// Scroll offset of the input along each axis, in scaled (device) pixels.
-            scroll: taffy::Point<f64>,
-        },
-        Disabled,
-        SelectableText,
-    }
-
-    let click_target = {
-        let node = &doc.nodes[actual_target];
-        match node.data.downcast_element() {
-            Some(el) if el.is_disabled() => ClickTarget::Disabled,
-            Some(el) => {
-                if let SpecialElementData::TextInput(ref text_input_data) = el.special_data {
-                    let mut content_box_offset = taffy::Point {
-                        x: node.final_layout().padding.left + node.final_layout().border.left,
-                        y: node.final_layout().padding.top + node.final_layout().border.top,
-                    };
-                    if !text_input_data.is_multiline {
-                        let layout = text_input_data.editor.try_layout().unwrap();
-                        let content_box_height = node.final_layout().content_box_height();
-                        let input_height = layout.height() / layout.scale();
-                        let y_offset = ((content_box_height - input_height) / 2.0).max(0.0);
-                        content_box_offset.y += y_offset;
-                    }
-                    // `scroll_offset` is stored in CSS pixels; scale it to device pixels to
-                    // match the editor's coordinate space.
-                    let scroll_offset =
-                        text_input_data.scroll_offset as f64 * doc.viewport.scale_f64();
-                    let scroll = if text_input_data.is_multiline {
-                        taffy::Point {
-                            x: 0.0,
-                            y: scroll_offset,
-                        }
-                    } else {
-                        taffy::Point {
-                            x: scroll_offset,
-                            y: 0.0,
-                        }
-                    };
-                    ClickTarget::TextInput {
-                        content_box_offset,
-                        scroll,
-                    }
-                } else {
-                    ClickTarget::SelectableText
-                }
-            }
-            None => ClickTarget::SelectableText,
-        }
-    };
-
-    match click_target {
+    match classify_click_target(doc, actual_target) {
         ClickTarget::Disabled => (),
         ClickTarget::SelectableText => {
             // Handle text selection for non-input elements
-            if let Some((inline_root_id, byte_offset)) = doc.find_text_position(x, y) {
+            if let Some((inline_root_id, byte_offset)) = doc.find_text_position(page_x, page_y) {
                 doc.set_text_selection(inline_root_id, byte_offset, inline_root_id, byte_offset);
                 doc.shell_provider.request_redraw();
             } else {
@@ -548,46 +581,62 @@ pub(crate) fn handle_pointerdown(
             content_box_offset,
             scroll,
         } => {
-            // Clear general text selection when focusing a text input
-            doc.clear_text_selection();
-
-            let tx = (hit.x - content_box_offset.x) as f64 * doc.viewport.scale_f64() + scroll.x;
-            let ty = (hit.y - content_box_offset.y) as f64 * doc.viewport.scale_f64() + scroll.y;
-
-            // Now get mutable access to the text input
-            let click_count = doc.click_count;
-            let node = &mut doc.nodes[actual_target];
-            let el = node.data.downcast_element_mut().unwrap();
-            if let SpecialElementData::TextInput(ref mut text_input_data) = el.special_data {
-                let mut font_ctx = doc.font_ctx.lock().unwrap();
-                let mut driver = text_input_data
-                    .editor
-                    .driver(&mut font_ctx, &mut doc.layout_ctx);
-
-                match click_count {
-                    1 => {
-                        if mods.shift() {
-                            driver.shift_click_extension(tx as f32, ty as f32);
-                        } else {
-                            driver.move_to_point(tx as f32, ty as f32);
-                        }
-                    }
-                    2 => driver.select_word_at_point(tx as f32, ty as f32),
-                    _ => driver.select_hard_line_at_point(tx as f32, ty as f32),
-                }
-
-                drop(font_ctx);
-            }
-
-            generate_focus_events(
-                doc,
-                &mut |doc| {
-                    doc.set_focus_to(hit.node_id);
-                },
-                dispatch_event,
-            );
+            focus_text_input_at_hit(doc, hit, content_box_offset, scroll, mods, dispatch_event);
         }
     }
+}
+
+fn focus_text_input_at_hit(
+    doc: &mut BaseDocument,
+    hit: HitResult,
+    content_box_offset: taffy::Point<f32>,
+    scroll: taffy::Point<f64>,
+    mods: Modifiers,
+    dispatch_event: &mut dyn FnMut(DomEvent),
+) {
+    // Clear general text selection when focusing a text input
+    doc.clear_text_selection();
+
+    let tx = f64::from(hit.x - content_box_offset.x) * doc.viewport.scale_f64() + scroll.x;
+    let ty = f64::from(hit.y - content_box_offset.y) * doc.viewport.scale_f64() + scroll.y;
+    let target_x = super::f64_to_f32(tx);
+    let target_y = super::f64_to_f32(ty);
+
+    // Now get mutable access to the text input
+    let click_count = doc.click_count;
+    if let Some(el) = doc.nodes[hit.node_id].data.downcast_element_mut()
+        && let SpecialElementData::TextInput(ref mut text_input_data) = el.special_data
+    {
+        let mut font_ctx = doc
+            .font_ctx
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut driver = text_input_data
+            .editor
+            .driver(&mut font_ctx, &mut doc.layout_ctx);
+
+        match click_count {
+            1 => {
+                if mods.shift() {
+                    driver.shift_click_extension(target_x, target_y);
+                } else {
+                    driver.move_to_point(target_x, target_y);
+                }
+            }
+            2 => driver.select_word_at_point(target_x, target_y),
+            _ => driver.select_hard_line_at_point(target_x, target_y),
+        }
+
+        drop(font_ctx);
+    }
+
+    generate_focus_events(
+        doc,
+        &mut |doc| {
+            doc.set_focus_to(hit.node_id);
+        },
+        dispatch_event,
+    );
 }
 
 pub(crate) fn handle_pointerup<F: FnMut(DomEvent)>(
@@ -597,13 +646,15 @@ pub(crate) fn handle_pointerup<F: FnMut(DomEvent)>(
     mut dispatch_event: F,
 ) {
     if doc.devtools().highlight_hover {
-        let mut node = doc.get_node(target).unwrap();
-        if event.button == MouseEventButton::Secondary {
-            if let Some(parent_id) = node.layout_parent.get() {
-                node = doc.get_node(parent_id).unwrap();
+        if let Some(mut node) = doc.get_node(target) {
+            if event.button == MouseEventButton::Secondary
+                && let Some(parent_id) = node.layout_parent.get()
+                && let Some(parent) = doc.get_node(parent_id)
+            {
+                node = parent;
             }
+            doc.debug_log_node(node.id);
         }
-        doc.debug_log_node(node.id);
         doc.devtools_mut().highlight_hover = false;
         return;
     }
@@ -630,16 +681,13 @@ pub(crate) fn handle_pointerup<F: FnMut(DomEvent)>(
         doc.shell_provider.request_redraw();
     }
 
-    let time_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as u64;
+    let time_ms = now_millis();
 
-    if let DragMode::Panning(state) = &drag_mode {
-        if let Some(fling) = state.generate_fling(time_ms) {
-            doc.scroll_animation = ScrollAnimationState::Fling(fling);
-            doc.shell_provider.request_redraw();
-        }
+    if let DragMode::Panning(state) = &drag_mode
+        && let Some(fling) = state.generate_fling(time_ms)
+    {
+        doc.scroll_animation = ScrollAnimationState::Fling(fling);
+        doc.shell_provider.request_redraw();
     }
 
     // Dispatch a click event
@@ -656,6 +704,216 @@ pub(crate) fn handle_pointerup<F: FnMut(DomEvent)>(
     }
 }
 
+fn handle_checkbox_click(
+    doc: &mut BaseDocument,
+    node_id: NodeId,
+    dispatch_event: &mut dyn FnMut(DomEvent),
+) {
+    let mut is_checked = false;
+    doc.snapshot_node_and(node_id, ElementState::CHECKED, |node| {
+        if let Some(el) = node.element_data_mut() {
+            is_checked = BaseDocument::toggle_checkbox(el);
+        }
+        node.mark_ancestors_dirty();
+    });
+    let value = is_checked.to_string();
+    dispatch_event(DomEvent::new(
+        node_id,
+        DomEventData::Input(PageframeInputEvent { value }),
+    ));
+    generate_focus_events(
+        doc,
+        &mut |doc| {
+            doc.set_focus_to(node_id);
+        },
+        dispatch_event,
+    );
+}
+
+fn handle_radio_click(
+    doc: &mut BaseDocument,
+    node_id: NodeId,
+    radio_set: Option<String>,
+    has_checkbox_data: bool,
+    dispatch_event: &mut dyn FnMut(DomEvent),
+) {
+    if let Some(radio_set) = radio_set {
+        BaseDocument::toggle_radio(doc, radio_set, node_id);
+    } else if has_checkbox_data {
+        doc.snapshot_node_and(node_id, ElementState::CHECKED, |node| {
+            if let Some(el) = node.element_data_mut() {
+                el.set_checkbox_input_checked(true);
+            }
+            node.mark_ancestors_dirty();
+        });
+    }
+    let value = String::from("true");
+    dispatch_event(DomEvent::new(
+        node_id,
+        DomEventData::Input(PageframeInputEvent { value }),
+    ));
+    generate_focus_events(
+        doc,
+        &mut |doc| {
+            doc.set_focus_to(node_id);
+        },
+        dispatch_event,
+    );
+}
+
+fn handle_element_click(
+    doc: &mut BaseDocument,
+    node_id: NodeId,
+    event: &PageframePointerEvent,
+    dispatch_event: &mut dyn FnMut(DomEvent),
+) -> bool {
+    let Some(el) = doc.nodes[node_id].data.downcast_element_mut() else {
+        return false;
+    };
+
+    if el.is_disabled() || matches!(el.special_data, SpecialElementData::TextInput(_)) {
+        return true;
+    }
+
+    match el.name.local {
+        local_name!("select") => {
+            generate_focus_events(
+                doc,
+                &mut |doc| {
+                    doc.set_focus_to(node_id);
+                },
+                dispatch_event,
+            );
+            doc.click_select(node_id, event.page_x(), event.page_y(), dispatch_event);
+            return true;
+        }
+        local_name!("input") if el.input_type().as_deref() == Some("checkbox") => {
+            handle_checkbox_click(doc, node_id, dispatch_event);
+            return true;
+        }
+        local_name!("input") if el.input_type().as_deref() == Some("radio") => {
+            let radio_set = el.attr(local_name!("name")).map(str::to_string);
+            let has_checkbox_data = el.checkbox_input_checked().is_some();
+            handle_radio_click(doc, node_id, radio_set, has_checkbox_data, dispatch_event);
+            return true;
+        }
+        local_name!("summary") => {
+            // Activating the first <summary> of a <details> element toggles
+            // the details' `open` attribute (expand/collapse).
+            if let Some(parent_id) = doc.nodes[node_id].parent {
+                let parent = &doc.nodes[parent_id];
+                let is_first_summary = parent
+                    .data
+                    .is_element_with_tag_name(&local_name!("details"))
+                    && parent.children.iter().copied().find(|&child_id| {
+                        doc.nodes[child_id]
+                            .data
+                            .is_element_with_tag_name(&local_name!("summary"))
+                    }) == Some(node_id);
+
+                if is_first_summary {
+                    doc.toggle_details_open(parent_id);
+                    generate_focus_events(
+                        doc,
+                        &mut |doc| {
+                            doc.set_focus_to(node_id);
+                        },
+                        dispatch_event,
+                    );
+                    return true;
+                }
+            }
+        }
+        local_name!("label") => {
+            // Clicking labels triggers click, and possibly input event, of associated input
+            if let Some(target_node_id) = doc.label_bound_input_element(node_id).map(|node| node.id)
+                && let Some(target_node) = doc.get_node_mut(target_node_id)
+            {
+                let syn_event = target_node.synthetic_click_event_data(event.mods);
+                handle_click(doc, target_node_id, &syn_event, dispatch_event);
+                return true;
+            }
+        }
+        local_name!("a") => {
+            if let Some(href) = el.attr(local_name!("href")).map(str::to_string) {
+                if let Some(url) = doc.url.resolve_relative(&href) {
+                    // If the link only differs from the current document URL by its
+                    // fragment (this includes links whose href is just `#fragment`),
+                    // perform in-page fragment navigation (scrolling) instead of a
+                    // full navigation.
+                    if url.fragment().is_some() && doc.url.is_same_document(&url) {
+                        doc.scroll_to_fragment(url.fragment().unwrap_or_default());
+                    } else {
+                        doc.navigation_provider.navigate_to(NavigationOptions::new(
+                            url,
+                            None,
+                            doc.id(),
+                        ));
+                    }
+                } else {
+                    #[cfg(feature = "tracing")]
+                    tracing::warn!("{href} is not parseable as a url. : {:?}", *doc.url);
+                }
+                return true;
+            }
+            #[cfg(feature = "tracing")]
+            tracing::info!("Clicked link without href: {:?}", el.attrs());
+        }
+        local_name!("input") | local_name!("button")
+            if el.is_submit_button() || el.input_type().as_deref() == Some("submit") =>
+        {
+            if let Some(form_owner) = doc.controls_to_form.get(&node_id) {
+                doc.submit_form(*form_owner, node_id);
+            }
+        }
+        #[cfg(feature = "file-input")]
+        local_name!("input") if el.input_type().as_deref() == Some("file") => {
+            handle_file_input_click(doc, node_id);
+        }
+        _ => {}
+    }
+
+    false
+}
+
+#[cfg(feature = "file-input")]
+fn handle_file_input_click(doc: &mut BaseDocument, node_id: NodeId) {
+    use crate::qual_name;
+
+    let Some(el) = doc.nodes[node_id].data.downcast_element_mut() else {
+        return;
+    };
+    let multiple = el.attr(local_name!("multiple")).is_some();
+    // TODO: Handle accept attribute https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Attributes/accept by passing an appropriate filter
+    let files = doc.shell_provider.open_file_dialog(multiple, None);
+
+    if let Some(file) = files.first() {
+        el.attrs
+            .set(qual_name!("value", html), &file.to_string_lossy());
+    }
+    let text_content = match files.as_slice() {
+        [] => "No Files Selected".to_string(),
+        [file] => file
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string(),
+        many => format!("{} Files Selected", many.len()),
+    };
+
+    if files.is_empty() {
+        el.special_data = SpecialElementData::None;
+    } else {
+        el.special_data = SpecialElementData::FileInput(files.into());
+    }
+    let child_label_id = doc.nodes[node_id].children[1];
+    let child_text_id = doc.nodes[child_label_id].children[0];
+    let text_data = doc.nodes[child_text_id]
+        .text_data_mut()
+        .expect("Text data not found");
+    text_data.content = text_content;
+}
+
 pub(crate) fn handle_click(
     doc: &mut BaseDocument,
     target: NodeId,
@@ -665,217 +923,27 @@ pub(crate) fn handle_click(
     let double_click_event = event.clone();
 
     let mut maybe_node_id = Some(target);
-    let matched = 'matched: {
-        while let Some(node_id) = maybe_node_id {
-            let toggle = event.mods.contains(crate::util::ACTION_MOD);
-            if let Some(select) = doc.click_list_option(node_id, toggle, dispatch_event) {
-                generate_focus_events(
-                    doc,
-                    &mut |doc| {
-                        doc.set_focus_to(select);
-                    },
-                    dispatch_event,
-                );
-                break 'matched true;
-            }
-            let maybe_element = {
-                let node = &mut doc.nodes[node_id];
-                node.data.downcast_element_mut()
-            };
-
-            let Some(el) = maybe_element else {
-                maybe_node_id = doc.nodes[node_id].parent;
-                continue;
-            };
-
-            if el.is_disabled() {
-                break 'matched true;
-            }
-
-            if let SpecialElementData::TextInput(_) = el.special_data {
-                break 'matched true;
-            }
-
-            match el.name.local {
-                local_name!("select") => {
-                    generate_focus_events(
-                        doc,
-                        &mut |doc| {
-                            doc.set_focus_to(node_id);
-                        },
-                        dispatch_event,
-                    );
-                    doc.click_select(node_id, event.page_x(), event.page_y(), dispatch_event);
-                    break 'matched true;
-                }
-                local_name!("input") if el.input_type().as_deref() == Some("checkbox") => {
-                    let mut is_checked = false;
-                    doc.snapshot_node_and(node_id, ElementState::CHECKED, |node| {
-                        if let Some(el) = node.element_data_mut() {
-                            is_checked = BaseDocument::toggle_checkbox(el);
-                        }
-                        node.mark_ancestors_dirty();
-                    });
-                    let value = is_checked.to_string();
-                    dispatch_event(DomEvent::new(
-                        node_id,
-                        DomEventData::Input(PageframeInputEvent { value }),
-                    ));
-                    generate_focus_events(
-                        doc,
-                        &mut |doc| {
-                            doc.set_focus_to(node_id);
-                        },
-                        dispatch_event,
-                    );
-                    break 'matched true;
-                }
-                local_name!("input") if el.input_type().as_deref() == Some("radio") => {
-                    if let Some(radio_set) = el.attr(local_name!("name")).map(str::to_string) {
-                        BaseDocument::toggle_radio(doc, radio_set, node_id);
-                    } else if el.checkbox_input_checked().is_some() {
-                        doc.snapshot_node_and(node_id, ElementState::CHECKED, |node| {
-                            if let Some(el) = node.element_data_mut() {
-                                el.set_checkbox_input_checked(true);
-                            }
-                            node.mark_ancestors_dirty();
-                        });
-                    }
-
-                    // TODO: make input event conditional on value actually changing
-                    let value = String::from("true");
-                    dispatch_event(DomEvent::new(
-                        node_id,
-                        DomEventData::Input(PageframeInputEvent { value }),
-                    ));
-
-                    generate_focus_events(
-                        doc,
-                        &mut |doc| {
-                            doc.set_focus_to(node_id);
-                        },
-                        dispatch_event,
-                    );
-
-                    break 'matched true;
-                }
-                // Activating the first <summary> of a <details> element toggles
-                // the details' `open` attribute (expand/collapse).
-                local_name!("summary") => {
-                    if let Some(parent_id) = doc.nodes[node_id].parent {
-                        let parent = &doc.nodes[parent_id];
-                        let is_first_summary = parent
-                            .data
-                            .is_element_with_tag_name(&local_name!("details"))
-                            && parent.children.iter().copied().find(|&child_id| {
-                                doc.nodes[child_id]
-                                    .data
-                                    .is_element_with_tag_name(&local_name!("summary"))
-                            }) == Some(node_id);
-
-                        if is_first_summary {
-                            doc.toggle_details_open(parent_id);
-                            generate_focus_events(
-                                doc,
-                                &mut |doc| {
-                                    doc.set_focus_to(node_id);
-                                },
-                                dispatch_event,
-                            );
-                            break 'matched true;
-                        }
-                    }
-                }
-                // Clicking labels triggers click, and possibly input event, of associated input
-                local_name!("label") => {
-                    if let Some(target_node_id) =
-                        doc.label_bound_input_element(node_id).map(|n| n.id)
-                    {
-                        // Apply default click event action for target node
-                        let target_node = doc.get_node_mut(target_node_id).unwrap();
-                        let syn_event = target_node.synthetic_click_event_data(event.mods);
-                        handle_click(doc, target_node_id, &syn_event, dispatch_event);
-                        break 'matched true;
-                    }
-                }
-                local_name!("a") => {
-                    if let Some(href) = el.attr(local_name!("href")).map(str::to_string) {
-                        if let Some(url) = doc.url.resolve_relative(&href) {
-                            // If the link only differs from the current document URL by its
-                            // fragment (this includes links whose href is just `#fragment`),
-                            // perform in-page fragment navigation (scrolling) instead of a
-                            // full navigation.
-                            if url.fragment().is_some() && doc.url.is_same_document(&url) {
-                                doc.scroll_to_fragment(url.fragment().unwrap_or_default());
-                            } else {
-                                doc.navigation_provider.navigate_to(NavigationOptions::new(
-                                    url,
-                                    None,
-                                    doc.id(),
-                                ));
-                            }
-                        } else {
-                            #[cfg(feature = "tracing")]
-                            tracing::warn!("{href} is not parseable as a url. : {:?}", *doc.url);
-                        }
-                        break 'matched true;
-                    } else {
-                        #[cfg(feature = "tracing")]
-                        tracing::info!("Clicked link without href: {:?}", el.attrs());
-                    }
-                }
-                local_name!("input") | local_name!("button")
-                    if el.is_submit_button() || el.input_type().as_deref() == Some("submit") =>
-                {
-                    if let Some(form_owner) = doc.controls_to_form.get(&node_id) {
-                        doc.submit_form(*form_owner, node_id);
-                    }
-                }
-                #[cfg(feature = "file-input")]
-                local_name!("input") if el.input_type().as_deref() == Some("file") => {
-                    use crate::qual_name;
-                    //TODO: Handle accept attribute https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Attributes/accept by passing an appropriate filter
-                    let multiple = el.attr(local_name!("multiple")).is_some();
-                    let files = doc.shell_provider.open_file_dialog(multiple, None);
-
-                    if let Some(file) = files.first() {
-                        el.attrs
-                            .set(qual_name!("value", html), &file.to_string_lossy());
-                    }
-                    let text_content = match files.len() {
-                        0 => "No Files Selected".to_string(),
-                        1 => files
-                            .first()
-                            .unwrap()
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .to_string(),
-                        x => format!("{x} Files Selected"),
-                    };
-
-                    if files.is_empty() {
-                        el.special_data = SpecialElementData::None;
-                    } else {
-                        el.special_data = SpecialElementData::FileInput(files.into())
-                    }
-                    let child_label_id = doc.nodes[node_id].children[1];
-                    let child_text_id = doc.nodes[child_label_id].children[0];
-                    let text_data = doc.nodes[child_text_id]
-                        .text_data_mut()
-                        .expect("Text data not found");
-                    text_data.content = text_content;
-                }
-                _ => {}
-            }
-
-            // No match. Recurse up to parent.
-            maybe_node_id = doc.nodes[node_id].parent;
+    let mut matched = false;
+    while let Some(node_id) = maybe_node_id {
+        let toggle = event.mods.contains(crate::util::ACTION_MOD);
+        if let Some(select) = doc.click_list_option(node_id, toggle, dispatch_event) {
+            generate_focus_events(
+                doc,
+                &mut |doc| {
+                    doc.set_focus_to(select);
+                },
+                dispatch_event,
+            );
+            matched = true;
+            break;
         }
-
-        // Didn't match anything
-        false
-    };
+        if handle_element_click(doc, node_id, event, dispatch_event) {
+            matched = true;
+            break;
+        }
+        // No match. Recurse up to parent.
+        maybe_node_id = doc.nodes[node_id].parent;
+    }
 
     // If nothing is matched then clear focus
     if !matched && !doc.has_focus_in_modal() {
@@ -895,12 +963,12 @@ pub(crate) fn handle_click(
 pub(crate) fn handle_wheel<F: FnMut(DomEvent)>(
     doc: &mut BaseDocument,
     _: NodeId,
-    event: PageframeWheelEvent,
+    event: &PageframeWheelEvent,
     mut dispatch_event: F,
 ) {
     let (scroll_x, scroll_y) = match event.delta {
-        PageframeWheelDelta::Lines(x, y) => (x * 20.0, y * 20.0),
-        PageframeWheelDelta::Pixels(x, y) => (x, y),
+        PageframeWheelDelta::Lines(dx, dy) => (dx * 20.0, dy * 20.0),
+        PageframeWheelDelta::Pixels(dx, dy) => (dx, dy),
     };
     let rows = if scroll_y > 0.0 { -3 } else { 3 };
     if scroll_y != 0.0 && doc.scroll_select_popup(event.page_x(), event.page_y(), rows) {
@@ -918,14 +986,14 @@ pub(crate) fn handle_wheel<F: FnMut(DomEvent)>(
     }
 }
 
-fn resize_local(doc: &BaseDocument, node_id: NodeId, x: f32, y: f32) -> (f64, f64) {
+fn resize_local(doc: &BaseDocument, node_id: NodeId, page_x: f32, page_y: f32) -> (f64, f64) {
     let node = &doc.nodes[node_id];
     let scroll = node.scroll_offset();
     let origin = node.absolute_position(0.0, 0.0);
     let scale = doc.viewport().scale_f64();
     (
-        ((f64::from(x) - f64::from(origin.x) - scroll.x) * scale).floor(),
-        ((f64::from(y) - f64::from(origin.y) - scroll.y) * scale).floor(),
+        ((f64::from(page_x) - f64::from(origin.x) - scroll.x) * scale).floor(),
+        ((f64::from(page_y) - f64::from(origin.y) - scroll.y) * scale).floor(),
     )
 }
 
@@ -938,16 +1006,16 @@ fn device_size(doc: &BaseDocument, node_id: NodeId) -> (f64, f64) {
     )
 }
 
-fn start_resize(doc: &mut BaseDocument, node_id: NodeId, x: f32, y: f32) {
+fn start_resize(doc: &mut BaseDocument, node_id: NodeId, page_x: f32, page_y: f32) {
     doc.drag_mode = DragMode::Resize(ResizeDragState {
         node_id,
-        start: resize_local(doc, node_id, x, y),
+        start: resize_local(doc, node_id, page_x, page_y),
         start_size: device_size(doc, node_id),
     });
     doc.update_cursor();
 }
 
-fn resize_to(doc: &mut BaseDocument, state: ResizeDragState, x: f32, y: f32) -> bool {
+fn resize_to(doc: &mut BaseDocument, state: ResizeDragState, page_x: f32, page_y: f32) -> bool {
     use style::computed_values::box_sizing::T as BoxSizing;
     use style::values::computed::Resize;
     let node_id = state.node_id;
@@ -986,7 +1054,7 @@ fn resize_to(doc: &mut BaseDocument, state: ResizeDragState, x: f32, y: f32) -> 
         layout.padding.top,
         layout.padding.bottom,
     ]);
-    let local = resize_local(doc, node_id, x, y);
+    let local = resize_local(doc, node_id, page_x, page_y);
     let device_w = if on_left {
         device_size(doc, node_id).0 - local.0 + state.start.0
     } else {

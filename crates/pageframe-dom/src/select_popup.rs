@@ -32,6 +32,10 @@ struct Entry {
 }
 
 #[derive(Clone, Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "public popup row flags consumed by downstream paint crates"
+)]
 pub struct PopupRow {
     pub node: NodeId,
     pub label: String,
@@ -43,7 +47,9 @@ pub struct PopupRow {
 
 #[derive(Clone, Debug)]
 pub struct PopupLayout {
+    #[expect(clippy::min_ident_chars, reason = "public geometric coordinate field")]
     pub x: f64,
+    #[expect(clippy::min_ident_chars, reason = "public geometric coordinate field")]
     pub y: f64,
     pub width: f64,
     pub row_height: f64,
@@ -53,22 +59,26 @@ pub struct PopupLayout {
 }
 
 impl PopupLayout {
+    #[must_use]
     pub fn height(&self) -> f64 {
         count(self.rows.len()) * self.row_height + BORDER * 2.0
     }
 
-    fn contains(&self, x: f64, y: f64) -> bool {
-        x >= self.x && x < self.x + self.width && y >= self.y && y < self.y + self.height()
+    fn contains(&self, pos_x: f64, pos_y: f64) -> bool {
+        pos_x >= self.x
+            && pos_x < self.x + self.width
+            && pos_y >= self.y
+            && pos_y < self.y + self.height()
     }
 
-    fn row_at(&self, x: f64, y: f64) -> Option<&PopupRow> {
-        if !self.contains(x, y) {
+    fn row_at(&self, pos_x: f64, pos_y: f64) -> Option<&PopupRow> {
+        if !self.contains(pos_x, pos_y) {
             return None;
         }
         let mut top = self.y + BORDER;
         self.rows.iter().find(|_| {
             top += self.row_height;
-            y < top
+            pos_y < top
         })
     }
 }
@@ -199,7 +209,7 @@ impl BaseDocument {
         let row_height = (f64::from(font_size) * LINE_HEIGHT).round() + ROW_PADDING;
         let position = node.absolute_position(0.0, 0.0);
         let size = node.final_layout().size;
-        let (x, top) = (f64::from(position.x), f64::from(position.y));
+        let (left, top) = (f64::from(position.x), f64::from(position.y));
         let bottom = top + f64::from(size.height);
         let viewport = self.viewport();
         let scale = f64::from(viewport.scale());
@@ -229,7 +239,7 @@ impl BaseDocument {
             .collect();
         let height = count(rows.len()) * row_height + BORDER * 2.0;
         Some(PopupLayout {
-            x,
+            x: left,
             y: if goes_below { bottom } else { top - height },
             width: f64::from(size.width),
             row_height,
@@ -239,9 +249,9 @@ impl BaseDocument {
         })
     }
 
-    pub(crate) fn select_popup_hit(&self, x: f32, y: f32) -> Option<HitResult> {
+    pub(crate) fn select_popup_hit(&self, pos_x: f32, pos_y: f32) -> Option<HitResult> {
         let layout = self.select_popup_layout()?;
-        if !layout.contains(f64::from(x), f64::from(y)) {
+        if !layout.contains(f64::from(pos_x), f64::from(pos_y)) {
             return None;
         }
         let select = self.open_popup()?.select;
@@ -249,8 +259,8 @@ impl BaseDocument {
         Some(HitResult {
             node_id: select,
             is_text: false,
-            x: x - position.x,
-            y: y - position.y,
+            x: pos_x - position.x,
+            y: pos_y - position.y,
         })
     }
 
@@ -312,45 +322,45 @@ impl BaseDocument {
         self.show_popup(Some(popup));
     }
 
-    pub(crate) fn dismiss_select_popup_outside(&mut self, x: f32, y: f32) {
+    pub(crate) fn dismiss_select_popup_outside(&mut self, pos_x: f32, pos_y: f32) {
         let Some(popup) = self.open_popup() else {
             self.select_popup = None;
             return;
         };
-        let (x, y) = (f64::from(x), f64::from(y));
+        let (pos_x, pos_y) = (f64::from(pos_x), f64::from(pos_y));
         let over_popup = self
             .select_popup_layout()
-            .is_some_and(|layout| layout.contains(x, y));
+            .is_some_and(|layout| layout.contains(pos_x, pos_y));
         let node = &self.nodes[popup.select];
         let position = node.absolute_position(0.0, 0.0);
         let size = node.final_layout().size;
         let (left, top) = (f64::from(position.x), f64::from(position.y));
-        let over_select = x >= left
-            && x < left + f64::from(size.width)
-            && y >= top
-            && y < top + f64::from(size.height);
+        let over_select = pos_x >= left
+            && pos_x < left + f64::from(size.width)
+            && pos_y >= top
+            && pos_y < top + f64::from(size.height);
         if !over_popup && !over_select {
             self.close_select_popup();
         }
     }
 
-    pub(crate) fn hover_select_popup(&mut self, x: f32, y: f32) {
+    pub(crate) fn hover_select_popup(&mut self, pos_x: f32, pos_y: f32) {
         let Some(layout) = self.select_popup_layout() else {
             return;
         };
-        let row = layout.row_at(f64::from(x), f64::from(y));
+        let row = layout.row_at(f64::from(pos_x), f64::from(pos_y));
         if let Some(option) = row.filter(|row| !row.disabled).map(|row| row.node) {
             self.highlight(Some(option));
         }
     }
 
-    pub(crate) fn scroll_select_popup(&mut self, x: f32, y: f32, rows: isize) -> bool {
+    pub(crate) fn scroll_select_popup(&mut self, pos_x: f32, pos_y: f32, rows: isize) -> bool {
         let Some(mut popup) = self.open_popup() else {
             return false;
         };
         let over = self
             .select_popup_layout()
-            .is_some_and(|layout| layout.contains(f64::from(x), f64::from(y)));
+            .is_some_and(|layout| layout.contains(f64::from(pos_x), f64::from(pos_y)));
         if !over {
             return false;
         }
@@ -381,8 +391,8 @@ impl BaseDocument {
     pub(crate) fn click_select(
         &mut self,
         select: NodeId,
-        x: f32,
-        y: f32,
+        pos_x: f32,
+        pos_y: f32,
         dispatch_event: &mut dyn FnMut(DomEvent),
     ) {
         if self.select_is_list(select) {
@@ -393,8 +403,8 @@ impl BaseDocument {
             self.open_select_popup(select);
             return;
         };
-        let (x, y) = (f64::from(x), f64::from(y));
-        match layout.row_at(x, y) {
+        let (pos_x, pos_y) = (f64::from(pos_x), f64::from(pos_y));
+        match layout.row_at(pos_x, pos_y) {
             Some(row) if !row.disabled => {
                 let option = row.node;
                 self.commit_option(select, option, dispatch_event);

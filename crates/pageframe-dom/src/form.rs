@@ -12,7 +12,7 @@ use pageframe_traits::{
 };
 use std::fmt::Display;
 
-/// https://url.spec.whatwg.org/#default-encode-set
+/// <https://url.spec.whatwg.org/#default-encode-set>
 const DEFAULT_ENCODE_SET: percent_encoding::AsciiSet = percent_encoding::CONTROLS
     // Query Set
     .add(b' ')
@@ -115,29 +115,25 @@ impl BaseDocument {
 
         match (scheme, method) {
             ("http" | "https" | "data", FormMethod::Get) => {
-                let pairs = convert_to_list_of_name_value_pairs(entry);
+                let pairs = convert_to_list_of_name_value_pairs(&entry);
                 let mut query = String::new();
                 url::form_urlencoded::Serializer::new(&mut query).extend_pairs(pairs);
                 parsed_action.set_query(Some(&query));
             }
             ("http" | "https", FormMethod::Post) => post_resource = Body::Form(entry),
             ("mailto", FormMethod::Get) => {
-                let pairs = convert_to_list_of_name_value_pairs(entry);
+                let pairs = convert_to_list_of_name_value_pairs(&entry);
                 parsed_action.query_pairs_mut().extend_pairs(pairs);
             }
             ("mailto", FormMethod::Post) => {
-                let pairs = convert_to_list_of_name_value_pairs(entry);
-                let body = match enctype {
-                    RequestContentType::TextPlain => {
-                        let body = encode_text_plain(&pairs);
-                        percent_encoding::utf8_percent_encode(&body, &DEFAULT_ENCODE_SET)
-                            .to_string()
-                    }
-                    _ => {
-                        let mut body = String::new();
-                        url::form_urlencoded::Serializer::new(&mut body).extend_pairs(pairs);
-                        body
-                    }
+                let pairs = convert_to_list_of_name_value_pairs(&entry);
+                let body = if let RequestContentType::TextPlain = enctype {
+                    let body = encode_text_plain(&pairs);
+                    percent_encoding::utf8_percent_encode(&body, &DEFAULT_ENCODE_SET).to_string()
+                } else {
+                    let mut body = String::new();
+                    url::form_urlencoded::Serializer::new(&mut body).extend_pairs(pairs);
+                    body
                 };
                 let mut query = if let Some(query) = parsed_action.query() {
                     let mut query = query.to_string();
@@ -168,7 +164,7 @@ impl BaseDocument {
                 .set_document_resource(post_resource)
                 .set_method(method);
 
-        self.navigation_provider.navigate_to(navigation_options)
+        self.navigation_provider.navigate_to(navigation_options);
     }
 }
 
@@ -180,26 +176,11 @@ impl BaseDocument {
 /// * `submitter_id` - ID of the element that triggered form submission
 ///
 /// # Returns
-/// Returns an EntryList containing all valid form control entries
+/// Returns an `EntryList` containing all valid form control entries
 ///
-/// https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#constructing-the-form-data-set
+/// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#constructing-the-form-data-set>
 fn construct_entry_list(doc: &BaseDocument, form_id: NodeId, submitter_id: NodeId) -> FormData {
     let mut entry_list = FormData::new();
-
-    let mut create_entry = |name: &str, value: EntryValue| {
-        entry_list.0.push(Entry {
-            name: name.to_string(),
-            value,
-        });
-    };
-
-    fn datalist_ancestor(doc: &BaseDocument, node_id: NodeId) -> bool {
-        AncestorTraverser::new(doc, node_id).any(|node_id| {
-            doc.nodes[node_id]
-                .data
-                .is_element_with_tag_name(&local_name!("datalist"))
-        })
-    }
 
     // For each element field in controls, in tree order:
     for control_id in TreeTraverser::new(doc) {
@@ -214,123 +195,143 @@ fn construct_entry_list(doc: &BaseDocument, form_id: NodeId, submitter_id: NodeI
         if doc
             .controls_to_form
             .get(&control_id)
-            .map(|owner_id| *owner_id != form_id)
-            .unwrap_or(true)
+            .is_none_or(|owner_id| *owner_id != form_id)
         {
             continue;
         }
 
-        let element_type = element.input_type();
-
-        //  If any of the following are true:
-        //   field has a datalist element ancestor;
-        //   field is disabled;
-        //   field is a button but it is not submitter;
-        //   field is an input element whose type attribute is in the Checkbox state and whose checkedness is false; or
-        //   field is an input element whose type attribute is in the Radio Button state and whose checkedness is false,
-        //  then continue.
-        if datalist_ancestor(doc, node.id)
-            || element.is_disabled()
-            || (element.name.local == local_name!("button") && node.id != submitter_id)
-            || element.name.local == local_name!("input")
-                && ((matches!(element_type.as_deref(), Some("checkbox" | "radio"))
-                    && !element.checkbox_input_checked().unwrap_or(false))
-                    || matches!(element_type.as_deref(), Some("submit" | "button")))
-        {
-            continue;
-        }
-
-        // If the field element is an input element whose type attribute is in the Image Button state, then:
-        if element_type.as_deref() == Some("image") {
-            // If the field element is not submitter, then continue.
-            if node.id != submitter_id {
-                continue;
-            }
-            // TODO: If the field element has a name attribute specified and its value is not the empty string, let name be that value followed by U+002E (.). Otherwise, let name be the empty string.
-            //   Let namex be the concatenation of name and U+0078 (x).
-            //   Let namey be the concatenation of name and U+0079 (y).
-            //   Let (x, y) be the selected coordinate.
-            //   Create an entry with namex and x, and append it to entry list.
-            //   Create an entry with namey and y, and append it to entry list.
-            //   Continue.
-            continue;
-        }
-
-        // TODO: If the field is a form-associated custom element,
-        //  then perform the entry construction algorithm given field and entry list,
-        //  then continue.
-
-        // If either the field element does not have a name attribute specified, or its name attribute's value is the empty string, then continue.
-        // Let name be the value of the field element's name attribute.
-        let Some(name) = element
-            .attr(local_name!("name"))
-            .filter(|str| !str.is_empty())
-        else {
-            continue;
-        };
-
-        if element.name.local == local_name!("select") {
-            for option in doc.selected_options(node.id) {
-                if !doc.option_is_disabled(option) {
-                    create_entry(name, doc.option_value(option).as_str().into());
-                }
-            }
-            continue;
-        }
-
-        // Otherwise, if the field element is an input element whose type attribute is in the Checkbox state or the Radio Button state, then:
-        if element.name.local == local_name!("input")
-            && matches!(element_type.as_deref(), Some("checkbox" | "radio"))
-        {
-            // If the field element has a value attribute specified, then let value be the value of that attribute; otherwise, let value be the string "on".
-            let value = element.attr(local_name!("value")).unwrap_or("on");
-            // Create an entry with name and value, and append it to entry list.
-            create_entry(name, value.into());
-            continue;
-        }
-        // Otherwise, if the field element is an input element whose type attribute is in the File Upload state, then:
-        #[cfg(feature = "file-input")]
-        if element.name.local == local_name!("input")
-            && matches!(element_type.as_deref(), Some("file"))
-        {
-            // If there are no selected files, then create an entry with name and a new File object with an empty name, application/octet-stream as type, and an empty body, and append it to entry list.
-            let Some(files) = element.file_data() else {
-                create_entry(name, EntryValue::EmptyFile);
-                continue;
-            };
-            if files.is_empty() {
-                create_entry(name, EntryValue::EmptyFile);
-            }
-            // Otherwise, for each file in selected files, create an entry with name and a File object representing the file, and append it to entry list.
-            else {
-                for path_buf in files.iter() {
-                    create_entry(name, path_buf.clone().into());
-                }
-            }
-            continue;
-        }
-        //Otherwise, if the field element is an input element whose type attribute is in the Hidden state and name is an ASCII case-insensitive match for "_charset_":
-        if element.name.local == local_name!("input")
-            && element_type.as_deref() == Some("hidden")
-            && name.eq_ignore_ascii_case("_charset_")
-        {
-            // Let charset be the name of encoding.
-            let charset = "UTF-8"; // TODO: Support multiple encodings.
-            // Create an entry with name and charset, and append it to entry list.
-            create_entry(name, charset.into());
-        }
-        // Otherwise, create an entry with name and the value of the field element, and append it to entry list.
-        else if let Some(text) = element.text_input_data() {
-            let value = match &text.password {
-                Some(password) => password.clone(),
-                None => text.editor.text().to_string(),
-            };
-            create_entry(name, value.as_str().into());
-        } else if let Some(value) = element.attr(local_name!("value")) {
-            create_entry(name, value.into());
-        }
+        append_control_entries(doc, node.id, element, submitter_id, &mut entry_list);
     }
     entry_list
+}
+
+fn datalist_ancestor(doc: &BaseDocument, node_id: NodeId) -> bool {
+    AncestorTraverser::new(doc, node_id).any(|ancestor_id| {
+        doc.nodes[ancestor_id]
+            .data
+            .is_element_with_tag_name(&local_name!("datalist"))
+    })
+}
+
+fn append_control_entries(
+    doc: &BaseDocument,
+    node_id: NodeId,
+    element: &ElementData,
+    submitter_id: NodeId,
+    entry_list: &mut FormData,
+) {
+    let mut create_entry = |name: &str, value: EntryValue| {
+        entry_list.0.push(Entry {
+            name: name.to_string(),
+            value,
+        });
+    };
+
+    let element_type = element.input_type();
+
+    // If any of the following are true:
+    //   field has a datalist element ancestor;
+    //   field is disabled;
+    //   field is a button but it is not submitter;
+    //   field is an input element whose type attribute is in the Checkbox state and whose checkedness is false; or
+    //   field is an input element whose type attribute is in the Radio Button state and whose checkedness is false,
+    // then continue.
+    if datalist_ancestor(doc, node_id)
+        || element.is_disabled()
+        || (element.name.local == local_name!("button") && node_id != submitter_id)
+        || element.name.local == local_name!("input")
+            && ((matches!(element_type.as_deref(), Some("checkbox" | "radio"))
+                && !element.checkbox_input_checked().unwrap_or(false))
+                || matches!(element_type.as_deref(), Some("submit" | "button")))
+    {
+        return;
+    }
+
+    // If the field element is an input element whose type attribute is in the Image Button state, then:
+    if element_type.as_deref() == Some("image") {
+        // If the field element is not submitter, then continue.
+        // TODO: If the field element has a name attribute specified and its value is not the empty string, let name be that value followed by U+002E (.). Otherwise, let name be the empty string.
+        //   Let namex be the concatenation of name and U+0078 (x).
+        //   Let namey be the concatenation of name and U+0079 (y).
+        //   Let (x, y) be the selected coordinate.
+        //   Create an entry with namex and x, and append it to entry list.
+        //   Create an entry with namey and y, and append it to entry list.
+        //   Continue.
+        return;
+    }
+
+    // TODO: If the field is a form-associated custom element,
+    //  then perform the entry construction algorithm given field and entry list,
+    //  then continue.
+
+    // If either the field element does not have a name attribute specified, or its name attribute's value is the empty string, then continue.
+    // Let name be the value of the field element's name attribute.
+    let Some(name) = element
+        .attr(local_name!("name"))
+        .filter(|str| !str.is_empty())
+    else {
+        return;
+    };
+
+    if element.name.local == local_name!("select") {
+        for option in doc.selected_options(node_id) {
+            if !doc.option_is_disabled(option) {
+                create_entry(name, doc.option_value(option).as_str().into());
+            }
+        }
+        return;
+    }
+
+    // Otherwise, if the field element is an input element whose type attribute is in the Checkbox state or the Radio Button state, then:
+    if element.name.local == local_name!("input")
+        && matches!(element_type.as_deref(), Some("checkbox" | "radio"))
+    {
+        // If the field element has a value attribute specified, then let value be the value of that attribute; otherwise, let value be the string "on".
+        // Create an entry with name and value, and append it to entry list.
+        let value = element.attr(local_name!("value")).unwrap_or("on");
+        create_entry(name, value.into());
+        return;
+    }
+
+    // Otherwise, if the field element is an input element whose type attribute is in the File Upload state, then:
+    #[cfg(feature = "file-input")]
+    if element.name.local == local_name!("input") && matches!(element_type.as_deref(), Some("file"))
+    {
+        // If there are no selected files, then create an entry with name and a new File object with an empty name, application/octet-stream as type, and an empty body, and append it to entry list.
+        // Otherwise, for each file in selected files, create an entry with name and a File object representing the file, and append it to entry list.
+        let Some(files) = element.file_data() else {
+            create_entry(name, EntryValue::EmptyFile);
+            return;
+        };
+        if files.is_empty() {
+            create_entry(name, EntryValue::EmptyFile);
+        } else {
+            for path_buf in files.iter() {
+                create_entry(name, path_buf.clone().into());
+            }
+        }
+        return;
+    }
+
+    // Otherwise, if the field element is an input element whose type attribute is in the Hidden state and name is an ASCII case-insensitive match for "_charset_":
+    if element.name.local == local_name!("input")
+        && element_type.as_deref() == Some("hidden")
+        && name.eq_ignore_ascii_case("_charset_")
+    {
+        // Let charset be the name of encoding.
+        // Create an entry with name and charset, and append it to entry list.
+        let charset = "UTF-8";
+        create_entry(name, charset.into());
+    } else if let Some(text) = element.text_input_data() {
+        // Otherwise, create an entry with name and the value of the field element, and append it to entry list.
+        let value = match &text.password {
+            Some(password) => password.clone(),
+            None => text.editor.text().to_string(),
+        };
+        create_entry(name, value.as_str().into());
+    } else if let Some(value) = element.attr(local_name!("value")) {
+        create_entry(name, value.into());
+    }
 }
 
 fn get_form_attr<'a>(
@@ -390,7 +391,7 @@ impl TryFrom<FormMethod> for Method {
 }
 /// Supported content types for HTTP requests
 #[derive(Debug, Clone)]
-pub enum RequestContentType {
+pub(crate) enum RequestContentType {
     /// application/x-www-form-urlencoded
     FormUrlEncoded,
     /// multipart/form-data
@@ -422,8 +423,8 @@ impl Display for RequestContentType {
 }
 
 /// Converts the entry list to a vector of name-value pairs with normalized line endings
-/// https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#converting-an-entry-list-to-a-list-of-name-value-pairs
-fn convert_to_list_of_name_value_pairs(form_data: FormData) -> Vec<(String, String)> {
+/// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#converting-an-entry-list-to-a-list-of-name-value-pairs>
+fn convert_to_list_of_name_value_pairs(form_data: &FormData) -> Vec<(String, String)> {
     form_data
         .iter()
         .map(|Entry { name, value }| {
@@ -461,7 +462,7 @@ fn normalize_line_endings(input: &str) -> String {
 }
 
 /// Encodes form data as text/plain according to HTML spec given an slice of name-value pairs
-/// https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#text/plain-encoding-algorithm
+/// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#text/plain-encoding-algorithm>
 fn encode_text_plain<T: AsRef<str>, U: AsRef<str>>(input: &[(T, U)]) -> String {
     let mut out = String::new();
     for (name, value) in input {

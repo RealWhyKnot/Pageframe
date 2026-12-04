@@ -49,12 +49,11 @@ impl LayoutPassState<'_> {
             return inputs;
         };
         let axis = transfer.axis;
-        let size = match transfer.content_floor {
-            true => {
-                let content = self.measure_without_ratio(node_id, inputs, axis);
-                transfer.size.max(content.maybe_min(transfer.max))
-            }
-            false => transfer.size,
+        let size = if transfer.content_floor {
+            let content = self.measure_without_ratio(node_id, inputs, axis);
+            transfer.size.max(content.maybe_min(transfer.max))
+        } else {
+            transfer.size
         };
         let mut known_dimensions = inputs.known_dimensions;
         set(&mut known_dimensions, axis, Some(size));

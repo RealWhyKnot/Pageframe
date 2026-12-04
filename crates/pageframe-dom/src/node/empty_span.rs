@@ -18,6 +18,7 @@ pub(super) struct EmptySpan {
     follows_space: bool,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct EmptyLine<'a, 'l> {
     pub(super) index: usize,
     pub(super) line: &'a Line<'l, TextBrush>,
@@ -110,14 +111,14 @@ fn caret_x(layout: &Layout<TextBrush>, at: &EmptyLine<'_, '_>, span: &EmptySpan)
     for positioned in at.line.items() {
         match positioned {
             PositionedLayoutItem::GlyphRun(glyph_run) => {
-                let mut x = glyph_run.offset();
+                let mut cursor_x = glyph_run.offset();
                 for cluster in glyph_run.run().visual_clusters() {
                     let advance = cluster.advance();
                     let range = cluster.text_range();
                     let (lead, trail) = if cluster.is_rtl() {
-                        (x + advance, x)
+                        (cursor_x + advance, cursor_x)
                     } else {
-                        (x, x + advance)
+                        (cursor_x, cursor_x + advance)
                     };
                     if range.end == span.index {
                         upstream.get_or_insert(trail);
@@ -133,7 +134,7 @@ fn caret_x(layout: &Layout<TextBrush>, at: &EmptyLine<'_, '_>, span: &EmptySpan)
                             });
                         }
                     }
-                    x += advance;
+                    cursor_x += advance;
                 }
             }
             PositionedLayoutItem::InlineBox(inline_box) => {
@@ -160,15 +161,15 @@ fn caret_x(layout: &Layout<TextBrush>, at: &EmptyLine<'_, '_>, span: &EmptySpan)
         }
     }
     let metrics = at.line.metrics();
-    let x = space_after
+    let caret_pos = space_after
         .filter(|_| span.follows_space)
         .or(upstream)
         .or(downstream)
         .unwrap_or(metrics.inline_min_coord + metrics.offset);
-    if at.trim.is_hung(x, x) {
+    if at.trim.is_hung(caret_pos, caret_pos) {
         at.trim.hung_edge()
     } else {
-        x
+        caret_pos
     }
 }
 
@@ -211,8 +212,8 @@ impl Node {
             .filter(|empty| empty.line == Some(at.index))
             .map(|empty| caret_x(layout, &at, empty));
         let first = xs.next()?;
-        let edges = xs.fold((first, first), |(left, right), x| {
-            (left.min(x), right.max(x))
+        let edges = xs.fold((first, first), |(left, right), pos_x| {
+            (left.min(pos_x), right.max(pos_x))
         });
         let metrics = at.line.metrics();
         let mut baseline = metrics.baseline;
@@ -250,11 +251,16 @@ impl Node {
             - layout.padding.right
             - layout.border.left
             - layout.border.right;
-        let x = if is_flipped {
+        let pos_x = if is_flipped {
             width * geometry.scale
         } else {
             0.0
         };
-        Some(root.inline_item_rect(geometry, (x, x), (0.0, 0.0), self.inline_relative_shift()))
+        Some(root.inline_item_rect(
+            geometry,
+            (pos_x, pos_x),
+            (0.0, 0.0),
+            self.inline_relative_shift(),
+        ))
     }
 }

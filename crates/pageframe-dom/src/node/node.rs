@@ -56,45 +56,50 @@ bitflags! {
     #[derive(Clone, Copy, PartialEq)]
     pub struct NodeFlags: u32 {
         /// Whether the node is the root node of an Inline Formatting Context
-        const IS_INLINE_ROOT = 0b00000001;
+        const IS_INLINE_ROOT = 0b0000_0001;
         /// Whether the node is the root node of an Table formatting context
-        const IS_TABLE_ROOT = 0b00000010;
+        const IS_TABLE_ROOT = 0b0000_0010;
         /// Whether the node is "in the document" (~= has a parent and isn't a template node)
-        const IS_IN_DOCUMENT = 0b00000100;
+        const IS_IN_DOCUMENT = 0b0000_0100;
         /// Whether the node is an inline box whose in-flow content is block-level only
-        const IS_INLINE_WITH_ONLY_BLOCK_CHILDREN = 0b00001000;
-        const HOISTS_INLINE_LAYERS = 0b00010000;
-        const IN_TOP_LAYER = 0b00100000;
+        const IS_INLINE_WITH_ONLY_BLOCK_CHILDREN = 0b0000_1000;
+        const HOISTS_INLINE_LAYERS = 0b0001_0000;
+        const IN_TOP_LAYER = 0b0010_0000;
     }
 }
 
 impl NodeFlags {
-    #[inline(always)]
-    pub fn is_inline_root(&self) -> bool {
+    #[must_use]
+    #[inline]
+    pub fn is_inline_root(self) -> bool {
         self.contains(Self::IS_INLINE_ROOT)
     }
 
-    #[inline(always)]
-    pub fn is_table_root(&self) -> bool {
+    #[must_use]
+    #[inline]
+    pub fn is_table_root(self) -> bool {
         self.contains(Self::IS_TABLE_ROOT)
     }
 
-    #[inline(always)]
-    pub fn is_in_document(&self) -> bool {
+    #[must_use]
+    #[inline]
+    pub fn is_in_document(self) -> bool {
         self.contains(Self::IS_IN_DOCUMENT)
     }
 
-    #[inline(always)]
-    pub fn is_in_top_layer(&self) -> bool {
+    #[must_use]
+    #[inline]
+    pub fn is_in_top_layer(self) -> bool {
         self.contains(Self::IN_TOP_LAYER)
     }
 
-    #[inline(always)]
-    pub fn hoists_inline_layers(&self) -> bool {
+    #[must_use]
+    #[inline]
+    pub fn hoists_inline_layers(self) -> bool {
         self.contains(Self::HOISTS_INLINE_LAYERS)
     }
 
-    #[inline(always)]
+    #[inline]
     pub fn reset_construction_flags(&mut self) {
         self.remove(Self::IS_INLINE_ROOT);
         self.remove(Self::IS_TABLE_ROOT);
@@ -131,7 +136,7 @@ pub struct Node {
     /// `children` list), so we track the ones we own here to be able to
     /// deallocate them when this node is reconstructed.
     pub anonymous_blocks: ThinVec<NodeId>,
-    /// The same as layout_children, but sorted by z-index
+    /// The same as `layout_children`, but sorted by z-index
     pub paint_children: RefCell<Option<ThinVec<NodeId>>>,
     pub stacking_context: Option<Box<StackingContext>>,
     /// The hoisted entries this node's subtree pushed into the enclosing
@@ -146,7 +151,7 @@ pub struct Node {
     /// passes can test it without reading styles.
     pub out_of_flow: AtomicBool,
 
-    /// Node type (Element, TextNode, etc) specific data.
+    /// Node type (Element, `TextNode`, etc) specific data.
     ///
     /// For element nodes this holds the [`ElementData`], which stores most of
     /// the per-node style/layout state. For the document node it holds the
@@ -155,7 +160,11 @@ pub struct Node {
     pub data: NodeData,
 }
 
+// SAFETY: Node access across threads is synchronized by Stylo's parallel traversal
+// protocol and BaseDocument's exclusive mutation boundaries.
 unsafe impl Send for Node {}
+// SAFETY: Shared references to Node only allow synchronized interior mutability
+// (atomics, RefCell/Cell during single-threaded phases, or Stylo's per-node access).
 unsafe impl Sync for Node {}
 
 /// Generates forwarding accessors for fields that live on both [`ElementData`]
@@ -467,13 +476,13 @@ impl Node {
     }
 
     pub fn set_transform(&mut self, scale: f32) -> Option<Affine> {
-        let transform = self.primary_styles().and_then(|s| {
+        let transform = self.primary_styles().and_then(|style| {
             let reference_box = self.transform_reference_box();
             // Resolve the transform in CSS pixels, then convert it to device-pixel space
             // (S * T * S^-1): translation components are scaled, linear components are not.
-            crate::resolve_2d_transform(s.get_box(), reference_box).map(|t| {
-                let scale = scale as f64;
-                let [m11, m12, m21, m22, m41, m42] = t.as_coeffs();
+            crate::resolve_2d_transform(style.get_box(), reference_box).map(|resolved| {
+                let scale = f64::from(scale);
+                let [m11, m12, m21, m22, m41, m42] = resolved.as_coeffs();
                 Affine::new([m11, m12, m21, m22, m41 * scale, m42 * scale])
             })
         });
@@ -509,7 +518,10 @@ impl Node {
     pub(crate) fn display_style(&self) -> Option<StyloDisplay> {
         let display = self.primary_styles().as_ref()?.clone_display();
         Some(
-            if self.element_data().is_some_and(|el| el.is_button_input()) {
+            if self
+                .element_data()
+                .is_some_and(ElementData::is_button_input)
+            {
                 stylo_taffy::convert::button_input_display(display)
             } else {
                 display
@@ -522,9 +534,7 @@ impl Node {
         let style = style.as_ref();
 
         // Ignore out-of-flow items
-        let position = style
-            .map(|s| s.clone_position())
-            .unwrap_or(Position::Relative);
+        let position = style.map_or(Position::Relative, |style| style.clone_position());
         let is_in_flow = matches!(
             position,
             Position::Static | Position::Relative | Position::Sticky
@@ -534,9 +544,7 @@ impl Node {
         }
         // Floated boxes do not break up the inline flow: they participate in the
         // inline formatting context as out-of-flow inline boxes
-        let is_floating = style
-            .map(|s| s.clone_float().is_floating())
-            .unwrap_or(false);
+        let is_floating = style.is_some_and(|style| style.clone_float().is_floating());
         if is_floating {
             return false;
         }
@@ -567,7 +575,7 @@ impl Node {
 
     pub fn is_whitespace_node(&self) -> bool {
         match &self.data {
-            NodeData::Text(data) => data.content.chars().all(|c| c.is_ascii_whitespace()),
+            NodeData::Text(data) => data.content.chars().all(|ch| ch.is_ascii_whitespace()),
             _ => false,
         }
     }
@@ -581,7 +589,7 @@ impl Node {
         if data.content.is_empty() {
             return true;
         }
-        if !data.content.chars().all(|c| c.is_ascii_whitespace()) {
+        if !data.content.chars().all(|ch| ch.is_ascii_whitespace()) {
             return false;
         }
         let white_space_collapse = self
@@ -602,15 +610,14 @@ impl Node {
     pub fn is_focussable(&self) -> bool {
         self.data
             .downcast_element()
-            .map(|el| el.is_focussable)
-            .unwrap_or(false)
+            .is_some_and(|el| el.is_focussable)
     }
 
     pub fn set_restyle_hint(&mut self, hint: RestyleHint) {
-        if let Some(stylo_element_data) = self.try_stylo_element_data_mut() {
-            if let Some(mut element_data) = stylo_element_data.get_mut() {
-                element_data.hint.insert(hint);
-            }
+        if let Some(stylo_element_data) = self.try_stylo_element_data_mut()
+            && let Some(mut element_data) = stylo_element_data.get_mut()
+        {
+            element_data.hint.insert(hint);
         }
         // Mark all ancestors as having dirty descendants so the style traversal
         // will visit this node's subtree
@@ -623,14 +630,14 @@ impl Node {
             .is_some_and(|flag| flag.load(Ordering::Relaxed))
     }
 
-    /// Sets the dirty_descendants flag on this node.
+    /// Sets the `dirty_descendants` flag on this node.
     pub fn set_dirty_descendants(&self) {
         if let Some(flag) = self.dirty_descendants_flag() {
             flag.store(true, Ordering::Relaxed);
         }
     }
 
-    /// Clears the dirty_descendants flag on this node.
+    /// Clears the `dirty_descendants` flag on this node.
     pub fn unset_dirty_descendants(&self) {
         if let Some(flag) = self.dirty_descendants_flag() {
             flag.store(false, Ordering::Relaxed);
@@ -646,10 +653,10 @@ impl Node {
             let parent = &self.tree()[parent_id];
             // If this ancestor already has dirty_descendants set, we can stop
             // because all further ancestors must also have it set
-            if let Some(flag) = parent.dirty_descendants_flag() {
-                if flag.swap(true, Ordering::Relaxed) {
-                    break;
-                }
+            if let Some(flag) = parent.dirty_descendants_flag()
+                && flag.swap(true, Ordering::Relaxed)
+            {
+                break;
             }
             current_id = parent.parent;
         }
@@ -661,7 +668,7 @@ impl Node {
             .is_some_and(|flag| flag.load(Ordering::Relaxed))
     }
 
-    /// Clears the damaged_descendants flag on this node.
+    /// Clears the `damaged_descendants` flag on this node.
     pub fn unset_damaged_descendants(&self) {
         if let Some(flag) = self.damaged_descendants_flag() {
             flag.store(false, Ordering::Relaxed);
@@ -675,20 +682,20 @@ impl Node {
     /// processing such as pseudo-element style syncing), then it and all of
     /// its ancestors have `damaged_descendants` set.
     pub fn mark_damaged(&self) {
-        if let Some(flag) = self.damaged_descendants_flag() {
-            if flag.swap(true, Ordering::Relaxed) {
-                return;
-            }
+        if let Some(flag) = self.damaged_descendants_flag()
+            && flag.swap(true, Ordering::Relaxed)
+        {
+            return;
         }
         let mut current_id = self.parent;
         while let Some(parent_id) = current_id {
             let parent = &self.tree()[parent_id];
             // If this ancestor already has damaged_descendants set, we can stop
             // because all further ancestors must also have it set
-            if let Some(flag) = parent.damaged_descendants_flag() {
-                if flag.swap(true, Ordering::Relaxed) {
-                    break;
-                }
+            if let Some(flag) = parent.damaged_descendants_flag()
+                && flag.swap(true, Ordering::Relaxed)
+            {
+                break;
             }
             current_id = parent.parent;
         }
@@ -706,18 +713,18 @@ impl Node {
     }
 
     pub fn set_damage(&mut self, damage: RestyleDamage) {
-        if let Some(stylo) = self.try_stylo_element_data_mut() {
-            if let Some(mut data) = stylo.get_mut() {
-                data.damage = damage;
-            }
+        if let Some(stylo) = self.try_stylo_element_data_mut()
+            && let Some(mut data) = stylo.get_mut()
+        {
+            data.damage = damage;
         }
     }
 
     pub fn insert_damage(&mut self, damage: RestyleDamage) {
-        if let Some(stylo) = self.try_stylo_element_data_mut() {
-            if let Some(mut data) = stylo.get_mut() {
-                data.damage |= damage;
-            }
+        if let Some(stylo) = self.try_stylo_element_data_mut()
+            && let Some(mut data) = stylo.get_mut()
+        {
+            data.damage |= damage;
         }
         if !damage.is_empty() {
             self.mark_damaged();
@@ -725,18 +732,18 @@ impl Node {
     }
 
     pub fn remove_damage(&mut self, damage: RestyleDamage) {
-        if let Some(stylo) = self.try_stylo_element_data_mut() {
-            if let Some(mut data) = stylo.get_mut() {
-                data.damage.remove(damage);
-            }
+        if let Some(stylo) = self.try_stylo_element_data_mut()
+            && let Some(mut data) = stylo.get_mut()
+        {
+            data.damage.remove(damage);
         }
     }
 
     pub fn clear_damage_mut(&mut self) {
-        if let Some(stylo) = self.try_stylo_element_data_mut() {
-            if let Some(mut data) = stylo.get_mut() {
-                data.damage = RestyleDamage::empty();
-            }
+        if let Some(stylo) = self.try_stylo_element_data_mut()
+            && let Some(mut data) = stylo.get_mut()
+        {
+            data.damage = RestyleDamage::empty();
         }
     }
 
@@ -787,6 +794,10 @@ impl Node {
             .is_some_and(|data| data.element_state.contains(ElementState::FOCUS_WITHIN))
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "public API signature preserved for workspace callers"
+    )]
     pub fn focus(&mut self, shell_provider: Arc<dyn ShellProvider>) {
         if let Some(data) = self.element_data_mut() {
             data.element_state
@@ -810,6 +821,10 @@ impl Node {
         }
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "public API signature preserved for workspace callers"
+    )]
     pub fn blur(&mut self, shell_provider: Arc<dyn ShellProvider>) {
         if let Some(data) = self.element_data_mut() {
             data.element_state
@@ -870,14 +885,15 @@ impl Node {
             .data
             .downcast_element()
             .and_then(|el| el.text_input_data())
+            && !input_data.is_multiline
+            && let Some(layout) = input_data.editor.try_layout()
         {
-            if !input_data.is_multiline {
-                let content_box_height = self.final_layout().content_box_height();
-                let input_height = input_data.editor.try_layout().unwrap().height() / scale as f32;
-                let y_offset = ((content_box_height - input_height) / 2.0).max(0.0);
+            let content_box_height = self.final_layout().content_box_height();
+            let scale_f32 = num_traits::ToPrimitive::to_f32(&scale).unwrap_or(1.0);
+            let input_height = layout.height() / scale_f32;
+            let y_offset = ((content_box_height - input_height) / 2.0).max(0.0);
 
-                return y_offset as f64;
-            }
+            return f64::from(y_offset);
         }
 
         0.0
@@ -935,18 +951,17 @@ pub enum NodeData {
 }
 
 impl NodeData {
+    #[must_use]
     pub fn downcast_element(&self) -> Option<&ElementData> {
         match self {
-            Self::Element(data) => Some(data),
-            Self::AnonymousBlock(data) => Some(data),
+            Self::Element(data) | Self::AnonymousBlock(data) => Some(data),
             _ => None,
         }
     }
 
     pub fn downcast_element_mut(&mut self) -> Option<&mut ElementData> {
         match self {
-            Self::Element(data) => Some(data),
-            Self::AnonymousBlock(data) => Some(data),
+            Self::Element(data) | Self::AnonymousBlock(data) => Some(data),
             _ => None,
         }
     }
@@ -958,6 +973,7 @@ impl NodeData {
         *name == elem.name.local
     }
 
+    #[must_use]
     pub fn attrs(&self) -> Option<&[Attribute]> {
         Some(&self.downcast_element()?.attrs)
     }
@@ -971,6 +987,7 @@ impl NodeData {
             .is_some_and(|elem| elem.has_attr(name))
     }
 
+    #[must_use]
     pub fn kind(&self) -> NodeKind {
         match self {
             NodeData::Document(_) => NodeKind::Document,
@@ -989,6 +1006,7 @@ pub struct TextNodeData {
 }
 
 impl TextNodeData {
+    #[must_use]
     pub fn new(content: String) -> Self {
         Self { content }
     }
@@ -1020,16 +1038,22 @@ impl TextNodeData {
 
 impl Node {
     pub fn tree(&self) -> &crate::NodeTree {
+        // SAFETY: The parent NodeTree outlives every Node stored inside it.
         unsafe { &*self.tree }
     }
 
     #[track_caller]
     pub fn with(&self, id: NodeId) -> &Node {
-        self.tree().get(id).unwrap()
+        self.tree()
+            .get(id)
+            .expect("node id must refer to a live node in the tree")
     }
 
     pub fn print_tree(&self, level: usize) {
-        println!(
+        use std::io::Write as _;
+
+        let _ = writeln!(
+            std::io::stdout(),
             "{} {} {:?} {} {:?}",
             "  ".repeat(level),
             self.id,
@@ -1038,9 +1062,9 @@ impl Node {
             self.children
         );
         // println!("{} {:?}", "  ".repeat(level), self.children);
-        for child_id in self.children.iter() {
+        for child_id in &self.children {
             let child = self.with(*child_id);
-            child.print_tree(level + 1)
+            child.print_tree(level + 1);
         }
     }
 
@@ -1058,23 +1082,23 @@ impl Node {
     }
 
     // Get the nth node in the parents child list
-    pub fn forward(&self, n: usize) -> Option<&Node> {
+    pub fn forward(&self, steps: usize) -> Option<&Node> {
         let child_idx = self.child_index().unwrap_or(0);
         self.tree()[self.parent?]
             .children
-            .get(child_idx + n)
+            .get(child_idx + steps)
             .map(|id| self.with(*id))
     }
 
-    pub fn backward(&self, n: usize) -> Option<&Node> {
+    pub fn backward(&self, steps: usize) -> Option<&Node> {
         let child_idx = self.child_index().unwrap_or(0);
-        if child_idx < n {
+        if child_idx < steps {
             return None;
         }
 
         self.tree()[self.parent?]
             .children
-            .get(child_idx - n)
+            .get(child_idx - steps)
             .map(|id| self.with(*id))
     }
 
@@ -1092,16 +1116,14 @@ impl Node {
 
     pub fn element_data(&self) -> Option<&ElementData> {
         match self.data {
-            NodeData::Element(ref data) => Some(data),
-            NodeData::AnonymousBlock(ref data) => Some(data),
+            NodeData::Element(ref data) | NodeData::AnonymousBlock(ref data) => Some(data),
             _ => None,
         }
     }
 
     pub fn element_data_mut(&mut self) -> Option<&mut ElementData> {
         match self.data {
-            NodeData::Element(ref mut data) => Some(data),
-            NodeData::AnonymousBlock(ref mut data) => Some(data),
+            NodeData::Element(ref mut data) | NodeData::AnonymousBlock(ref mut data) => Some(data),
             _ => None,
         }
     }
@@ -1121,49 +1143,58 @@ impl Node {
     }
 
     pub fn node_debug_str(&self) -> String {
-        let mut s = String::new();
+        let mut out = String::new();
 
         match &self.data {
-            NodeData::Document(_) => write!(s, "DOCUMENT"),
+            NodeData::Document(_) => {
+                let _ = write!(out, "DOCUMENT");
+            }
             // NodeData::Doctype { name, .. } => write!(s, "DOCTYPE {name}"),
             NodeData::Text(data) => {
                 let bytes = data.content.as_bytes();
-                write!(
-                    s,
+                let _ = write!(
+                    out,
                     "TEXT {}",
                     std::str::from_utf8(bytes.split_at(10.min(bytes.len())).0)
                         .unwrap_or("INVALID UTF8")
-                )
+                );
             }
-            NodeData::Comment { .. } => write!(s, "COMMENT"),
-            NodeData::AnonymousBlock(_) => write!(s, "AnonymousBlock"),
+            NodeData::Comment { .. } => {
+                let _ = write!(out, "COMMENT");
+            }
+            NodeData::AnonymousBlock(_) => {
+                let _ = write!(out, "AnonymousBlock");
+            }
             NodeData::Element(data) => {
                 let name = &data.name;
                 let class = self.attr(local_name!("class")).unwrap_or("");
                 let id = self.attr(local_name!("id")).unwrap_or("");
                 let display = self.display_constructed_as().to_css_string();
-                write!(s, "<{}", name.local).unwrap();
+                let _ = write!(out, "<{}", name.local);
                 if !id.is_empty() {
-                    write!(s, " #{id}").unwrap();
+                    let _ = write!(out, " #{id}");
                 }
                 if !class.is_empty() {
                     if class.contains(' ') {
-                        write!(s, " class=\"{class}\"").unwrap()
+                        let _ = write!(out, " class=\"{class}\"");
                     } else {
-                        write!(s, " .{class}").unwrap()
+                        let _ = write!(out, " .{class}");
                     }
                 }
-                write!(s, "> ({display})")
+                let _ = write!(out, "> ({display})");
             } // NodeData::ProcessingInstruction { .. } => write!(s, "ProcessingInstruction"),
         }
-        .unwrap();
-        s
+        out
     }
 
     pub fn attrs(&self) -> Option<&[Attribute]> {
         Some(&self.element_data()?.attrs)
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "public API signature preserved for workspace callers"
+    )]
     pub fn attr(&self, name: LocalName) -> Option<&str> {
         let attr = self.attrs()?.iter().find(|id| id.name.local == name)?;
         Some(&attr.value)
@@ -1171,7 +1202,7 @@ impl Node {
 
     pub fn primary_styles(&self) -> Option<impl Deref<Target = ServoArc<ComputedValues>>> {
         self.try_stylo_element_data()
-            .and_then(|stylo| stylo.primary_styles())
+            .and_then(StyloData::primary_styles)
     }
 
     /// A lazy Taffy style backed by this node's primary stylo style.
@@ -1190,7 +1221,7 @@ impl Node {
     pub fn layout_style(&self) -> stylo_taffy::TaffyStyloStyle<ComputedStyleRef<'_>> {
         let styles = self
             .try_stylo_element_data()
-            .and_then(|stylo| stylo.computed_styles())
+            .and_then(StyloData::computed_styles)
             .expect("layout_style() called on a node without computed styles");
 
         let mut flags = stylo_taffy::StyleFlags::empty();
@@ -1260,11 +1291,13 @@ impl Node {
     /// children's `align-self` in its inline axis.
     #[cfg(feature = "writing-mode")]
     pub(crate) fn is_column_flex_container(&self) -> bool {
-        self.primary_styles().is_some_and(|s| {
-            s.clone_display().inside() == DisplayInside::Flex
-                && !self.element_data().is_some_and(|el| el.is_button_input())
+        self.primary_styles().is_some_and(|style| {
+            style.clone_display().inside() == DisplayInside::Flex
+                && !self
+                    .element_data()
+                    .is_some_and(ElementData::is_button_input)
                 && matches!(
-                    s.get_position().flex_direction,
+                    style.get_position().flex_direction,
                     FlexDirection::Column | FlexDirection::ColumnReverse
                 )
         })
@@ -1274,17 +1307,20 @@ impl Node {
     #[cfg(feature = "writing-mode")]
     pub fn writing_mode(&self) -> stylo_taffy::WritingMode {
         self.primary_styles()
-            .map(|s| s.writing_mode)
-            .unwrap_or(stylo_taffy::WritingMode::empty())
+            .map_or(stylo_taffy::WritingMode::empty(), |style| {
+                style.writing_mode
+            })
     }
 
     /// The node's `display` as a [`taffy::Display`]. Returns [`taffy::Display::Block`]
     /// for nodes without computed styles (e.g. text nodes).
     pub fn taffy_display(&self) -> taffy::Display {
         self.primary_styles()
-            .map(|style| {
+            .map_or(taffy::Display::Block, |style| {
                 let display = style.clone_display();
-                if self.element_data().is_some_and(|el| el.is_button_input())
+                if self
+                    .element_data()
+                    .is_some_and(ElementData::is_button_input)
                     && !matches!(
                         display.inside(),
                         DisplayInside::None | DisplayInside::Contents
@@ -1295,15 +1331,15 @@ impl Node {
                     stylo_taffy::convert::display(display)
                 }
             })
-            .unwrap_or(taffy::Display::Block)
     }
 
     /// The node's `position` as a [`taffy::Position`]. Returns [`taffy::Position::Static`]
     /// for nodes without computed styles (e.g. text nodes).
     pub fn taffy_position(&self) -> taffy::Position {
         self.primary_styles()
-            .map(|s| stylo_taffy::convert::position(s.get_box().position))
-            .unwrap_or(taffy::Position::Static)
+            .map_or(taffy::Position::Static, |style| {
+                stylo_taffy::convert::position(style.get_box().position)
+            })
     }
 
     /// Whether the node is an out-of-flow box that Taffy positions from its containing
@@ -1311,7 +1347,7 @@ impl Node {
     /// generate no box and are never hoisted).
     pub fn is_out_of_flow(&self) -> bool {
         self.primary_styles()
-            .is_some_and(|s| style_is_out_of_flow(&s))
+            .is_some_and(|style| style_is_out_of_flow(&style))
     }
 
     /// Record in [`Node::out_of_flow`] whether `style` (the node's new primary style)
@@ -1333,7 +1369,7 @@ impl Node {
                 out.push_str(&data.content);
             }
             NodeData::Element(..) | NodeData::AnonymousBlock(..) => {
-                for child_id in self.children.iter() {
+                for child_id in &self.children {
                     self.with(*child_id).write_text_content(out);
                 }
             }
@@ -1342,10 +1378,10 @@ impl Node {
     }
 
     pub fn flush_style_attribute(&mut self, url_extra_data: &UrlExtraData) {
-        if let NodeData::Element(ref mut elem_data) = self.data {
-            if let Some(guard) = elem_data.guard.clone() {
-                elem_data.flush_style_attribute(&guard, url_extra_data);
-            }
+        if let NodeData::Element(ref mut elem_data) = self.data
+            && let Some(guard) = elem_data.guard.clone()
+        {
+            elem_data.flush_style_attribute(&guard, url_extra_data);
         }
     }
 
@@ -1354,15 +1390,19 @@ impl Node {
     /// container's children are constructed (`collect_layout_children`) and
     /// re-collected when a child's `order` changes (`REORDER_CHILDREN` damage).
     ///
-    /// ::before/::after pseudos are flex/grid items and honor `order`. They
+    /// `::before/::after` pseudos are flex/grid items and honor `order`. They
     /// sit first/last in the constructed list, and the sort is stable, so
-    /// ties keep ::before first and ::after last. Out-of-flow children are
+    /// ties keep `::before` first and `::after` last. Out-of-flow children are
     /// not flex/grid items, so they key as 0 and keep source order.
     pub fn order(&self) -> i32 {
         self.primary_styles()
-            .filter(|s| !matches!(s.get_box().position, Position::Absolute | Position::Fixed))
-            .map(|s| s.clone_order())
-            .unwrap_or(0)
+            .filter(|style| {
+                !matches!(
+                    style.get_box().position,
+                    Position::Absolute | Position::Fixed
+                )
+            })
+            .map_or(0, |style| style.clone_order())
     }
 
     pub fn relative_offset(&self, basis: taffy::Size<f32>, is_rtl: bool) -> taffy::Point<f32> {
@@ -1395,8 +1435,7 @@ impl Node {
 
     pub fn z_index(&self) -> i32 {
         self.primary_styles()
-            .map(|s| s.clone_z_index().integer_or(0))
-            .unwrap_or(0)
+            .map_or(0, |style| style.clone_z_index().integer_or(0))
     }
 
     // https://developer.mozilla.org/en-US/docs/Web/CSS/CSS_positioned_layout/Stacking_context#features_creating_stacking_contexts
@@ -1408,7 +1447,7 @@ impl Node {
         let position = style.clone_position();
         let has_z_index = !style.clone_z_index().is_auto();
 
-        if style.clone_opacity() != 1.0 {
+        if style.clone_opacity() < 1.0 {
             return true;
         }
 
@@ -1473,7 +1512,7 @@ impl Node {
             return false;
         };
 
-        if style.clone_opacity() != 1.0 {
+        if style.clone_opacity() < 1.0 {
             return true;
         }
 
@@ -1496,8 +1535,8 @@ impl Node {
 
     /// Takes an (x, y) position (relative to the *parent's* top-left corner) and returns:
     ///    - None if the position is outside of this node's bounds
-    ///    - Some(HitResult) if the position is within the node but doesn't match any children
-    ///    - The result of recursively calling child.hit() on the the child element that is
+    ///    - Some(`HitResult`) if the position is within the node but doesn't match any children
+    ///    - The result of recursively calling `child.hit()` on the the child element that is
     ///      positioned at that position if there is one.
     ///
     /// Hit testing may run between a DOM mutation and the next `resolve`, so the
@@ -1506,14 +1545,14 @@ impl Node {
     ///
     /// TODO: z-index
     /// (If multiple children are positioned at the position then a random one will be recursed into)
-    pub fn hit(&self, x: f32, y: f32, scale: f64) -> Option<HitResult> {
-        self.hit_inner(x, y, scale, &mut None)
+    pub fn hit(&self, x_pos: f32, y_pos: f32, scale: f64) -> Option<HitResult> {
+        self.hit_inner(x_pos, y_pos, scale, &mut None)
     }
 
     pub(crate) fn hit_inner(
         &self,
-        x: f32,
-        y: f32,
+        x_pos: f32,
+        y_pos: f32,
         scale: f64,
         control: &mut Option<crate::node::OverflowControl>,
     ) -> Option<HitResult> {
@@ -1523,8 +1562,8 @@ impl Node {
             * crate::layout::round::LAYOUT_UNITS;
         let layout_unit = |value: f32| (value * units).floor() / units;
         self.hit_phased(
-            layout_unit(x),
-            layout_unit(y),
+            layout_unit(x_pos),
+            layout_unit(y_pos),
             super::hit_probe::HitProbe::device_pixel(scale),
             control,
         )
@@ -1533,12 +1572,12 @@ impl Node {
 
     fn hit_phased(
         &self,
-        x: f32,
-        y: f32,
+        x_pos: f32,
+        y_pos: f32,
         probe: super::hit_probe::HitProbe,
         control: &mut Option<crate::node::OverflowControl>,
     ) -> Option<(HitResult, HitPhase)> {
-        let (hit, phase) = self.hit_unphased(x, y, probe, control)?;
+        let (hit, phase) = self.hit_unphased(x_pos, y_pos, probe, control)?;
         let phase = match phase {
             HitPhase::Positioned => HitPhase::Positioned,
             inner => self.hit_phase().unwrap_or(inner),
@@ -1548,8 +1587,8 @@ impl Node {
 
     fn hit_unphased(
         &self,
-        x: f32,
-        y: f32,
+        x_pos: f32,
+        y_pos: f32,
         probe: super::hit_probe::HitProbe,
         control: &mut Option<crate::node::OverflowControl>,
     ) -> Option<(HitResult, HitPhase)> {
@@ -1557,13 +1596,13 @@ impl Node {
         use style::computed_values::visibility::T as Visibility;
 
         // Don't hit on visbility:hidden elements
-        if let Some(style) = self.primary_styles() {
-            if matches!(
+        if let Some(style) = self.primary_styles()
+            && matches!(
                 style.clone_visibility(),
                 Visibility::Hidden | Visibility::Collapse
-            ) {
-                return None;
-            }
+            )
+        {
+            return None;
         }
 
         // pointer-events:none makes this element transparent to hits, but its
@@ -1572,19 +1611,18 @@ impl Node {
             .primary_styles()
             .is_some_and(|style| style.clone_pointer_events() == PointerEvents::None);
 
-        let mut x = x - self.final_layout().location.x;
-        let mut y = y - self.final_layout().location.y;
+        let mut local_x = x_pos - self.final_layout().location.x;
+        let mut local_y = y_pos - self.final_layout().location.y;
 
         let scale = probe.scale;
         let mut probe = probe;
         if let Some(transform) = self.transform().as_deref() {
-            (x, y, probe) = probe.through(transform.inverse(), x, y);
+            (local_x, local_y, probe) = probe.through(transform.inverse(), local_x, local_y);
         }
 
-        if self
-            .clip_path()
-            .is_some_and(|clip| !clip.contains(kurbo::Point::new(f64::from(x), f64::from(y))))
-        {
+        if self.clip_path().is_some_and(|clip| {
+            !clip.contains(kurbo::Point::new(f64::from(local_x), f64::from(local_y)))
+        }) {
             return None;
         }
 
@@ -1593,12 +1631,174 @@ impl Node {
             num_traits::ToPrimitive::to_f32(&scroll.x).unwrap_or(0.0),
             num_traits::ToPrimitive::to_f32(&scroll.y).unwrap_or(0.0),
         );
-        x += scroll_x;
-        y += scroll_y;
+        local_x += scroll_x;
+        local_y += scroll_y;
 
+        let span = probe.span(local_x, local_y);
+        let bounds = self.hit_bounds_check(span, scroll_x, scroll_y, scale);
+        if !bounds.matches_any {
+            return None;
+        }
+
+        // Descendants overwrite, so the innermost scroll container's thumb
+        // wins. Thumb coords are border-box relative (unscrolled).
+        if bounds.matches_self {
+            self.update_overflow_control(local_x, local_y, scale, control);
+        }
+
+        let reach @ (reaches_layers, reaches_flow) = self.hit_reach(span, scroll_x, scroll_y);
+
+        // Text clusters and callers of the returned coordinates work in the
+        // inline root's content box, but embedded boxes store border-box
+        // relative locations like every other child; apply the offset only
+        // where content-box coordinates are wanted, or atomic inlines in a
+        // padded inline root are hit one padding down and right of where
+        // they are painted.
+        let (flow_x, flow_y) = match self
+            .columns()
+            .map(|columns| columns.flow_point(local_x, local_y))
+        {
+            Some(Some(point)) => (point.x, point.y),
+            Some(None) => {
+                return (bounds.matches_self && !pointer_events_none).then_some((
+                    HitResult {
+                        node_id: self.id,
+                        x: local_x,
+                        y: local_y,
+                        is_text: false,
+                    },
+                    HitPhase::BlockBackground,
+                ));
+            }
+            None => (local_x, local_y),
+        };
+
+        let content_box_offset = if self.flags.is_inline_root() {
+            taffy::Point {
+                x: self.final_layout().padding.left + self.final_layout().border.left,
+                y: self.final_layout().padding.top + self.final_layout().border.top,
+            }
+        } else {
+            taffy::Point::ZERO
+        };
+        let own_hit = || {
+            (bounds.matches_self && !pointer_events_none).then_some((
+                HitResult {
+                    node_id: self.id,
+                    x: flow_x - content_box_offset.x,
+                    y: flow_y - content_box_offset.y,
+                    is_text: false,
+                },
+                HitPhase::BlockBackground,
+            ))
+        };
+        if !reaches_layers && !reaches_flow {
+            return own_hit();
+        }
+
+        let pos = taffy::Point {
+            x: flow_x,
+            y: flow_y,
+        };
+        self.hit_descendants(
+            pos,
+            content_box_offset,
+            probe,
+            reach,
+            bounds.matches_hoisted_content,
+            control,
+        )
+        .or_else(own_hit)
+    }
+
+    fn update_overflow_control(
+        &self,
+        local_x: f32,
+        local_y: f32,
+        scale: f64,
+        control: &mut Option<crate::node::OverflowControl>,
+    ) {
+        let unscrolled_x = f64::from(local_x) - self.scroll_offset().x;
+        let unscrolled_y = f64::from(local_y) - self.scroll_offset().y;
+        if let Some(node_id) = self.resizer_at_local(unscrolled_x, unscrolled_y, scale) {
+            *control = Some(crate::node::OverflowControl::Resizer(node_id));
+        } else if let Some(sb) = self.scrollbar_at_local(unscrolled_x, unscrolled_y) {
+            *control = Some(crate::node::OverflowControl::Scrollbar(sb));
+        }
+    }
+
+    fn hit_reach(&self, span: taffy::Rect<f32>, scroll_x: f32, scroll_y: f32) -> (bool, bool) {
+        let reaches = |clip: taffy::Rect<f32>| {
+            span.right > clip.left + scroll_x
+                && span.left < clip.right + scroll_x
+                && span.bottom > clip.top + scroll_y
+                && span.top < clip.bottom + scroll_y
+        };
+        let clip = self.hit_clip();
+        (
+            clip.is_none_or(|clip| reaches(clip.layers)),
+            clip.is_none_or(|clip| reaches(clip.flow)),
+        )
+    }
+
+    fn hit_descendants(
+        &self,
+        pos: taffy::Point<f32>,
+        content_box_offset: taffy::Point<f32>,
+        probe: super::hit_probe::HitProbe,
+        reach @ (reaches_layers, _): (bool, bool),
+        matches_hoisted_content: bool,
+        control: &mut Option<crate::node::OverflowControl>,
+    ) -> Option<(HitResult, HitPhase)> {
+        // Positive z_index hoisted children
+        if matches_hoisted_content
+            && reaches_layers
+            && let Some(hoisted) = &self.stacking_context
+            && let Some(hit) = self.hit_hoisted_children(
+                hoisted.pos_z_hoisted_children().rev(),
+                pos,
+                probe,
+                control,
+            )
+        {
+            return Some(hit);
+        }
+
+        if let Some(hit) = self.hit_paint_children(pos, content_box_offset, probe, reach, control) {
+            return Some(hit);
+        }
+
+        // Negative z_index hoisted children
+        if matches_hoisted_content
+            && reaches_layers
+            && let Some(hoisted) = &self.stacking_context
+            && let Some(hit) = self.hit_hoisted_children(
+                hoisted.neg_z_hoisted_children().rev(),
+                pos,
+                probe,
+                control,
+            )
+        {
+            return Some(hit);
+        }
+
+        // Inline children
+        if self.flags.is_inline_root() {
+            return self.hit_inline_children(pos, content_box_offset, probe, reach, control);
+        }
+
+        None
+    }
+
+    fn hit_bounds_check(
+        &self,
+        span: taffy::Rect<f32>,
+        scroll_x: f32,
+        scroll_y: f32,
+        scale: f64,
+    ) -> HitBounds {
         let unsnapped = self.layout_data().unsnapped;
         let (left, top) = (unsnapped.offset.x + scroll_x, unsnapped.offset.y + scroll_y);
-        let span = probe.span(x, y);
         let matches_self = unsnapped.size.width > 0.0
             && unsnapped.size.height > 0.0
             && !(span.right <= left
@@ -1656,105 +1856,54 @@ impl Node {
         // `scrollable_overflow` is stored in device (scaled) pixels, whereas the
         // coordinates here are in CSS pixels, so unscale it before comparing.
         let overflow = *self.scrollable_overflow();
-
         let unscaled = |edge: f64| num_traits::ToPrimitive::to_f32(&(edge / scale)).unwrap_or(0.0);
         let matches_overflow = span.right >= unscaled(overflow.x0)
             && span.left <= unscaled(overflow.x1)
             && span.bottom >= unscaled(overflow.y0)
             && span.top <= unscaled(overflow.y1);
 
-        if !matches_self && !matches_content && !matches_hoisted_content && !matches_overflow {
-            return None;
+        HitBounds {
+            matches_self,
+            matches_hoisted_content,
+            matches_any: matches_self
+                || matches_content
+                || matches_hoisted_content
+                || matches_overflow,
         }
+    }
 
-        // Descendants overwrite, so the innermost scroll container's thumb
-        // wins. Thumb coords are border-box relative (unscrolled).
-        if matches_self {
-            let local_x = f64::from(x) - self.scroll_offset().x;
-            let local_y = f64::from(y) - self.scroll_offset().y;
-            if let Some(node_id) = self.resizer_at_local(local_x, local_y, scale) {
-                *control = Some(crate::node::OverflowControl::Resizer(node_id));
-            } else if let Some(sb) = self.scrollbar_at_local(local_x, local_y) {
-                *control = Some(crate::node::OverflowControl::Scrollbar(sb));
+    fn hit_hoisted_children<'a>(
+        &self,
+        children: impl Iterator<Item = &'a HoistedPaintChild>,
+        pos: taffy::Point<f32>,
+        probe: super::hit_probe::HitProbe,
+        control: &mut Option<crate::node::OverflowControl>,
+    ) -> Option<(HitResult, HitPhase)> {
+        for hoisted_child in children {
+            let Some(child) = self.tree().get(hoisted_child.node_id) else {
+                continue;
+            };
+            let child_origin = hoisted_child.position(self.tree(), self.id);
+            let child_x = pos.x - child_origin.x;
+            let child_y = pos.y - child_origin.y;
+            if hoisted_child.is_clipped_at(self.tree(), self.id, probe.span(child_x, child_y)) {
+                continue;
+            }
+            if let Some((hit, _)) = child.hit_phased(child_x, child_y, probe, control) {
+                return Some((hit, HitPhase::Positioned));
             }
         }
+        None
+    }
 
-        let reaches = |clip: taffy::Rect<f32>| {
-            span.right > clip.left + scroll_x
-                && span.left < clip.right + scroll_x
-                && span.bottom > clip.top + scroll_y
-                && span.top < clip.bottom + scroll_y
-        };
-        let clip = self.hit_clip();
-        let reaches_layers = clip.is_none_or(|clip| reaches(clip.layers));
-        let reaches_flow = clip.is_none_or(|clip| reaches(clip.flow));
-
-        // Text clusters and callers of the returned coordinates work in the
-        // inline root's content box, but embedded boxes store border-box
-        // relative locations like every other child; apply the offset only
-        // where content-box coordinates are wanted, or atomic inlines in a
-        // padded inline root are hit one padding down and right of where
-        // they are painted.
-        let (x, y) = match self.columns().map(|columns| columns.flow_point(x, y)) {
-            Some(Some(point)) => (point.x, point.y),
-            Some(None) => {
-                return (matches_self && !pointer_events_none).then_some((
-                    HitResult {
-                        node_id: self.id,
-                        x,
-                        y,
-                        is_text: false,
-                    },
-                    HitPhase::BlockBackground,
-                ));
-            }
-            None => (x, y),
-        };
-
-        let content_box_offset = if self.flags.is_inline_root() {
-            taffy::Point {
-                x: self.final_layout().padding.left + self.final_layout().border.left,
-                y: self.final_layout().padding.top + self.final_layout().border.top,
-            }
-        } else {
-            taffy::Point { x: 0.0, y: 0.0 }
-        };
-        let own_hit = || {
-            (matches_self && !pointer_events_none).then_some((
-                HitResult {
-                    node_id: self.id,
-                    x: x - content_box_offset.x,
-                    y: y - content_box_offset.y,
-                    is_text: false,
-                },
-                HitPhase::BlockBackground,
-            ))
-        };
-        if !reaches_layers && !reaches_flow {
-            return own_hit();
-        }
-
-        // Positive z_index hoisted children
-        if matches_hoisted_content && reaches_layers {
-            if let Some(hoisted) = &self.stacking_context {
-                for hoisted_child in hoisted.pos_z_hoisted_children().rev() {
-                    let Some(child) = self.tree().get(hoisted_child.node_id) else {
-                        continue;
-                    };
-                    let pos = hoisted_child.position(self.tree(), self.id);
-                    let x = x - pos.x;
-                    let y = y - pos.y;
-                    if hoisted_child.is_clipped_at(self.tree(), self.id, probe.span(x, y)) {
-                        continue;
-                    }
-                    if let Some((hit, _)) = child.hit_phased(x, y, probe, control) {
-                        return Some((hit, HitPhase::Positioned));
-                    }
-                }
-            }
-        }
-
-        // Call `.hit()` on each child in turn. If any return `Some` then return that value. Else return `Some(self.id).
+    fn hit_paint_children(
+        &self,
+        pos: taffy::Point<f32>,
+        content_box_offset: taffy::Point<f32>,
+        probe: super::hit_probe::HitProbe,
+        (reaches_layers, reaches_flow): (bool, bool),
+        control: &mut Option<crate::node::OverflowControl>,
+    ) -> Option<(HitResult, HitPhase)> {
         let is_inline_root = self.flags.is_inline_root();
         let mut deferred: Option<(HitPhase, HitResult)> = None;
         for child_id in self.paint_children.borrow().iter().flatten().rev() {
@@ -1764,14 +1913,16 @@ impl Node {
             if is_inline_root && child.is_float_under_text() {
                 continue;
             }
-            let is_reached = match child.is_hit_layer() {
-                true => reaches_layers,
-                false => reaches_flow,
+            let is_reached = if child.is_hit_layer() {
+                reaches_layers
+            } else {
+                reaches_flow
             };
             if !is_reached {
                 continue;
             }
-            let Some((hit, phase)) = self.hit_paint_child(child, x, y, probe, control) else {
+            let Some((hit, phase)) = self.hit_paint_child(child, pos.x, pos.y, probe, control)
+            else {
                 continue;
             };
             let is_line_box = is_inline_root
@@ -1782,8 +1933,8 @@ impl Node {
             let later_text = is_line_box
                 .then(|| {
                     self.inline_hit(
-                        x,
-                        y,
+                        pos.x,
+                        pos.y,
                         &probe,
                         super::inline_hit::InlineScope::Above(child.id),
                     )
@@ -1792,8 +1943,8 @@ impl Node {
                 .map(|found| {
                     let hit = HitResult {
                         node_id: found.node_id,
-                        x: x - content_box_offset.x,
-                        y: y - content_box_offset.y,
+                        x: pos.x - content_box_offset.x,
+                        y: pos.y - content_box_offset.y,
                         is_text: found.is_text,
                     };
                     let phase = self.inline_hit_phase(&hit);
@@ -1811,75 +1962,52 @@ impl Node {
                 deferred = Some((phase, hit));
             }
         }
-        if let Some((phase, hit)) = deferred {
-            return Some((hit, phase));
-        }
+        deferred.map(|(phase, hit)| (hit, phase))
+    }
 
-        // Negative z_index hoisted children
-        if matches_hoisted_content && reaches_layers {
-            if let Some(hoisted) = &self.stacking_context {
-                for hoisted_child in hoisted.neg_z_hoisted_children().rev() {
-                    let Some(child) = self.tree().get(hoisted_child.node_id) else {
-                        continue;
-                    };
-                    let pos = hoisted_child.position(self.tree(), self.id);
-                    let x = x - pos.x;
-                    let y = y - pos.y;
-                    if hoisted_child.is_clipped_at(self.tree(), self.id, probe.span(x, y)) {
-                        continue;
-                    }
-                    if let Some((hit, _)) = child.hit_phased(x, y, probe, control) {
-                        return Some((hit, HitPhase::Positioned));
-                    }
-                }
-            }
-        }
-
-        // Inline children
-        if self.flags.is_inline_root() {
-            let x = x - content_box_offset.x;
-            let y = y - content_box_offset.y;
-            let scope = match self.flags.hoists_inline_layers() {
-                true => super::inline_hit::InlineScope::Flow,
-                false => super::inline_hit::InlineScope::All,
+    fn hit_inline_children(
+        &self,
+        pos: taffy::Point<f32>,
+        content_box_offset: taffy::Point<f32>,
+        probe: super::hit_probe::HitProbe,
+        (reaches_layers, reaches_flow): (bool, bool),
+        control: &mut Option<crate::node::OverflowControl>,
+    ) -> Option<(HitResult, HitPhase)> {
+        let inline_x = pos.x - content_box_offset.x;
+        let inline_y = pos.y - content_box_offset.y;
+        let scope = if self.flags.hoists_inline_layers() {
+            super::inline_hit::InlineScope::Flow
+        } else {
+            super::inline_hit::InlineScope::All
+        };
+        if let Some(hit) = self.inline_hit(pos.x, pos.y, &probe, scope) {
+            let hit = HitResult {
+                node_id: hit.node_id,
+                x: inline_x,
+                y: inline_y,
+                is_text: hit.is_text,
             };
-            if let Some(hit) = self.inline_hit(
-                x + content_box_offset.x,
-                y + content_box_offset.y,
-                &probe,
-                scope,
-            ) {
-                let hit = HitResult {
-                    node_id: hit.node_id,
-                    x,
-                    y,
-                    is_text: hit.is_text,
-                };
-                let phase = self.inline_hit_phase(&hit);
-                let is_reached = match phase {
-                    HitPhase::Positioned => reaches_layers,
-                    _ => reaches_flow,
-                };
-                if is_reached {
-                    return Some((hit, phase));
-                }
-            }
-            for child_id in self.paint_children.borrow().iter().flatten().rev() {
-                let Some(child) = self.tree().get(*child_id) else {
-                    continue;
-                };
-                if !child.is_float_under_text() || !reaches_flow {
-                    continue;
-                }
-                let child_x = x + content_box_offset.x;
-                let child_y = y + content_box_offset.y;
-                if let Some(hit) = self.hit_paint_child(child, child_x, child_y, probe, control) {
-                    return Some(hit);
-                }
+            let phase = self.inline_hit_phase(&hit);
+            let is_reached = match phase {
+                HitPhase::Positioned => reaches_layers,
+                _ => reaches_flow,
+            };
+            if is_reached {
+                return Some((hit, phase));
             }
         }
-
-        own_hit()
+        for child_id in self.paint_children.borrow().iter().flatten().rev() {
+            let Some(child) = self.tree().get(*child_id) else {
+                continue;
+            };
+            if !child.is_float_under_text() || !reaches_flow {
+                continue;
+            }
+            if let Some(hit) = self.hit_paint_child(child, pos.x, pos.y, probe, control) {
+                return Some(hit);
+            }
+        }
+        None
     }
 
     fn inline_hit_phase(&self, hit: &HitResult) -> HitPhase {
@@ -1903,23 +2031,23 @@ impl Node {
     fn hit_paint_child(
         &self,
         child: &Node,
-        x: f32,
-        y: f32,
+        x_pos: f32,
+        y_pos: f32,
         probe: super::hit_probe::HitProbe,
         control: &mut Option<crate::node::OverflowControl>,
     ) -> Option<(HitResult, HitPhase)> {
         if child.is_hoisted_inline_layer() {
-            return self.hit_inline_layer(child, x, y, probe);
+            return self.hit_inline_layer(child, x_pos, y_pos, probe);
         }
         let child_position = child.taffy_position();
-        let mut child_x = x;
-        let mut child_y = y;
+        let mut child_x = x_pos;
+        let mut child_y = y_pos;
         if child_position == taffy::Position::Fixed && self.containing_block().is_none() {
-            child_x -= self.scroll_offset().x as f32;
-            child_y -= self.scroll_offset().y as f32;
+            child_x -= num_traits::ToPrimitive::to_f32(&self.scroll_offset().x).unwrap_or(0.0);
+            child_y -= num_traits::ToPrimitive::to_f32(&self.scroll_offset().y).unwrap_or(0.0);
             let viewport_scroll = self.tree().viewport_scroll();
-            child_x -= viewport_scroll.x as f32;
-            child_y -= viewport_scroll.y as f32;
+            child_x -= num_traits::ToPrimitive::to_f32(&viewport_scroll.x).unwrap_or(0.0);
+            child_y -= num_traits::ToPrimitive::to_f32(&viewport_scroll.y).unwrap_or(0.0);
         } else if let Some(offset) = child.lifted_paint_offset(self.id) {
             child_x -= offset.x;
             child_y -= offset.y;
@@ -1930,8 +2058,8 @@ impl Node {
     fn hit_inline_layer(
         &self,
         layer: &Node,
-        x: f32,
-        y: f32,
+        x_pos: f32,
+        y_pos: f32,
         probe: super::hit_probe::HitProbe,
     ) -> Option<(HitResult, HitPhase)> {
         let root = layer.inline_root_ancestor()?;
@@ -1939,19 +2067,19 @@ impl Node {
             .lifted_paint_offset(self.id)
             .unwrap_or(taffy::Point::ZERO);
         let layout = root.final_layout();
-        let x = x - offset.x - layout.location.x;
-        let y = y - offset.y - layout.location.y;
+        let local_x = x_pos - offset.x - layout.location.x;
+        let local_y = y_pos - offset.y - layout.location.y;
         let hit = root.inline_hit(
-            x,
-            y,
+            local_x,
+            local_y,
             &probe,
             super::inline_hit::InlineScope::Layer(layer.id),
         )?;
         Some((
             HitResult {
                 node_id: hit.node_id,
-                x: x - layout.padding.left - layout.border.left,
-                y: y - layout.padding.top - layout.border.top,
+                x: local_x - layout.padding.left - layout.border.left,
+                y: local_y - layout.padding.top - layout.border.top,
                 is_text: hit.is_text,
             },
             HitPhase::Positioned,
@@ -2034,8 +2162,8 @@ impl Node {
 
     /// Get the text byte offset at a given point, using coordinates already transformed
     /// to be relative to this inline root's content box.
-    /// Returns Some(byte_offset) if the point hits text, None otherwise.
-    pub fn text_offset_at_point(&self, x: f32, y: f32) -> Option<usize> {
+    /// Returns `Some(byte_offset)` if the point hits text, None otherwise.
+    pub fn text_offset_at_point(&self, x_pos: f32, y_pos: f32) -> Option<usize> {
         if !self.flags.is_inline_root() {
             return None;
         }
@@ -2044,12 +2172,12 @@ impl Node {
         let inline_layout = element_data.inline_layout_data.as_ref()?;
         let layout = &inline_layout.layout;
         let scale = layout.scale();
-        let (across, down) = match self.caret_target(x, y) {
+        let (across, down) = match self.caret_target(x_pos, y_pos) {
             super::caret::CaretTarget::Offset(offset) => return Some(offset),
             super::caret::CaretTarget::Shift(shift) => shift,
         };
         let (inline, block) =
-            self.inline_layout_point(inline_layout.block_offset, x - across, y - down);
+            self.inline_layout_point(inline_layout.block_offset, x_pos - across, y_pos - down);
 
         if let Some((_, line)) = layout.line_for_offset(block * scale) {
             if let Some(edge) = super::caret::edge_beyond_line(&line, inline * scale) {
@@ -2126,11 +2254,16 @@ impl Node {
         }
     }
 
-    pub(super) fn inline_layout_point(&self, block_offset: f32, x: f32, y: f32) -> (f32, f32) {
+    pub(super) fn inline_layout_point(
+        &self,
+        block_offset: f32,
+        x_pos: f32,
+        y_pos: f32,
+    ) -> (f32, f32) {
         let (inline, block) = match self.line_axes() {
-            LineAxes::Clockwise(extent) => (y, extent - x),
-            LineAxes::CounterClockwise(extent) => (extent - y, x),
-            LineAxes::Level => (x, y),
+            LineAxes::Clockwise(extent) => (y_pos, extent - x_pos),
+            LineAxes::CounterClockwise(extent) => (extent - y_pos, x_pos),
+            LineAxes::Level => (x_pos, y_pos),
         };
         (inline, block - block_offset)
     }
@@ -2288,8 +2421,8 @@ impl Node {
     }
 
     /// Computes the Document-relative coordinates of the `Node`
-    pub fn absolute_position(&self, x: f32, y: f32) -> crate::util::Point<f32> {
-        self.position_in_document(taffy::Point { x, y }, ScrollerBox::default())
+    pub fn absolute_position(&self, x_pos: f32, y_pos: f32) -> crate::util::Point<f32> {
+        self.position_in_document(taffy::Point { x: x_pos, y: y_pos }, ScrollerBox::default())
     }
 
     fn position_in_document(
@@ -2506,8 +2639,8 @@ impl Node {
     }
 
     fn offset_from(&self, target: Option<NodeId>) -> crate::util::Point<f32> {
-        let mut x = 0.0;
-        let mut y = 0.0;
+        let mut offset_x = 0.0;
+        let mut offset_y = 0.0;
         let mut current = self;
 
         // Non-atomic inlines have no layout box of their own: start from the first
@@ -2515,17 +2648,20 @@ impl Node {
         // walk from the inline root.
         if let Some(mut fragments) = self.inline_fragment_boxes(None) {
             if let Some(first) = fragments.next() {
-                x += first.left;
-                y += first.top;
+                offset_x += first.left;
+                offset_y += first.top;
             }
             let Some(inline_root) = self.inline_root_ancestor() else {
-                return crate::util::Point { x, y };
+                return crate::util::Point {
+                    x: offset_x,
+                    y: offset_y,
+                };
             };
             if Some(inline_root.id) == target {
                 let border = inline_root.final_layout().border;
                 return crate::util::Point {
-                    x: x - border.left,
-                    y: y - border.top,
+                    x: offset_x - border.left,
+                    y: offset_y - border.top,
                 };
             }
             current = inline_root;
@@ -2533,8 +2669,8 @@ impl Node {
 
         loop {
             let layout = current.final_layout();
-            x += layout.location.x;
-            y += layout.location.y;
+            offset_x += layout.location.x;
+            offset_y += layout.location.y;
 
             let Some(parent_id) = current.containing_block() else {
                 break;
@@ -2544,18 +2680,21 @@ impl Node {
                 if parent.is_collapsed_table() {
                     let place = current.unrounded_layout().location;
                     let border = parent.unrounded_layout().border;
-                    x = (x - layout.location.x + place.x - border.left / 2.0).round();
-                    y = (y - layout.location.y + place.y - border.top / 2.0).round();
+                    offset_x = (offset_x - layout.location.x + place.x - border.left / 2.0).round();
+                    offset_y = (offset_y - layout.location.y + place.y - border.top / 2.0).round();
                     break;
                 }
                 let border = parent.final_layout().border;
-                x -= border.left;
-                y -= border.top;
+                offset_x -= border.left;
+                offset_y -= border.top;
                 break;
             }
             current = parent;
         }
-        crate::util::Point { x, y }
+        crate::util::Point {
+            x: offset_x,
+            y: offset_y,
+        }
     }
 
     fn is_collapsed_table(&self) -> bool {
@@ -2659,8 +2798,8 @@ impl Node {
     pub(crate) fn scroll_range(&self) -> (crate::Point<f64>, crate::Point<f64>) {
         let layout = self.final_layout();
         let reversed = layout.scrollable_overflow_rect.is_reversed();
-        let width = layout.scroll_width() as f64;
-        let height = layout.scroll_height() as f64;
+        let width = f64::from(layout.scroll_width());
+        let height = f64::from(layout.scroll_height());
         (
             crate::Point {
                 x: if reversed.x { -width } else { 0.0 },
@@ -2699,30 +2838,36 @@ impl Node {
 
     pub fn synthetic_click_event_data(&self, mods: Modifiers) -> PageframePointerEvent {
         let absolute_position = self.absolute_position(0.0, 0.0);
-        let x = absolute_position.x + (self.final_layout().size.width / 2.0);
-        let y = absolute_position.y + (self.final_layout().size.height / 2.0);
+        let click_x = absolute_position.x + (self.final_layout().size.width / 2.0);
+        let click_y = absolute_position.y + (self.final_layout().size.height / 2.0);
 
         PageframePointerEvent {
             id: PageframePointerId::Mouse,
             is_primary: true,
             coords: PointerCoords {
-                page_x: x,
-                page_y: y,
+                page_x: click_x,
+                page_y: click_y,
 
                 // TODO: should these be different?
-                screen_x: x,
-                screen_y: y,
-                client_x: x,
-                client_y: y,
+                screen_x: click_x,
+                screen_y: click_y,
+                client_x: click_x,
+                client_y: click_y,
             },
             mods,
-            button: Default::default(),
-            buttons: Default::default(),
-            details: Default::default(),
-            element: Default::default(),
-            active_pointers: Default::default(),
+            button: pageframe_traits::events::MouseEventButton::default(),
+            buttons: pageframe_traits::events::MouseEventButtons::default(),
+            details: pageframe_traits::events::PointerDetails::default(),
+            element: pageframe_traits::events::Point::default(),
+            active_pointers: Arc::default(),
         }
     }
+}
+
+struct HitBounds {
+    matches_self: bool,
+    matches_hoisted_content: bool,
+    matches_any: bool,
 }
 
 /// It might be wrong to expose this since what does *equality* mean outside the dom?
@@ -2748,7 +2893,7 @@ impl std::fmt::Debug for Node {
             .field("stylo_element_data", &self.try_stylo_element_data())
             // .field("unrounded_layout", &self.unrounded_layout)
             // .field("final_layout", &self.final_layout)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -2774,10 +2919,10 @@ mod test {
             qual_name!("button"),
             vec![Attribute {
                 name: qual_name!("disabled"),
-                value: "".into(),
+                value: String::new(),
             }],
         ))));
-        let node = document.get_node(node).unwrap();
+        let node = document.get_node(node).expect("node exists");
 
         assert!(
             node.element_state().contains(ElementState::DISABLED),
@@ -2799,7 +2944,7 @@ mod test {
                 value: "false".into(),
             }],
         ))));
-        let node = document.get_node(node).unwrap();
+        let node = document.get_node(node).expect("node exists");
 
         assert!(
             node.element_state().contains(ElementState::DISABLED),
@@ -2818,10 +2963,10 @@ mod test {
             qual_name!("a"),
             vec![Attribute {
                 name: qual_name!("disabled"),
-                value: "".into(),
+                value: String::new(),
             }],
         ))));
-        let node = document.get_node(node).unwrap();
+        let node = document.get_node(node).expect("node exists");
 
         assert!(
             !node.element_state().contains(ElementState::DISABLED),
@@ -2840,7 +2985,7 @@ mod test {
             qual_name!("button"),
             vec![],
         ))));
-        let node = document.get_node(node).unwrap();
+        let node = document.get_node(node).expect("node exists");
 
         assert!(
             node.element_state().contains(ElementState::ENABLED),

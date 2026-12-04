@@ -25,7 +25,7 @@ pub(crate) fn auto_direction(node: &Node) -> Direction {
     let control_value = node
         .element_data()
         .and_then(ElementData::text_input_data)
-        .map(|input| input.value());
+        .map(crate::node::TextInputData::value);
     match control_value {
         Some(value) => text_direction(value),
         None => contained_direction(node),

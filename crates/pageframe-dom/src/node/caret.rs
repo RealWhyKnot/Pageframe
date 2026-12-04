@@ -354,15 +354,15 @@ impl Node {
         Some(self.before_hung_space(line, text, range.end))
     }
 
-    pub(super) fn caret_target(&self, x: f32, y: f32) -> CaretTarget {
+    pub(super) fn caret_target(&self, x_pos: f32, y_pos: f32) -> CaretTarget {
         let Some(geometry) = self.span_geometry() else {
             return CaretTarget::Shift((0.0, 0.0));
         };
-        let (x, y) = (x + geometry.inset.left, y + geometry.inset.top);
+        let (local_x, local_y) = (x_pos + geometry.inset.left, y_pos + geometry.inset.top);
         if let Some(node) = self
             .inline_hit(
-                x,
-                y,
+                local_x,
+                local_y,
                 &super::hit_probe::HitProbe::device_pixel(f64::from(geometry.scale)),
                 super::inline_hit::InlineScope::All,
             )
@@ -371,16 +371,21 @@ impl Node {
         {
             return CaretTarget::Shift(node.inline_relative_shift());
         }
-        self.line_caret_target(&geometry, x, y)
+        self.line_caret_target(&geometry, local_x, local_y)
             .unwrap_or(CaretTarget::Shift((0.0, 0.0)))
     }
 
-    fn line_caret_target(&self, geometry: &SpanGeometry, x: f32, y: f32) -> Option<CaretTarget> {
+    fn line_caret_target(
+        &self,
+        geometry: &SpanGeometry,
+        x_pos: f32,
+        y_pos: f32,
+    ) -> Option<CaretTarget> {
         let layout = &self.element_data()?.inline_layout_data.as_ref()?.layout;
         let (_, block) = self.inline_layout_point(
             geometry.block_offset,
-            x - geometry.inset.left,
-            y - geometry.inset.top,
+            x_pos - geometry.inset.left,
+            y_pos - geometry.inset.top,
         );
         let block = block * geometry.scale;
         let (_, line) = layout.line_for_offset(block)?;
@@ -422,9 +427,9 @@ impl Node {
             return None;
         }
         let point = match axes {
-            LineAxes::Level => x,
-            LineAxes::Clockwise(_) => y,
-            LineAxes::CounterClockwise(_) => -y,
+            LineAxes::Level => x_pos,
+            LineAxes::Clockwise(_) => y_pos,
+            LineAxes::CounterClockwise(_) => -y_pos,
         };
         let refs: Vec<&CaretRun> = runs.iter().collect();
         let text = &self.element_data()?.inline_layout_data.as_ref()?.text;

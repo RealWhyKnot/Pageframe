@@ -8,6 +8,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::mem;
 use std::ops::{Deref, DerefMut, Range};
+use std::sync::Arc;
 
 use crate::layout::damage::ALL_DAMAGE;
 use crate::net::{ImageHandler, ResourceHandler, StylesheetHandler};
@@ -65,7 +66,7 @@ enum SpecialOp {
 
 pub struct DocumentMutator<'doc> {
     /// Document is public as an escape hatch, but users of this API should ideally avoid using it
-    /// and prefer exposing additional functionality in DocumentMutator.
+    /// and prefer exposing additional functionality in `DocumentMutator`.
     pub doc: &'doc mut BaseDocument,
 
     eager_op_queue: Vec<SpecialOp>,
@@ -104,8 +105,50 @@ impl Drop for DocumentMutator<'_> {
     }
 }
 
+fn attribute_change_status(element: &ElementData, name: &QualName, value: &str) -> (bool, bool) {
+    let unchanged = element
+        .attrs
+        .iter()
+        .find(|attr| attr.name == *name)
+        .is_some_and(|attr| attr.value == value);
+    let state_changed = unchanged
+        && ((name.local == local_name!("value")
+            && element
+                .text_input_data()
+                .is_some_and(|input_data| input_data.value() != value))
+            || (element.name.local == local_name!("input")
+                && name.local == local_name!("checked")
+                && value
+                    .parse::<bool>()
+                    .ok()
+                    .zip(element.checkbox_input_checked())
+                    .is_some_and(|(next, cur)| next != cur)));
+    (unchanged, !unchanged || state_changed)
+}
+
+fn flush_changed_element_attribute(element: &mut ElementData, attr: &LocalName, value: &str) {
+    if *attr == local_name!("tabindex")
+        || *attr == local_name!("href")
+        || *attr == local_name!("disabled")
+    {
+        element.flush_is_focussable();
+    }
+    if *attr == local_name!("href") {
+        element.flush_link_state();
+    }
+    if *attr == local_name!("open") {
+        element.flush_open_state();
+    }
+    if *attr == local_name!("id") {
+        element.id = Some(Atom::from(value));
+    }
+    if *attr == local_name!("class") {
+        element.classes = crate::node::parse_classes(value);
+    }
+}
+
 impl DocumentMutator<'_> {
-    pub fn new<'doc>(doc: &'doc mut BaseDocument) -> DocumentMutator<'doc> {
+    pub fn new(doc: &mut BaseDocument) -> DocumentMutator<'_> {
         DocumentMutator {
             doc,
             eager_op_queue: Vec::new(),
@@ -128,38 +171,46 @@ impl DocumentMutator<'_> {
 
     // Query methods
 
+    #[must_use]
     pub fn node_has_parent(&self, node_id: NodeId) -> bool {
         self.doc.nodes[node_id].parent.is_some()
     }
 
+    #[must_use]
     pub fn previous_sibling_id(&self, node_id: NodeId) -> Option<NodeId> {
         self.doc.nodes[node_id].backward(1).map(|node| node.id)
     }
 
+    #[must_use]
     pub fn next_sibling_id(&self, node_id: NodeId) -> Option<NodeId> {
         self.doc.nodes[node_id].forward(1).map(|node| node.id)
     }
 
+    #[must_use]
     pub fn parent_id(&self, node_id: NodeId) -> Option<NodeId> {
         self.doc.nodes[node_id].parent
     }
 
+    #[must_use]
     pub fn last_child_id(&self, node_id: NodeId) -> Option<NodeId> {
         self.doc.nodes[node_id].children.last().copied()
     }
 
+    #[must_use]
     pub fn child_ids(&self, node_id: NodeId) -> ThinVec<NodeId> {
         self.doc.nodes[node_id].children.clone()
     }
 
+    #[must_use]
     pub fn element_name(&self, node_id: NodeId) -> Option<&QualName> {
         self.doc.nodes[node_id].element_data().map(|el| &el.name)
     }
 
+    #[must_use]
     pub fn node_at_path(&self, start_node_id: NodeId, path: &[u8]) -> NodeId {
         let mut current = &self.doc.nodes[start_node_id];
-        for i in path {
-            let new_id = current.children[*i as usize];
+        for &index in path {
+            let new_id = current.children[usize::from(index)];
             current = &self.doc.nodes[new_id];
         }
         current.id
@@ -182,7 +233,10 @@ impl DocumentMutator<'_> {
         data.flush_style_attribute(self.doc.guard(), &self.doc.url.url_extra_data());
 
         let id = self.doc.create_node(NodeData::Element(Box::new(data)));
-        let node = self.doc.get_node_mut(id).unwrap();
+        let node = self
+            .doc
+            .get_node_mut(id)
+            .expect("newly created node must exist");
 
         // Initialise style data
         *node.stylo_element_data_mut().ensure_init_mut() = style::data::ElementData {
@@ -200,7 +254,7 @@ impl DocumentMutator<'_> {
     /// Create (or return the existing) "template contents" fragment node for a
     /// `<template>` element. The contents node is detached from the tree (so it
     /// is inert: never styled or rendered) and is exposed to JavaScript as the
-    /// template's `content` DocumentFragment.
+    /// template's `content` `DocumentFragment`.
     pub fn template_contents(&mut self, template_id: NodeId) -> NodeId {
         if let Some(contents_id) = self.try_template_contents(template_id) {
             return contents_id;
@@ -222,6 +276,7 @@ impl DocumentMutator<'_> {
     }
 
     /// The "template contents" fragment node of a `<template>` element (if any)
+    #[must_use]
     pub fn try_template_contents(&self, template_id: NodeId) -> Option<NodeId> {
         self.doc
             .get_node(template_id)
@@ -326,7 +381,7 @@ impl DocumentMutator<'_> {
         let existing_names = element_data
             .attrs
             .iter()
-            .map(|e| e.name.clone())
+            .map(|attr| attr.name.clone())
             .collect::<HashSet<_>>();
 
         for attr in attrs
@@ -337,33 +392,19 @@ impl DocumentMutator<'_> {
         }
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "preserving public DocumentMutator::set_attribute signature"
+    )]
     pub fn set_attribute(&mut self, node_id: NodeId, name: QualName, value: &str) {
         let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
         let Some(element) = self.doc.nodes[node_id].element_data() else {
             return;
         };
-        let unchanged = element
-            .attrs
-            .iter()
-            .find(|attr| attr.name == name)
-            .is_some_and(|attr| attr.value == value);
-        let state_changed = unchanged
-            && ((name.local == local_name!("value")
-                && element
-                    .text_input_data()
-                    .is_some_and(|input_data| input_data.value() != value))
-                || (element.name.local == local_name!("input")
-                    && name.local == local_name!("checked")
-                    && value
-                        .parse::<bool>()
-                        .ok()
-                        .zip(element.checkbox_input_checked())
-                        .is_some_and(|(next, cur)| next != cur)));
-        let needs_restyle = !unchanged || state_changed;
+        let (unchanged, needs_restyle) = attribute_change_status(element, &name, value);
 
         if node_is_in_document && needs_restyle {
             self.doc.snapshot_node(node_id, &name.local);
-
             self.restyle_for_attribute_change(node_id, &name.local);
             if !unchanged {
                 self.doc
@@ -371,20 +412,20 @@ impl DocumentMutator<'_> {
             }
         }
 
-        if !unchanged && name.local == local_name!("id") && node_is_in_document {
-            if let Some(old_id) = self.doc.nodes[node_id]
+        if !unchanged
+            && name.local == local_name!("id")
+            && node_is_in_document
+            && let Some(old_id) = self.doc.nodes[node_id]
                 .element_data()
                 .map(|element| element.id.clone())
-            {
-                if let Some(old_id) = old_id {
-                    self.doc.remove_from_id_map(&old_id, node_id);
-                }
-                self.doc.add_to_id_map(value, node_id);
+        {
+            if let Some(old_id) = old_id {
+                self.doc.remove_from_id_map(&old_id, node_id);
             }
+            self.doc.add_to_id_map(value, node_id);
         }
 
         let node = &mut self.doc.nodes[node_id];
-
         let NodeData::Element(ref mut element) = node.data else {
             return;
         };
@@ -398,7 +439,6 @@ impl DocumentMutator<'_> {
                     .widget
                     .attribute_changed(&name.local, old_value, Some(value));
             }
-
             element.attrs.set(name.clone(), value);
         }
         if node_is_in_document {
@@ -411,48 +451,21 @@ impl DocumentMutator<'_> {
             );
         }
 
-        if !unchanged {
-            if name.local == local_name!("tabindex")
-                || name.local == local_name!("href")
-                || name.local == local_name!("disabled")
-            {
-                element.flush_is_focussable();
-            }
-
-            if name.local == local_name!("href") {
-                element.flush_link_state();
-            }
-
-            if name.local == local_name!("open") {
-                element.flush_open_state();
-            }
-        }
-
-        let tag = &element.name.local;
         let attr = &name.local;
-
         if !unchanged {
-            if *attr == local_name!("id") {
-                element.id = Some(Atom::from(value))
-            }
-
-            if *attr == local_name!("class") {
-                element.classes = crate::node::parse_classes(value);
-            }
+            flush_changed_element_attribute(element, attr, value);
         }
 
         if *attr == local_name!("value") {
             if let Some(input_data) = element.text_input_data_mut() {
-                // Update text input value
                 input_data.set_text(
-                    &mut self.doc.font_ctx.lock().unwrap(),
+                    &mut self.doc.font_ctx.lock().expect("font_ctx mutex poisoned"),
                     &mut self.doc.layout_ctx,
                     value,
                 );
             }
             return;
         }
-
         if *attr == local_name!("style") {
             if !unchanged {
                 element.flush_style_attribute(&self.doc.guard, &self.doc.url.url_extra_data());
@@ -460,7 +473,6 @@ impl DocumentMutator<'_> {
             }
             return;
         }
-
         if *attr == local_name!("disabled") && element.can_be_disabled() {
             if !unchanged {
                 self.disabled_roots.push(node_id);
@@ -468,14 +480,30 @@ impl DocumentMutator<'_> {
             return;
         }
 
-        // If node if not in the document, then don't apply any special behaviours
+        self.apply_set_attribute_side_effects(node_id, attr, value, unchanged);
+    }
+
+    fn apply_set_attribute_side_effects(
+        &mut self,
+        node_id: NodeId,
+        attr: &LocalName,
+        value: &str,
+        unchanged: bool,
+    ) {
+        let node = &mut self.doc.nodes[node_id];
+        let NodeData::Element(ref mut element) = node.data else {
+            return;
+        };
+        let tag = &element.name.local;
+
+        // If node is not in the document, then don't apply any special behaviours
         // and simply set the attribute value
         if !node.flags.is_in_document() {
             // Except checkedness, which is read back from the checkbox state once it exists
             if (tag, attr) == tag_and_attr!("input", "checked")
                 && element.checkbox_input_checked().is_some()
             {
-                set_input_checked_state(element, value.to_string());
+                set_input_checked_state(element, value);
             } else if (tag, attr) == tag_and_attr!("img", "src") {
                 self.load_image(node_id);
             }
@@ -490,7 +518,7 @@ impl DocumentMutator<'_> {
 
         if (tag, attr) == tag_and_attr!("input", "checked") {
             if !unchanged || element.checkbox_input_checked().is_some() {
-                set_input_checked_state(element, value.to_string());
+                set_input_checked_state(element, value);
             }
         } else if (tag, attr) == tag_and_attr!("option", "selected") {
             self.picked_options.push(node_id);
@@ -525,6 +553,10 @@ impl DocumentMutator<'_> {
         }
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "preserving public DocumentMutator::clear_attribute signature"
+    )]
     pub fn clear_attribute(&mut self, node_id: NodeId, name: QualName) {
         if name.local == local_name!("open") {
             self.doc.remove_from_top_layer(node_id);
@@ -532,30 +564,27 @@ impl DocumentMutator<'_> {
         let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
         if node_is_in_document {
             self.doc.snapshot_node(node_id, &name.local);
-
             self.restyle_for_attribute_change(node_id, &name.local);
             self.doc
                 .restyle_siblings_for_nth_of_attr(node_id, &name.local, None);
         }
 
-        if name.local == local_name!("id") && node_is_in_document {
-            if let Some(old_id) = self.doc.nodes[node_id]
+        if name.local == local_name!("id")
+            && node_is_in_document
+            && let Some(old_id) = self.doc.nodes[node_id]
                 .element_data()
                 .and_then(|element| element.id.clone())
-            {
-                self.doc.remove_from_id_map(&old_id, node_id);
-            }
+        {
+            self.doc.remove_from_id_map(&old_id, node_id);
         }
 
         let node = &mut self.doc.nodes[node_id];
-
         let Some(element) = node.element_data_mut() else {
             return;
         };
 
         let removed_attr = element.attrs.remove(&name);
-        let had_attr = removed_attr.is_some();
-        if !had_attr {
+        if removed_attr.is_none() {
             return;
         }
         self.mutations_occurred |= node_is_in_document;
@@ -578,44 +607,49 @@ impl DocumentMutator<'_> {
                 .attribute_changed(&name.local, old_value, None);
         }
 
-        if name.local == local_name!("id") {
+        let attr = &name.local;
+        if *attr == local_name!("id") {
             element.id = None;
         }
-
-        if name.local == local_name!("class") {
+        if *attr == local_name!("class") {
             element.classes.clear();
         }
-
-        // As in `set_attribute`: taking one of these away can make the element
-        // unfocusable again.
-        if name.local == local_name!("tabindex")
-            || name.local == local_name!("href")
-            || name.local == local_name!("disabled")
+        if *attr == local_name!("tabindex")
+            || *attr == local_name!("href")
+            || *attr == local_name!("disabled")
         {
             element.flush_is_focussable();
         }
-
-        if name.local == local_name!("href") {
+        if *attr == local_name!("href") {
             element.flush_link_state();
         }
-
-        if name.local == local_name!("open") {
+        if *attr == local_name!("open") {
             element.flush_open_state();
         }
-
-        // Update text input value
-        if name.local == local_name!("value") {
-            if let Some(input_data) = element.text_input_data_mut() {
-                input_data.set_text(
-                    &mut self.doc.font_ctx.lock().unwrap(),
-                    &mut self.doc.layout_ctx,
-                    "",
-                );
-            }
+        if *attr == local_name!("value")
+            && let Some(input_data) = element.text_input_data_mut()
+        {
+            input_data.set_text(
+                &mut self.doc.font_ctx.lock().expect("font_ctx mutex poisoned"),
+                &mut self.doc.layout_ctx,
+                "",
+            );
         }
 
+        self.apply_clear_attribute_side_effects(node_id, attr, node_is_in_document);
+    }
+
+    fn apply_clear_attribute_side_effects(
+        &mut self,
+        node_id: NodeId,
+        attr: &LocalName,
+        node_is_in_document: bool,
+    ) {
+        let node = &mut self.doc.nodes[node_id];
+        let Some(element) = node.element_data_mut() else {
+            return;
+        };
         let tag = &element.name.local;
-        let attr = &name.local;
 
         if *attr == local_name!("disabled") && element.can_be_disabled() {
             self.disabled_roots.push(node_id);
@@ -845,7 +879,10 @@ impl DocumentMutator<'_> {
         // A table's `cellpadding` is a presentational hint on its cells, not on the table.
         let restyles_cells = *attr == local_name!("cellpadding")
             && node.data.is_element_with_tag_name(&local_name!("table"));
-        if let Some(mut data) = node.try_stylo_element_data_mut().and_then(|s| s.get_mut()) {
+        if let Some(mut data) = node
+            .try_stylo_element_data_mut()
+            .and_then(crate::node::StyloData::get_mut)
+        {
             data.hint |= if is_style {
                 RestyleHint::RESTYLE_STYLE_ATTRIBUTE
             } else {
@@ -924,13 +961,12 @@ impl DocumentMutator<'_> {
         }
 
         let parent = &mut self.doc.nodes[parent_id];
-        if !hint.is_empty() {
-            if let Some(mut data) = parent
+        if !hint.is_empty()
+            && let Some(mut data) = parent
                 .try_stylo_element_data_mut()
-                .and_then(|s| s.get_mut())
-            {
-                data.hint |= hint;
-            }
+                .and_then(crate::node::StyloData::get_mut)
+        {
+            data.hint |= hint;
         }
         // The traversal only descends into an element flagged as having dirty descendants.
         parent.set_dirty_descendants();
@@ -969,14 +1005,14 @@ impl DocumentMutator<'_> {
         node_id: NodeId,
         on_drop: &mut dyn FnMut(NodeId),
     ) {
-        if let Some(node) = self.doc.get_node(node_id) {
-            if node.parent.is_none() {
-                self.remove_and_drop_node_with(node_id, on_drop);
-            }
+        if let Some(node) = self.doc.get_node(node_id)
+            && node.parent.is_none()
+        {
+            self.remove_and_drop_node_with(node_id, on_drop);
         }
     }
 
-    /// Remove all of the children from old_parent_id and append them to new_parent_id
+    /// Remove all of the children from `old_parent_id` and append them to `new_parent_id`
     pub fn append_children(&mut self, parent_id: NodeId, child_ids: &[NodeId]) {
         self.add_children_to_parent(parent_id, child_ids, &|parent, child_ids| {
             let index = parent.children.len();
@@ -986,9 +1022,13 @@ impl DocumentMutator<'_> {
     }
 
     pub fn insert_nodes_before(&mut self, anchor_node_id: NodeId, new_node_ids: &[NodeId]) {
-        let parent_id = self.doc.nodes[anchor_node_id].parent.unwrap();
+        let parent_id = self.doc.nodes[anchor_node_id]
+            .parent
+            .expect("anchor node must have a parent");
         self.add_children_to_parent(parent_id, new_node_ids, &|parent, child_ids| {
-            let node_child_idx = parent.index_of_child(anchor_node_id).unwrap();
+            let node_child_idx = parent
+                .index_of_child(anchor_node_id)
+                .expect("anchor node must be in parent's children");
             parent
                 .children
                 .splice(node_child_idx..node_child_idx, child_ids.iter().copied());
@@ -1104,18 +1144,18 @@ impl DocumentMutator<'_> {
             let same_count = old_chain
                 .iter()
                 .zip(&new_chain)
-                .take_while(|(o, n)| o == n)
+                .take_while(|(old, new)| old == new)
                 .count();
             for &id in old_chain.iter().skip(same_count) {
                 self.doc
                     .snapshot_node_and(id, ElementState::FOCUS_WITHIN, |node| {
-                        node.remove_focus_within()
+                        node.remove_focus_within();
                     });
             }
             for &id in new_chain.iter().skip(same_count) {
                 self.doc
                     .snapshot_node_and(id, ElementState::FOCUS_WITHIN, |node| {
-                        node.add_focus_within()
+                        node.add_focus_within();
                     });
             }
         }
@@ -1137,12 +1177,13 @@ impl DocumentMutator<'_> {
 
     // Tree mutation methods (that defer to other methods)
     pub fn insert_nodes_after(&mut self, anchor_node_id: NodeId, new_node_ids: &[NodeId]) {
-        match self.next_sibling_id(anchor_node_id) {
-            Some(id) => self.insert_nodes_before(id, new_node_ids),
-            None => {
-                let parent_id = self.parent_id(anchor_node_id).unwrap();
-                self.append_children(parent_id, new_node_ids)
-            }
+        if let Some(id) = self.next_sibling_id(anchor_node_id) {
+            self.insert_nodes_before(id, new_node_ids);
+        } else {
+            let parent_id = self
+                .parent_id(anchor_node_id)
+                .expect("anchor node must have a parent");
+            self.append_children(parent_id, new_node_ids);
         }
     }
 
@@ -1178,7 +1219,7 @@ impl DocumentMutator<'_> {
 
     /// The nearest sibling of `anchor_id` (in the direction given by `offset`:
     /// +1 = following, -1 = preceding) which is not in `excluded` — the spec's
-    /// "viable next/previous sibling" for ChildNode mutation methods
+    /// "viable next/previous sibling" for `ChildNode` mutation methods
     fn viable_sibling(
         &self,
         anchor_id: NodeId,
@@ -1197,8 +1238,8 @@ impl DocumentMutator<'_> {
         }
     }
 
-    /// ParentNode's `prepend()`: insert the nodes at the start of `parent_id`'s
-    /// children (ParentNode's `append()` is [`append_children`](Self::append_children))
+    /// `ParentNode`'s `prepend()`: insert the nodes at the start of `parent_id`'s
+    /// children (`ParentNode`'s `append()` is [`append_children`](Self::append_children))
     pub fn prepend_nodes(&mut self, parent_id: NodeId, node_ids: &[NodeId]) {
         self.detach_all(node_ids);
         match self.child_ids(parent_id).first().copied() {
@@ -1207,7 +1248,7 @@ impl DocumentMutator<'_> {
         }
     }
 
-    /// ParentNode's `replaceChildren()`: replace all of `parent_id`'s children
+    /// `ParentNode`'s `replaceChildren()`: replace all of `parent_id`'s children
     /// with the given nodes. The existing children are detached rather than
     /// dropped, so that references to them remain valid.
     pub fn replace_children(&mut self, parent_id: NodeId, node_ids: &[NodeId]) {
@@ -1218,7 +1259,7 @@ impl DocumentMutator<'_> {
         self.append_children(parent_id, node_ids);
     }
 
-    /// ChildNode's `before()`: insert the nodes before `anchor_id`. The
+    /// `ChildNode`'s `before()`: insert the nodes before `anchor_id`. The
     /// insertion point is after the nearest preceding sibling which isn't
     /// itself being inserted (or at the start of the parent if there is none).
     /// Does nothing if the anchor has no parent.
@@ -1237,7 +1278,7 @@ impl DocumentMutator<'_> {
         }
     }
 
-    /// ChildNode's `after()`: insert the nodes after `anchor_id`. The insertion
+    /// `ChildNode`'s `after()`: insert the nodes after `anchor_id`. The insertion
     /// point is before the nearest following sibling which isn't itself being
     /// inserted (or at the end of the parent if there is none). Does nothing if
     /// the anchor has no parent.
@@ -1253,7 +1294,7 @@ impl DocumentMutator<'_> {
         }
     }
 
-    /// ChildNode's `replaceWith()`: replace `anchor_id` with the nodes in its
+    /// `ChildNode`'s `replaceWith()`: replace `anchor_id` with the nodes in its
     /// parent's child list. If the anchor is itself one of the inserted nodes,
     /// they are inserted at its old position (the spec's "viable next sibling"
     /// handling). The anchor is detached rather than dropped, so references to
@@ -1275,7 +1316,7 @@ impl DocumentMutator<'_> {
     }
 }
 
-impl<'doc> DocumentMutator<'doc> {
+impl DocumentMutator<'_> {
     pub fn flush(&mut self) {
         for root in mem::take(&mut self.disabled_roots) {
             if self.doc.get_node(root).is_some() {
@@ -1330,10 +1371,10 @@ impl<'doc> DocumentMutator<'doc> {
         }
 
         #[cfg(feature = "autofocus")]
-        if let Some(node_id) = self.node_to_autofocus.take() {
-            if self.doc.get_node(node_id).is_some() {
-                self.doc.set_focus_to(node_id);
-            }
+        if let Some(node_id) = self.node_to_autofocus.take()
+            && self.doc.get_node(node_id).is_some()
+        {
+            self.doc.set_focus_to(node_id);
         }
 
         #[cfg(feature = "devtools")]
@@ -1347,10 +1388,7 @@ impl<'doc> DocumentMutator<'doc> {
 
     pub fn set_inner_html(&mut self, node_id: NodeId, html: &str) {
         self.remove_and_drop_all_children(node_id);
-        self.doc
-            .html_parser_provider
-            .clone()
-            .parse_inner_html(self, node_id, html);
+        Arc::clone(&self.doc.html_parser_provider).parse_inner_html(self, node_id, html);
     }
 
     fn flush_eager_ops(&mut self) {
@@ -1422,12 +1460,11 @@ impl<'doc> DocumentMutator<'doc> {
             }
 
             #[cfg(feature = "autofocus")]
-            if node.is_focussable() {
-                if let NodeData::Element(ref element) = node.data {
-                    if element.attr(local_name!("autofocus")).is_some() {
-                        self.node_to_autofocus = Some(node_id);
-                    }
-                }
+            if node.is_focussable()
+                && let NodeData::Element(ref element) = node.data
+                && element.attr(local_name!("autofocus")).is_some()
+            {
+                self.node_to_autofocus = Some(node_id);
             }
         });
 
@@ -1585,11 +1622,11 @@ impl<'doc> DocumentMutator<'doc> {
             self.doc.tx.clone(),
             self.doc.id(),
             Some(node.id),
-            self.doc.shell_provider.clone(),
+            Arc::clone(&self.doc.shell_provider),
             StylesheetHandler {
                 source_url: url.clone(),
                 guard: self.doc.guard.clone(),
-                net_provider: self.doc.net_provider.clone(),
+                net_provider: Arc::clone(&self.doc.net_provider),
                 abort_signal: self.doc.abort_signal.clone(),
             },
         );
@@ -1664,51 +1701,51 @@ impl<'doc> DocumentMutator<'doc> {
         node.clear_layout_cache();
         node.insert_damage(ALL_DAMAGE);
         let node = &self.doc.nodes[target_id];
-        if let Some(raw_src) = node.attr(source) {
-            if !raw_src.is_empty()
-                && let Some(src) = self.doc.resolve_url(raw_src)
-            {
-                let src_string = src.as_str();
+        if let Some(raw_src) = node.attr(source)
+            && !raw_src.is_empty()
+            && let Some(src) = self.doc.resolve_url(raw_src)
+        {
+            let src_string = src.as_str();
 
-                // Check cache first
-                if let Some(cached_image) = self.doc.image_cache.get(src_string) {
-                    #[cfg(feature = "tracing")]
-                    tracing::info!("Loading image {src_string} from cache");
-                    let node = &mut self.doc.nodes[target_id];
-                    node.element_data_mut().unwrap().special_data =
-                        SpecialElementData::Image(Box::new(cached_image.clone()));
-                    node.clear_layout_cache();
-                    node.insert_damage(ALL_DAMAGE);
-                    return;
-                }
-
-                // Check if there's already a pending request for this URL
-                if let Some(waiting_list) = self.doc.pending_images.get_mut(src_string) {
-                    #[cfg(feature = "tracing")]
-                    tracing::info!("Image {src_string} already pending, queueing node {target_id}");
-                    waiting_list.push((target_id, ImageType::Image));
-                    return;
-                }
-
-                // Start fetch and track as pending
+            // Check cache first
+            if let Some(cached_image) = self.doc.image_cache.get(src_string) {
                 #[cfg(feature = "tracing")]
-                tracing::info!("Fetching image {src_string}");
-                self.doc
-                    .pending_images
-                    .insert(src_string.to_string(), vec![(target_id, ImageType::Image)]);
-
-                self.doc.net_provider.fetch(
-                    self.doc.id(),
-                    self.doc.build_request(src),
-                    ResourceHandler::boxed(
-                        self.doc.tx.clone(),
-                        self.doc.id(),
-                        None, // Don't pass node_id, we'll handle it via pending_images
-                        self.doc.shell_provider.clone(),
-                        ImageHandler::new(ImageType::Image),
-                    ),
-                );
+                tracing::info!("Loading image {src_string} from cache");
+                let node = &mut self.doc.nodes[target_id];
+                node.element_data_mut()
+                    .expect("image node must be an element")
+                    .special_data = SpecialElementData::Image(Box::new(cached_image.clone()));
+                node.clear_layout_cache();
+                node.insert_damage(ALL_DAMAGE);
+                return;
             }
+
+            // Check if there's already a pending request for this URL
+            if let Some(waiting_list) = self.doc.pending_images.get_mut(src_string) {
+                #[cfg(feature = "tracing")]
+                tracing::info!("Image {src_string} already pending, queueing node {target_id}");
+                waiting_list.push((target_id, ImageType::Image));
+                return;
+            }
+
+            // Start fetch and track as pending
+            #[cfg(feature = "tracing")]
+            tracing::info!("Fetching image {src_string}");
+            self.doc
+                .pending_images
+                .insert(src_string.to_string(), vec![(target_id, ImageType::Image)]);
+
+            self.doc.net_provider.fetch(
+                self.doc.id(),
+                self.doc.build_request(src),
+                ResourceHandler::boxed(
+                    self.doc.tx.clone(),
+                    self.doc.id(),
+                    None, // Don't pass node_id, we'll handle it via pending_images
+                    Arc::clone(&self.doc.shell_provider),
+                    ImageHandler::new(ImageType::Image),
+                ),
+            );
         }
     }
 
@@ -1750,14 +1787,16 @@ impl<'doc> DocumentMutator<'doc> {
 
     fn load_custom_paint_src(&mut self, target_id: NodeId) {
         let node = &mut self.doc.nodes[target_id];
-        if let Some(raw_src) = node.attr(local_name!("src")) {
-            if let Ok(custom_paint_source_id) = raw_src.parse::<u64>() {
-                self.recompute_is_animating = true;
-                let canvas_data = SpecialElementData::Canvas(CanvasData {
-                    custom_paint_source_id,
-                });
-                node.element_data_mut().unwrap().special_data = canvas_data;
-            }
+        if let Some(raw_src) = node.attr(local_name!("src"))
+            && let Ok(custom_paint_source_id) = raw_src.parse::<u64>()
+        {
+            self.recompute_is_animating = true;
+            let canvas_data = SpecialElementData::Canvas(CanvasData {
+                custom_paint_source_id,
+            });
+            node.element_data_mut()
+                .expect("canvas node must be an element")
+                .special_data = canvas_data;
         }
     }
 
@@ -1775,7 +1814,9 @@ impl<'doc> DocumentMutator<'doc> {
         // Checkbox state must exist even if the input never gets a box (e.g. `display: none`
         // inside a `<label>`), so that it can be toggled and matched by `:checked`.
         if let ("input", Some("checkbox" | "radio")) = (tagname, type_attr) {
-            let element = self.doc.nodes[target_id].element_data_mut().unwrap();
+            let element = self.doc.nodes[target_id]
+                .element_data_mut()
+                .expect("input node must be an element");
             if element.checkbox_input_checked().is_none() {
                 let checked = element.has_attr(local_name!("checked"));
                 element.special_data = SpecialElementData::CheckboxInput(checked);
@@ -1821,7 +1862,7 @@ impl<'doc> DocumentMutator<'doc> {
 }
 
 /// Set 'checked' state on an input based on given attributevalue
-fn set_input_checked_state(element: &mut ElementData, value: String) {
+fn set_input_checked_state(element: &mut ElementData, value: &str) {
     let Ok(checked) = value.parse() else {
         return;
     };
@@ -1992,7 +2033,7 @@ mod test {
                         },
                         Attribute {
                             name: qual_name!("lang"),
-                            value: "".into(),
+                            value: String::new(),
                         },
                     ]
                 };
@@ -2013,7 +2054,7 @@ mod test {
                 } else {
                     vec![
                         ("title".into(), None, Some("initial".into())),
-                        ("lang".into(), None, Some("".into())),
+                        ("lang".into(), None, Some(String::new())),
                     ]
                 };
                 assert_eq!(*calls.lock().unwrap(), expected);
@@ -2068,7 +2109,7 @@ mod test {
             qual_name!("button"),
             vec![Attribute {
                 name: qual_name!("disabled"),
-                value: "".into(),
+                value: String::new(),
             }],
         ))));
 
@@ -2237,7 +2278,7 @@ mod test {
     fn mutator_requests_redraw_only_after_mutation() {
         let shell = Arc::new(RedrawShell::default());
         let mut document = BaseDocument::new(DocumentConfig {
-            shell_provider: Some(shell.clone()),
+            shell_provider: Some(Arc::<RedrawShell>::clone(&shell)),
             ..Default::default()
         });
         let root_id = document.root_node().id;
@@ -2289,43 +2330,69 @@ mod test {
     }
 
     #[cfg(feature = "devtools")]
-    #[test]
-    fn devtools_provider_records_in_document_mutations() {
-        use pageframe_traits::devtools::{
-            AttributeChanged, CharacterDataChanged, DevtoolsProvider, MutationRecord, NodeInserted,
-            NodeRemoved,
-        };
-        use std::sync::Mutex;
+    #[derive(Default)]
+    struct MutationRecorder(std::sync::Mutex<Vec<pageframe_traits::devtools::MutationRecord>>);
 
-        #[derive(Default)]
-        struct Recorder(Mutex<Vec<MutationRecord>>);
-        impl DevtoolsProvider for Recorder {
-            fn mutations(&self, records: &[MutationRecord]) {
-                self.0.lock().unwrap().extend_from_slice(records);
-            }
+    #[cfg(feature = "devtools")]
+    impl pageframe_traits::devtools::DevtoolsProvider for MutationRecorder {
+        fn mutations(&self, records: &[pageframe_traits::devtools::MutationRecord]) {
+            self.0.lock().unwrap().extend_from_slice(records);
         }
+    }
 
-        let inserted = |parent_id, node_id, previous_sibling_id| {
-            MutationRecord::NodeInserted(NodeInserted {
+    #[cfg(feature = "devtools")]
+    fn record_inserted(
+        parent_id: NodeId,
+        node_id: NodeId,
+        previous_sibling_id: Option<NodeId>,
+    ) -> pageframe_traits::devtools::MutationRecord {
+        pageframe_traits::devtools::MutationRecord::NodeInserted(
+            pageframe_traits::devtools::NodeInserted {
                 parent_id,
                 node_id,
                 previous_sibling_id,
-            })
-        };
-        let removed =
-            |parent_id, node_id| MutationRecord::NodeRemoved(NodeRemoved { parent_id, node_id });
-        let attr_changed = |node_id, name: &str| {
-            MutationRecord::AttributeChanged(AttributeChanged {
+            },
+        )
+    }
+
+    #[cfg(feature = "devtools")]
+    fn record_removed(
+        parent_id: NodeId,
+        node_id: NodeId,
+    ) -> pageframe_traits::devtools::MutationRecord {
+        pageframe_traits::devtools::MutationRecord::NodeRemoved(
+            pageframe_traits::devtools::NodeRemoved { parent_id, node_id },
+        )
+    }
+
+    #[cfg(feature = "devtools")]
+    fn record_attr_changed(
+        node_id: NodeId,
+        name: &str,
+    ) -> pageframe_traits::devtools::MutationRecord {
+        pageframe_traits::devtools::MutationRecord::AttributeChanged(
+            pageframe_traits::devtools::AttributeChanged {
                 node_id,
                 name: name.into(),
-            })
-        };
-        let text_changed =
-            |node_id| MutationRecord::CharacterDataChanged(CharacterDataChanged { node_id });
+            },
+        )
+    }
 
-        let recorder = Arc::new(Recorder::default());
+    #[cfg(feature = "devtools")]
+    fn record_text_changed(node_id: NodeId) -> pageframe_traits::devtools::MutationRecord {
+        pageframe_traits::devtools::MutationRecord::CharacterDataChanged(
+            pageframe_traits::devtools::CharacterDataChanged { node_id },
+        )
+    }
+
+    #[cfg(feature = "devtools")]
+    #[test]
+    fn devtools_provider_records_in_document_mutations() {
+        use pageframe_traits::devtools::MutationRecord;
+
+        let recorder = Arc::new(MutationRecorder::default());
         let mut document = BaseDocument::new(DocumentConfig {
-            devtools_provider: Some(recorder.clone()),
+            devtools_provider: Some(Arc::<MutationRecorder>::clone(&recorder)),
             ..Default::default()
         });
         let root_id = document.root_node().id;
@@ -2339,12 +2406,12 @@ mod test {
         mutator.set_attribute(div, qual_name!("id"), "x");
         mutator.set_node_text(text, "b");
         mutator.flush();
-        assert!(take().is_empty());
+        assert_eq!(take(), Vec::<MutationRecord>::new());
         // Mutations are delivered when the mutator is flushed
         mutator.append_children(root_id, &[div]);
-        assert!(take().is_empty());
+        assert_eq!(take(), Vec::<MutationRecord>::new());
         mutator.flush();
-        assert_eq!(take(), [inserted(root_id, div, None)]);
+        assert_eq!(take(), [record_inserted(root_id, div, None)]);
 
         mutator.set_attribute(div, qual_name!("class"), "c");
         mutator.clear_attribute(div, qual_name!("class"));
@@ -2361,12 +2428,12 @@ mod test {
         assert_eq!(
             take(),
             [
-                attr_changed(div, "class"),
-                attr_changed(div, "class"),
-                text_changed(text),
-                text_changed(text),
-                inserted(div, comment, Some(text)),
-                text_changed(comment),
+                record_attr_changed(div, "class"),
+                record_attr_changed(div, "class"),
+                record_text_changed(text),
+                record_text_changed(text),
+                record_inserted(div, comment, Some(text)),
+                record_text_changed(comment),
             ]
         );
         assert!(matches!(
@@ -2386,22 +2453,28 @@ mod test {
         assert_eq!(
             take(),
             [
-                inserted(root_id, span, Some(div)),
-                removed(div, text),
-                inserted(span, text, None),
-                removed(root_id, span),
-                inserted(root_id, span, Some(div)),
-                removed(span, text),
-                removed(root_id, div),
+                record_inserted(root_id, span, Some(div)),
+                record_removed(div, text),
+                record_inserted(span, text, None),
+                record_removed(root_id, span),
+                record_inserted(root_id, span, Some(div)),
+                record_removed(span, text),
+                record_removed(root_id, div),
             ]
         );
 
         // Whitespace-only text is skipped when finding the previous sibling
         let ws = mutator.create_text_node(" ");
-        let b = mutator.create_element(qual_name!("b"), vec![]);
-        mutator.append_children(span, &[ws, b]);
+        let bold = mutator.create_element(qual_name!("b"), vec![]);
+        mutator.append_children(span, &[ws, bold]);
         mutator.flush();
-        assert_eq!(take(), [inserted(span, ws, None), inserted(span, b, None)]);
+        assert_eq!(
+            take(),
+            [
+                record_inserted(span, ws, None),
+                record_inserted(span, bold, None),
+            ]
+        );
         drop(mutator);
     }
 
@@ -2409,7 +2482,7 @@ mod test {
     fn moving_subtree_out_of_document_clears_in_document_flag() {
         let shell = Arc::new(RedrawShell::default());
         let mut document = BaseDocument::new(DocumentConfig {
-            shell_provider: Some(shell.clone()),
+            shell_provider: Some(Arc::<RedrawShell>::clone(&shell)),
             ..Default::default()
         });
         let root_id = document.root_node().id;
@@ -2629,9 +2702,9 @@ mod test {
         }
     }
 
-    fn div(m: &mut DocumentMutator<'_>, attrs: &[(&str, &str)]) -> NodeId {
-        let attrs = attrs.iter().map(|(k, v)| attr(k, v)).collect();
-        m.create_element(qual_name!("div"), attrs)
+    fn div(mutator: &mut DocumentMutator<'_>, attrs: &[(&str, &str)]) -> NodeId {
+        let attrs = attrs.iter().map(|(key, val)| attr(key, val)).collect();
+        mutator.create_element(qual_name!("div"), attrs)
     }
 
     /// Tag, layout and resolved style of every element and `::before`/`::after`, in tree order.
@@ -2643,8 +2716,13 @@ mod test {
         while let Some((id, pseudo)) = stack.pop() {
             let node = doc.get_node(id).unwrap();
             if let Some(el) = node.element_data() {
-                let l = node.final_layout();
-                let rect = [l.location.x, l.location.y, l.size.width, l.size.height];
+                let layout = node.final_layout();
+                let rect = [
+                    layout.location.x,
+                    layout.location.y,
+                    layout.size.width,
+                    layout.size.height,
+                ];
                 let style = crate::resolved_style_property_names()
                     .iter()
                     .map(|name| doc.resolved_style_value(id, name))
@@ -2661,24 +2739,28 @@ mod test {
     /// Asserts that the incremental result matches the fresh one, element by element,
     /// naming the first differing property.
     fn assert_matches_fresh(incremental: &Snapshot, fresh: &Snapshot) {
-        let boxes = |s: &Snapshot| -> Vec<(String, [f32; 4])> {
-            s.iter().map(|(n, r, _)| (n.clone(), *r)).collect()
+        let boxes = |snap: &Snapshot| -> Vec<(String, [f32; 4])> {
+            snap.iter()
+                .map(|(name, rect, _)| (name.clone(), *rect))
+                .collect()
         };
         assert_eq!(
             boxes(incremental),
             boxes(fresh),
             "incremental layout differs from a fresh layout of the mutated document"
         );
-        for (i, ((name, _, inc), (_, _, fre))) in incremental.iter().zip(fresh).enumerate() {
+        for (idx, ((name, _, inc), (_, _, fre))) in incremental.iter().zip(fresh).enumerate() {
             let differing: Vec<String> = crate::resolved_style_property_names()
                 .iter()
                 .zip(inc.iter().zip(fre))
-                .filter(|(_, (a, b))| a != b)
-                .map(|(property, (a, b))| format!("{property}: {a:?} vs {b:?}"))
+                .filter(|(_, (inc_val, fresh_val))| inc_val != fresh_val)
+                .map(|(property, (inc_val, fresh_val))| {
+                    format!("{property}: {inc_val:?} vs {fresh_val:?}")
+                })
                 .collect();
             assert!(
                 differing.is_empty(),
-                "resolved style of {name} (element {i}) differs from a fresh layout of the mutated document: {}",
+                "resolved style of {name} (element {idx}) differs from a fresh layout of the mutated document: {}",
                 differing.join(", ")
             );
         }
@@ -2715,10 +2797,10 @@ mod test {
             )));
             let root_id = doc.root_node().id;
             let ids = {
-                let mut m = doc.mutate();
-                let html = m.create_element(qual_name!("html"), vec![]);
-                m.append_children(root_id, &[html]);
-                build(&mut m)
+                let mut mutator = doc.mutate();
+                let html = mutator.create_element(qual_name!("html"), vec![]);
+                mutator.append_children(root_id, &[html]);
+                build(&mut mutator)
             };
             (doc, ids)
         };
@@ -2744,35 +2826,35 @@ mod test {
         );
     }
 
-    fn parent_with_children(m: &mut DocumentMutator<'_>, count: usize) -> Vec<NodeId> {
-        let root_id = m.doc.root_element().id;
-        let parent = div(m, &[]);
-        let children: Vec<NodeId> = (0..count).map(|_| div(m, &[])).collect();
-        m.append_children(parent, &children);
-        m.append_children(root_id, &[parent]);
+    fn parent_with_children(mutator: &mut DocumentMutator<'_>, count: usize) -> Vec<NodeId> {
+        let root_id = mutator.doc.root_element().id;
+        let parent = div(mutator, &[]);
+        let children: Vec<NodeId> = (0..count).map(|_| div(mutator, &[])).collect();
+        mutator.append_children(parent, &children);
+        mutator.append_children(root_id, &[parent]);
         std::iter::once(parent).chain(children).collect()
     }
 
     /// `html > parent.hidden > [child, child]`, ids in that order; `.hidden` is `display: none`.
-    fn hidden_parent_with_children(m: &mut DocumentMutator<'_>, count: usize) -> Vec<NodeId> {
-        let ids = parent_with_children(m, count);
-        m.set_attribute(ids[0], qual_name!("class"), "hidden");
+    fn hidden_parent_with_children(mutator: &mut DocumentMutator<'_>, count: usize) -> Vec<NodeId> {
+        let ids = parent_with_children(mutator, count);
+        mutator.set_attribute(ids[0], qual_name!("class"), "hidden");
         ids
     }
 
     const HIDDEN_CSS: &str = "div { height: 10px; width: 100px } .hidden { display: none }";
 
-    fn unhide(m: &mut DocumentMutator<'_>, ids: &[NodeId]) {
-        m.clear_attribute(ids[0], qual_name!("class"));
+    fn unhide(mutator: &mut DocumentMutator<'_>, ids: &[NodeId]) {
+        mutator.clear_attribute(ids[0], qual_name!("class"));
     }
 
     #[test]
     fn attribute_change_in_hidden_subtree_then_unhide() {
         check_incremental_restyle_steps(
             &format!("{HIDDEN_CSS} [data-a] ~ div {{ width: 200px; color: red }}"),
-            |m| hidden_parent_with_children(m, 3),
+            |mutator| hidden_parent_with_children(mutator, 3),
             &[
-                &|m, ids| m.set_attribute(ids[1], qual_name("data-a"), "1"),
+                &|mutator, ids| mutator.set_attribute(ids[1], qual_name("data-a"), "1"),
                 &unhide,
             ],
         );
@@ -2782,14 +2864,14 @@ mod test {
     fn class_change_in_hidden_subtree_then_unhide() {
         check_incremental_restyle_steps(
             &format!("{HIDDEN_CSS} .x {{ width: 200px }} .x div {{ color: red }}"),
-            |m| {
-                let ids = hidden_parent_with_children(m, 1);
-                let grandchild = div(m, &[]);
-                m.append_children(ids[1], &[grandchild]);
+            |mutator| {
+                let ids = hidden_parent_with_children(mutator, 1);
+                let grandchild = div(mutator, &[]);
+                mutator.append_children(ids[1], &[grandchild]);
                 ids
             },
             &[
-                &|m, ids| m.set_attribute(ids[1], qual_name!("class"), "x"),
+                &|mutator, ids| mutator.set_attribute(ids[1], qual_name!("class"), "x"),
                 &unhide,
             ],
         );
@@ -2799,14 +2881,14 @@ mod test {
     fn style_change_in_hidden_subtree_then_unhide() {
         check_incremental_restyle_steps(
             &format!("{HIDDEN_CSS} .half {{ width: 50% }}"),
-            |m| {
-                let ids = hidden_parent_with_children(m, 1);
-                let grandchild = div(m, &[("class", "half")]);
-                m.append_children(ids[1], &[grandchild]);
+            |mutator| {
+                let ids = hidden_parent_with_children(mutator, 1);
+                let grandchild = div(mutator, &[("class", "half")]);
+                mutator.append_children(ids[1], &[grandchild]);
                 ids
             },
             &[
-                &|m, ids| m.set_attribute(ids[1], qual_name!("style"), "width: 400px"),
+                &|mutator, ids| mutator.set_attribute(ids[1], qual_name!("style"), "width: 400px"),
                 &unhide,
             ],
         );
@@ -2816,11 +2898,11 @@ mod test {
     fn insert_in_hidden_subtree_then_unhide() {
         check_incremental_restyle_steps(
             &format!("{HIDDEN_CSS} div:last-child {{ height: 30px }} div:empty {{ width: 20px }}"),
-            |m| hidden_parent_with_children(m, 1),
+            |mutator| hidden_parent_with_children(mutator, 1),
             &[
-                &|m, ids| {
-                    let child = div(m, &[]);
-                    m.append_children(ids[0], &[child]);
+                &|mutator, ids| {
+                    let child = div(mutator, &[]);
+                    mutator.append_children(ids[0], &[child]);
                 },
                 &unhide,
             ],
@@ -2831,10 +2913,10 @@ mod test {
     fn remove_in_hidden_subtree_then_unhide() {
         check_incremental_restyle_steps(
             &format!("{HIDDEN_CSS} div:first-child {{ height: 30px }}"),
-            |m| hidden_parent_with_children(m, 2),
+            |mutator| hidden_parent_with_children(mutator, 2),
             &[
-                &|m, ids| {
-                    m.remove_and_drop_node(ids[1]);
+                &|mutator, ids| {
+                    mutator.remove_and_drop_node(ids[1]);
                 },
                 &unhide,
             ],
@@ -2847,14 +2929,14 @@ mod test {
             &format!(
                 "{HIDDEN_CSS} .x > div::before {{ content: 'a'; display: block; height: 20px }}"
             ),
-            |m| {
-                let ids = hidden_parent_with_children(m, 1);
-                let grandchild = div(m, &[]);
-                m.append_children(ids[1], &[grandchild]);
+            |mutator| {
+                let ids = hidden_parent_with_children(mutator, 1);
+                let grandchild = div(mutator, &[]);
+                mutator.append_children(ids[1], &[grandchild]);
                 ids
             },
             &[
-                &|m, ids| m.set_attribute(ids[1], qual_name!("class"), "x"),
+                &|mutator, ids| mutator.set_attribute(ids[1], qual_name!("class"), "x"),
                 &unhide,
             ],
         );
@@ -2864,10 +2946,10 @@ mod test {
     fn unhide_and_attribute_change_in_one_batch() {
         check_incremental_restyle(
             &format!("{HIDDEN_CSS} [data-a] ~ div {{ width: 200px; color: red }}"),
-            |m| hidden_parent_with_children(m, 3),
-            |m, ids| {
-                unhide(m, ids);
-                m.set_attribute(ids[1], qual_name("data-a"), "1");
+            |mutator| hidden_parent_with_children(mutator, 3),
+            |mutator, ids| {
+                unhide(mutator, ids);
+                mutator.set_attribute(ids[1], qual_name("data-a"), "1");
             },
         );
     }
@@ -2876,11 +2958,11 @@ mod test {
     fn hide_and_attribute_change_then_unhide() {
         check_incremental_restyle_steps(
             &format!("{HIDDEN_CSS} [data-a] ~ div {{ width: 200px; color: red }}"),
-            |m| parent_with_children(m, 3),
+            |mutator| parent_with_children(mutator, 3),
             &[
-                &|m, ids| {
-                    m.set_attribute(ids[0], qual_name!("class"), "hidden");
-                    m.set_attribute(ids[1], qual_name("data-a"), "1");
+                &|mutator, ids| {
+                    mutator.set_attribute(ids[0], qual_name!("class"), "hidden");
+                    mutator.set_attribute(ids[1], qual_name("data-a"), "1");
                 },
                 &unhide,
             ],
@@ -2891,12 +2973,12 @@ mod test {
     fn hide_then_mutate_then_unhide() {
         check_incremental_restyle_steps(
             &format!("{HIDDEN_CSS} .x {{ color: red }} div:empty {{ width: 20px }}"),
-            |m| parent_with_children(m, 2),
+            |mutator| parent_with_children(mutator, 2),
             &[
-                &|m, ids| m.set_attribute(ids[0], qual_name!("class"), "hidden"),
-                &|m, ids| {
-                    m.set_attribute(ids[1], qual_name!("class"), "x");
-                    m.remove_and_drop_node(ids[2]);
+                &|mutator, ids| mutator.set_attribute(ids[0], qual_name!("class"), "hidden"),
+                &|mutator, ids| {
+                    mutator.set_attribute(ids[1], qual_name!("class"), "x");
+                    mutator.remove_and_drop_node(ids[2]);
                 },
                 &unhide,
             ],
@@ -2907,8 +2989,8 @@ mod test {
     fn class_change_restyles_descendants() {
         check_incremental_restyle(
             "div { height: 10px; width: 100px } .wide div { width: 300px }",
-            |m| parent_with_children(m, 1),
-            |m, ids| m.set_attribute(ids[0], qual_name!("class"), "wide"),
+            |mutator| parent_with_children(mutator, 1),
+            |mutator, ids| mutator.set_attribute(ids[0], qual_name!("class"), "wide"),
         );
     }
 
@@ -2916,12 +2998,12 @@ mod test {
     fn class_removal_restyles_descendants() {
         check_incremental_restyle(
             "div { height: 10px; width: 100px } .wide div { width: 300px }",
-            |m| {
-                let ids = parent_with_children(m, 1);
-                m.set_attribute(ids[0], qual_name!("class"), "wide");
+            |mutator| {
+                let ids = parent_with_children(mutator, 1);
+                mutator.set_attribute(ids[0], qual_name!("class"), "wide");
                 ids
             },
-            |m, ids| m.clear_attribute(ids[0], qual_name!("class")),
+            |mutator, ids| mutator.clear_attribute(ids[0], qual_name!("class")),
         );
     }
 
@@ -2929,8 +3011,8 @@ mod test {
     fn id_change_restyles_children() {
         check_incremental_restyle(
             "div { height: 10px; width: 100px } #x > div { height: 50px }",
-            |m| parent_with_children(m, 2),
-            |m, ids| m.set_attribute(ids[0], qual_name!("id"), "x"),
+            |mutator| parent_with_children(mutator, 2),
+            |mutator, ids| mutator.set_attribute(ids[0], qual_name!("id"), "x"),
         );
     }
 
@@ -2938,8 +3020,8 @@ mod test {
     fn attribute_change_restyles_later_siblings() {
         check_incremental_restyle(
             "div { height: 10px; width: 50px } [data-a] ~ div { width: 200px }",
-            |m| parent_with_children(m, 3),
-            |m, ids| m.set_attribute(ids[1], qual_name("data-a"), "1"),
+            |mutator| parent_with_children(mutator, 3),
+            |mutator, ids| mutator.set_attribute(ids[1], qual_name("data-a"), "1"),
         );
     }
 
@@ -2947,15 +3029,15 @@ mod test {
     fn style_attribute_change_restyles_inheriting_descendants() {
         check_incremental_restyle(
             "div { height: 10px } .em { width: 2em }",
-            |m| {
-                let root_id = m.doc.root_element().id;
-                let parent = div(m, &[]);
-                let child = div(m, &[("class", "em")]);
-                m.append_children(parent, &[child]);
-                m.append_children(root_id, &[parent]);
+            |mutator| {
+                let root_id = mutator.doc.root_element().id;
+                let parent = div(mutator, &[]);
+                let child = div(mutator, &[("class", "em")]);
+                mutator.append_children(parent, &[child]);
+                mutator.append_children(root_id, &[parent]);
                 vec![parent, child]
             },
-            |m, ids| m.set_attribute(ids[0], qual_name!("style"), "font-size: 40px"),
+            |mutator, ids| mutator.set_attribute(ids[0], qual_name!("style"), "font-size: 40px"),
         );
     }
 
@@ -2963,15 +3045,15 @@ mod test {
     fn style_width_change_relayouts_descendants() {
         check_incremental_restyle(
             "div { height: 10px } .half { width: 50% }",
-            |m| {
-                let root_id = m.doc.root_element().id;
-                let parent = div(m, &[("style", "width: 400px")]);
-                let child = div(m, &[("class", "half")]);
-                m.append_children(parent, &[child]);
-                m.append_children(root_id, &[parent]);
+            |mutator| {
+                let root_id = mutator.doc.root_element().id;
+                let parent = div(mutator, &[("style", "width: 400px")]);
+                let child = div(mutator, &[("class", "half")]);
+                mutator.append_children(parent, &[child]);
+                mutator.append_children(root_id, &[parent]);
                 vec![parent, child]
             },
-            |m, ids| m.set_style_property(ids[0], "width", "200px"),
+            |mutator, ids| mutator.set_style_property(ids[0], "width", "200px"),
         );
     }
 
@@ -2979,10 +3061,10 @@ mod test {
     fn appending_a_child_restyles_empty_parent() {
         check_incremental_restyle(
             "div { height: 10px; width: 100px } div:empty { height: 30px }",
-            |m| parent_with_children(m, 0),
-            |m, ids| {
-                let child = div(m, &[]);
-                m.append_children(ids[0], &[child]);
+            |mutator| parent_with_children(mutator, 0),
+            |mutator, ids| {
+                let child = div(mutator, &[]);
+                mutator.append_children(ids[0], &[child]);
             },
         );
     }
@@ -2991,9 +3073,9 @@ mod test {
     fn removing_the_last_child_restyles_empty_parent() {
         check_incremental_restyle(
             "div { height: 10px; width: 100px } div:empty { height: 30px }",
-            |m| parent_with_children(m, 1),
-            |m, ids| {
-                m.remove_and_drop_node(ids[1]);
+            |mutator| parent_with_children(mutator, 1),
+            |mutator, ids| {
+                mutator.remove_and_drop_node(ids[1]);
             },
         );
     }
@@ -3002,10 +3084,10 @@ mod test {
     fn inserting_a_child_restyles_nth_child_siblings() {
         check_incremental_restyle(
             "div { height: 10px; width: 50px } div:nth-child(2n) { width: 200px }",
-            |m| parent_with_children(m, 3),
-            |m, ids| {
-                let child = div(m, &[]);
-                m.insert_nodes_before(ids[1], &[child]);
+            |mutator| parent_with_children(mutator, 3),
+            |mutator, ids| {
+                let child = div(mutator, &[]);
+                mutator.insert_nodes_before(ids[1], &[child]);
             },
         );
     }
@@ -3014,9 +3096,9 @@ mod test {
     fn removing_a_child_restyles_nth_child_siblings() {
         check_incremental_restyle(
             "div { height: 10px; width: 50px } div:nth-child(2n) { width: 200px }",
-            |m| parent_with_children(m, 3),
-            |m, ids| {
-                m.remove_and_drop_node(ids[1]);
+            |mutator| parent_with_children(mutator, 3),
+            |mutator, ids| {
+                mutator.remove_and_drop_node(ids[1]);
             },
         );
     }
@@ -3025,10 +3107,10 @@ mod test {
     fn appending_a_child_restyles_previous_last_child() {
         check_incremental_restyle(
             "div { height: 10px; width: 50px } div:last-child { width: 200px }",
-            |m| parent_with_children(m, 2),
-            |m, ids| {
-                let child = div(m, &[]);
-                m.append_children(ids[0], &[child]);
+            |mutator| parent_with_children(mutator, 2),
+            |mutator, ids| {
+                let child = div(mutator, &[]);
+                mutator.append_children(ids[0], &[child]);
             },
         );
     }
@@ -3037,9 +3119,9 @@ mod test {
     fn removing_the_first_child_restyles_new_first_child() {
         check_incremental_restyle(
             "div { height: 10px; width: 50px } div:first-child { width: 200px }",
-            |m| parent_with_children(m, 2),
-            |m, ids| {
-                m.remove_and_drop_node(ids[1]);
+            |mutator| parent_with_children(mutator, 2),
+            |mutator, ids| {
+                mutator.remove_and_drop_node(ids[1]);
             },
         );
     }
@@ -3048,10 +3130,10 @@ mod test {
     fn inserting_a_sibling_restyles_later_siblings() {
         check_incremental_restyle(
             "div { height: 10px; width: 50px } .a ~ div { width: 200px }",
-            |m| parent_with_children(m, 2),
-            |m, ids| {
-                let child = div(m, &[("class", "a")]);
-                m.insert_nodes_before(ids[1], &[child]);
+            |mutator| parent_with_children(mutator, 2),
+            |mutator, ids| {
+                let child = div(mutator, &[("class", "a")]);
+                mutator.insert_nodes_before(ids[1], &[child]);
             },
         );
     }
@@ -3060,20 +3142,20 @@ mod test {
     fn style_change_on_inline_element_rebuilds_inline_layout() {
         check_incremental_restyle(
             "div { width: 300px; font-size: 20px }",
-            |m| {
-                let root_id = m.doc.root_element().id;
-                let block = div(m, &[]);
-                let before = m.create_text_node("Text is available under the ");
-                let link = m.create_element(qual_name!("a"), vec![]);
+            |mutator| {
+                let root_id = mutator.doc.root_element().id;
+                let block = div(mutator, &[]);
+                let before = mutator.create_text_node("Text is available under the ");
+                let link = mutator.create_element(qual_name!("a"), vec![]);
                 let link_text =
-                    m.create_text_node("Creative Commons Attribution-ShareAlike 4.0 License");
-                let after = m.create_text_node("; additional terms may apply.");
-                m.append_children(link, &[link_text]);
-                m.append_children(block, &[before, link, after]);
-                m.append_children(root_id, &[block]);
+                    mutator.create_text_node("Creative Commons Attribution-ShareAlike 4.0 License");
+                let after = mutator.create_text_node("; additional terms may apply.");
+                mutator.append_children(link, &[link_text]);
+                mutator.append_children(block, &[before, link, after]);
+                mutator.append_children(root_id, &[block]);
                 vec![block, link]
             },
-            |m, ids| m.set_attribute(ids[1], qual_name!("style"), "font-size: 40px"),
+            |mutator, ids| mutator.set_attribute(ids[1], qual_name!("style"), "font-size: 40px"),
         );
     }
 
@@ -3081,17 +3163,17 @@ mod test {
     fn moving_a_child_restyles_both_parents() {
         check_incremental_restyle(
             "div { height: 10px; width: 50px } div:empty { height: 30px } div:last-child { width: 200px }",
-            |m| {
-                let root_id = m.doc.root_element().id;
-                let a = div(m, &[]);
-                let b = div(m, &[]);
-                let child = div(m, &[]);
-                let other = div(m, &[]);
-                m.append_children(a, &[child, other]);
-                m.append_children(root_id, &[a, b]);
-                vec![a, b, child]
+            |mutator| {
+                let root_id = mutator.doc.root_element().id;
+                let first = div(mutator, &[]);
+                let second = div(mutator, &[]);
+                let child = div(mutator, &[]);
+                let other = div(mutator, &[]);
+                mutator.append_children(first, &[child, other]);
+                mutator.append_children(root_id, &[first, second]);
+                vec![first, second, child]
             },
-            |m, ids| m.append_children(ids[1], &[ids[2]]),
+            |mutator, ids| mutator.append_children(ids[1], &[ids[2]]),
         );
     }
 
@@ -3099,8 +3181,8 @@ mod test {
     fn class_change_recolors_descendants() {
         check_incremental_restyle(
             "div { height: 10px; width: 100px } .x div { color: red }",
-            |m| parent_with_children(m, 1),
-            |m, ids| m.set_attribute(ids[0], qual_name!("class"), "x"),
+            |mutator| parent_with_children(mutator, 1),
+            |mutator, ids| mutator.set_attribute(ids[0], qual_name!("class"), "x"),
         );
     }
 
@@ -3111,8 +3193,8 @@ mod test {
     fn class_change_creates_before_pseudo_on_children() {
         check_incremental_restyle(
             PSEUDO_CSS,
-            |m| parent_with_children(m, 1),
-            |m, ids| m.set_attribute(ids[0], qual_name!("class"), "x"),
+            |mutator| parent_with_children(mutator, 1),
+            |mutator, ids| mutator.set_attribute(ids[0], qual_name!("class"), "x"),
         );
     }
 
@@ -3120,12 +3202,12 @@ mod test {
     fn class_removal_removes_before_pseudo_on_children() {
         check_incremental_restyle(
             PSEUDO_CSS,
-            |m| {
-                let ids = parent_with_children(m, 1);
-                m.set_attribute(ids[0], qual_name!("class"), "x");
+            |mutator| {
+                let ids = parent_with_children(mutator, 1);
+                mutator.set_attribute(ids[0], qual_name!("class"), "x");
                 ids
             },
-            |m, ids| m.clear_attribute(ids[0], qual_name!("class")),
+            |mutator, ids| mutator.clear_attribute(ids[0], qual_name!("class")),
         );
     }
 
@@ -3134,8 +3216,8 @@ mod test {
         check_incremental_restyle(
             "div { height: 10px; width: 100px } \
              [data-a] ~ div::after { content: 'a'; display: block; height: 20px }",
-            |m| parent_with_children(m, 2),
-            |m, ids| m.set_attribute(ids[1], qual_name("data-a"), ""),
+            |mutator| parent_with_children(mutator, 2),
+            |mutator, ids| mutator.set_attribute(ids[1], qual_name("data-a"), ""),
         );
     }
 
@@ -3145,8 +3227,8 @@ mod test {
             "div { height: 10px; width: 100px } \
              div::before { content: 'a'; display: block; height: 20px } \
              .x > div::before { color: red }",
-            |m| parent_with_children(m, 1),
-            |m, ids| m.set_attribute(ids[0], qual_name!("class"), "x"),
+            |mutator| parent_with_children(mutator, 1),
+            |mutator, ids| mutator.set_attribute(ids[0], qual_name!("class"), "x"),
         );
     }
 
@@ -3156,8 +3238,8 @@ mod test {
             "div { height: 10px; width: 100px } \
              div::after { content: 'a'; display: block; height: 20px } \
              [data-a] ~ div::after { color: red }",
-            |m| parent_with_children(m, 2),
-            |m, ids| m.set_attribute(ids[1], qual_name("data-a"), ""),
+            |mutator| parent_with_children(mutator, 2),
+            |mutator, ids| mutator.set_attribute(ids[1], qual_name("data-a"), ""),
         );
     }
 
@@ -3178,10 +3260,10 @@ mod test {
             )));
             let root_id = doc.root_node().id;
             let ids = {
-                let mut m = doc.mutate();
-                let html = m.create_element(qual_name!("html"), vec![]);
-                m.append_children(root_id, &[html]);
-                build(&mut m)
+                let mut mutator = doc.mutate();
+                let html = mutator.create_element(qual_name!("html"), vec![]);
+                mutator.append_children(root_id, &[html]);
+                build(&mut mutator)
             };
             doc.set_focus_to(ids[focus]);
             (doc, ids)
@@ -3205,16 +3287,16 @@ mod test {
     }
 
     /// `html > [container > [sibling, holder > [input]], other]`, ids in that order.
-    fn focus_tree(m: &mut DocumentMutator<'_>) -> Vec<NodeId> {
-        let root_id = m.doc.root_element().id;
-        let container = div(m, &[]);
-        let sibling = div(m, &[]);
-        let holder = div(m, &[]);
-        let input = m.create_element(qual_name!("input"), vec![]);
-        let other = div(m, &[]);
-        m.append_children(holder, &[input]);
-        m.append_children(container, &[sibling, holder]);
-        m.append_children(root_id, &[container, other]);
+    fn focus_tree(mutator: &mut DocumentMutator<'_>) -> Vec<NodeId> {
+        let root_id = mutator.doc.root_element().id;
+        let container = div(mutator, &[]);
+        let sibling = div(mutator, &[]);
+        let holder = div(mutator, &[]);
+        let input = mutator.create_element(qual_name!("input"), vec![]);
+        let other = div(mutator, &[]);
+        mutator.append_children(holder, &[input]);
+        mutator.append_children(container, &[sibling, holder]);
+        mutator.append_children(root_id, &[container, other]);
         vec![container, sibling, holder, input, other]
     }
 
@@ -3224,8 +3306,8 @@ mod test {
             "div { height: 10px; width: 100px } div:focus-within { height: 30px }",
             3,
             focus_tree,
-            |m, ids| {
-                m.remove_and_drop_node(ids[0]);
+            |mutator, ids| {
+                mutator.remove_and_drop_node(ids[0]);
             },
         );
     }
@@ -3236,21 +3318,24 @@ mod test {
             "div { height: 10px; width: 100px } div:focus-within { height: 30px }",
             3,
             focus_tree,
-            |m, ids| m.append_children(ids[4], &[ids[3]]),
+            |mutator, ids| mutator.append_children(ids[4], &[ids[3]]),
         );
     }
 
     /// `html > parent > [" ", child, child, " "]`, ids `[parent, child, child]`.
-    fn parent_with_text_and_children(m: &mut DocumentMutator<'_>, count: usize) -> Vec<NodeId> {
-        let root_id = m.doc.root_element().id;
-        let parent = div(m, &[]);
-        let leading = m.create_text_node(" ");
-        let children: Vec<NodeId> = (0..count).map(|_| div(m, &[])).collect();
-        let trailing = m.create_text_node(" ");
-        m.append_children(parent, &[leading]);
-        m.append_children(parent, &children);
-        m.append_children(parent, &[trailing]);
-        m.append_children(root_id, &[parent]);
+    fn parent_with_text_and_children(
+        mutator: &mut DocumentMutator<'_>,
+        count: usize,
+    ) -> Vec<NodeId> {
+        let root_id = mutator.doc.root_element().id;
+        let parent = div(mutator, &[]);
+        let leading = mutator.create_text_node(" ");
+        let children: Vec<NodeId> = (0..count).map(|_| div(mutator, &[])).collect();
+        let trailing = mutator.create_text_node(" ");
+        mutator.append_children(parent, &[leading]);
+        mutator.append_children(parent, &children);
+        mutator.append_children(parent, &[trailing]);
+        mutator.append_children(root_id, &[parent]);
         std::iter::once(parent).chain(children).collect()
     }
 
@@ -3258,10 +3343,10 @@ mod test {
     fn inserting_before_the_first_element_child_restyles_it_across_text() {
         check_incremental_restyle(
             "div > div:first-child { width: 200px }",
-            |m| parent_with_text_and_children(m, 2),
-            |m, ids| {
-                let new = div(m, &[]);
-                m.insert_nodes_before(ids[1], &[new]);
+            |mutator| parent_with_text_and_children(mutator, 2),
+            |mutator, ids| {
+                let new = div(mutator, &[]);
+                mutator.insert_nodes_before(ids[1], &[new]);
             },
         );
     }
@@ -3270,10 +3355,10 @@ mod test {
     fn inserting_after_the_last_element_child_restyles_it_across_text() {
         check_incremental_restyle(
             "div > div:last-child { width: 200px }",
-            |m| parent_with_text_and_children(m, 2),
-            |m, ids| {
-                let new = div(m, &[]);
-                m.insert_nodes_after(ids[2], &[new]);
+            |mutator| parent_with_text_and_children(mutator, 2),
+            |mutator, ids| {
+                let new = div(mutator, &[]);
+                mutator.insert_nodes_after(ids[2], &[new]);
             },
         );
     }
@@ -3282,8 +3367,8 @@ mod test {
     fn removing_the_first_element_child_restyles_the_next_across_text() {
         check_incremental_restyle(
             "div > div:first-child { width: 200px }",
-            |m| parent_with_text_and_children(m, 2),
-            |m, ids| m.remove_node(ids[1]),
+            |mutator| parent_with_text_and_children(mutator, 2),
+            |mutator, ids| mutator.remove_node(ids[1]),
         );
     }
 
@@ -3291,8 +3376,8 @@ mod test {
     fn removing_the_last_element_child_restyles_the_previous_across_text() {
         check_incremental_restyle(
             "div > div:last-child { width: 200px }",
-            |m| parent_with_text_and_children(m, 2),
-            |m, ids| m.remove_node(ids[2]),
+            |mutator| parent_with_text_and_children(mutator, 2),
+            |mutator, ids| mutator.remove_node(ids[2]),
         );
     }
 
@@ -3300,8 +3385,8 @@ mod test {
     fn removing_the_first_child_restyles_nth_child_siblings() {
         check_incremental_restyle(
             "div > div:nth-child(2) { width: 200px }",
-            |m| parent_with_children(m, 3),
-            |m, ids| m.remove_node(ids[1]),
+            |mutator| parent_with_children(mutator, 3),
+            |mutator, ids| mutator.remove_node(ids[1]),
         );
     }
 
@@ -3309,10 +3394,10 @@ mod test {
     fn removing_children_front_to_back_restyles_nth_child_siblings() {
         check_incremental_restyle(
             "div > div:nth-child(2) { width: 200px } div + div { color: red }",
-            |m| parent_with_text_and_children(m, 4),
-            |m, ids| {
-                m.remove_node(ids[1]);
-                m.remove_node(ids[2]);
+            |mutator| parent_with_text_and_children(mutator, 4),
+            |mutator, ids| {
+                mutator.remove_node(ids[1]);
+                mutator.remove_node(ids[2]);
             },
         );
     }
@@ -3321,10 +3406,10 @@ mod test {
     fn inserting_at_the_front_restyles_adjacent_sibling_rules() {
         check_incremental_restyle(
             "div + div { color: red } div > div:nth-child(2) { width: 200px }",
-            |m| parent_with_text_and_children(m, 3),
-            |m, ids| {
-                let new = div(m, &[("class", "a")]);
-                m.insert_nodes_before(ids[1], &[new]);
+            |mutator| parent_with_text_and_children(mutator, 3),
+            |mutator, ids| {
+                let new = div(mutator, &[("class", "a")]);
+                mutator.insert_nodes_before(ids[1], &[new]);
             },
         );
     }
@@ -3340,12 +3425,12 @@ mod test {
         ));
         let root_id = doc.root_node().id;
         let (parent, child) = {
-            let mut m = doc.mutate();
-            let html = m.create_element(qual_name!("html"), vec![]);
-            m.append_children(root_id, &[html]);
-            let parent = div(&mut m, &[]);
+            let mut mutator = doc.mutate();
+            let html = mutator.create_element(qual_name!("html"), vec![]);
+            mutator.append_children(root_id, &[html]);
+            let parent = div(&mut mutator, &[]);
             let child = div(
-                &mut m,
+                &mut mutator,
                 &[
                     ("data-a", "1"),
                     ("data-foo", "bar"),
@@ -3353,8 +3438,8 @@ mod test {
                     ("style", "color: red"),
                 ],
             );
-            m.append_children(parent, &[child]);
-            m.append_children(html, &[parent]);
+            mutator.append_children(parent, &[child]);
+            mutator.append_children(html, &[parent]);
             (parent, child)
         };
         doc.resolve(0.0);
@@ -3371,11 +3456,11 @@ mod test {
         );
 
         {
-            let mut m = doc.mutate();
-            m.set_attribute(child, qual_name("data-a"), "1");
-            m.set_attribute(child, qual_name("data-foo"), "bar");
-            m.set_attribute(child, qual_name("aria-valuenow"), "50");
-            m.set_attribute(child, qual_name!("style"), "color: red");
+            let mut mutator = doc.mutate();
+            mutator.set_attribute(child, qual_name("data-a"), "1");
+            mutator.set_attribute(child, qual_name("data-foo"), "bar");
+            mutator.set_attribute(child, qual_name("aria-valuenow"), "50");
+            mutator.set_attribute(child, qual_name!("style"), "color: red");
         }
         assert!(!doc.nodes[parent].has_dirty_descendants());
         assert!(!doc.nodes[child].element_data().unwrap().has_snapshot);
@@ -3390,8 +3475,8 @@ mod test {
         );
 
         {
-            let mut m = doc.mutate();
-            m.set_attribute(child, qual_name("data-a"), "2");
+            let mut mutator = doc.mutate();
+            mutator.set_attribute(child, qual_name("data-a"), "2");
         }
         assert!(doc.nodes[parent].has_dirty_descendants());
         assert!(doc.nodes[child].element_data().unwrap().has_snapshot);
@@ -3417,22 +3502,22 @@ mod test {
         ));
         let root_id = doc.root_node().id;
         let input = {
-            let mut m = doc.mutate();
-            let html = m.create_element(qual_name!("html"), vec![]);
-            let body = m.create_element(qual_name!("body"), vec![]);
-            let input = m.create_element(
+            let mut mutator = doc.mutate();
+            let html = mutator.create_element(qual_name!("html"), vec![]);
+            let body = mutator.create_element(qual_name!("body"), vec![]);
+            let input = mutator.create_element(
                 qual_name!("input"),
                 vec![attr("type", "text"), attr("value", "")],
             );
-            m.append_children(body, &[input]);
-            m.append_children(html, &[body]);
-            m.append_children(root_id, &[html]);
+            mutator.append_children(body, &[input]);
+            mutator.append_children(html, &[body]);
+            mutator.append_children(root_id, &[html]);
             input
         };
         doc.resolve(0.0);
 
         {
-            let font_ctx = doc.font_ctx.clone();
+            let font_ctx = Arc::clone(&doc.font_ctx);
             let mut font_ctx = font_ctx.lock().unwrap();
             let input_data = doc.nodes[input]
                 .element_data_mut()
@@ -3452,8 +3537,8 @@ mod test {
         );
 
         {
-            let mut m = doc.mutate();
-            m.set_attribute(input, qual_name!("value"), "");
+            let mut mutator = doc.mutate();
+            mutator.set_attribute(input, qual_name!("value"), "");
         }
         assert_eq!(
             doc.nodes[input]
@@ -3477,16 +3562,16 @@ mod test {
         ));
         let root_id = doc.root_node().id;
         let checkbox = {
-            let mut m = doc.mutate();
-            let html = m.create_element(qual_name!("html"), vec![]);
-            let body = m.create_element(qual_name!("body"), vec![]);
-            let checkbox = m.create_element(
+            let mut mutator = doc.mutate();
+            let html = mutator.create_element(qual_name!("html"), vec![]);
+            let body = mutator.create_element(qual_name!("body"), vec![]);
+            let checkbox = mutator.create_element(
                 qual_name!("input"),
                 vec![attr("type", "checkbox"), attr("checked", "true")],
             );
-            m.append_children(body, &[checkbox]);
-            m.append_children(html, &[body]);
-            m.append_children(root_id, &[html]);
+            mutator.append_children(body, &[checkbox]);
+            mutator.append_children(html, &[body]);
+            mutator.append_children(root_id, &[html]);
             checkbox
         };
         doc.resolve(0.0);
@@ -3520,8 +3605,8 @@ mod test {
         );
 
         {
-            let mut m = doc.mutate();
-            m.set_attribute(checkbox, qual_name!("checked"), "true");
+            let mut mutator = doc.mutate();
+            mutator.set_attribute(checkbox, qual_name!("checked"), "true");
         }
         assert_eq!(
             doc.nodes[checkbox]

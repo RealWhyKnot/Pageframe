@@ -81,12 +81,8 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
         event: &PageframePointerEvent,
     ) {
         let doc = self.doc.inner();
-        let mut old_chain = prev_hover_node_id
-            .map(|id| doc.node_chain(id))
-            .unwrap_or_default();
-        let mut new_chain = hover_node_id
-            .map(|id| doc.node_chain(id))
-            .unwrap_or_default();
+        let mut old_chain = prev_hover_node_id.map_or_default(|id| doc.node_chain(id));
+        let mut new_chain = hover_node_id.map_or_default(|id| doc.node_chain(id));
         old_chain.reverse();
         new_chain.reverse();
 
@@ -114,11 +110,7 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
             }
 
             // Send an mouseleave event to all old elements on the chain
-            for node_id in old_chain
-                .get(first_difference_index..)
-                .unwrap_or(&[])
-                .iter()
-            {
+            for node_id in old_chain.get(first_difference_index..).unwrap_or(&[]) {
                 self.handle_dom_event(DomEvent::new(
                     *node_id,
                     DomEventData::PointerLeave(event.clone()),
@@ -146,11 +138,7 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
             }
 
             // Send an mouseenter event to all new elements on the chain
-            for node_id in new_chain
-                .get(first_difference_index..)
-                .unwrap_or(&[])
-                .iter()
-            {
+            for node_id in new_chain.get(first_difference_index..).unwrap_or(&[]) {
                 self.handle_dom_event(DomEvent::new(
                     *node_id,
                     DomEventData::PointerEnter(event.clone()),
@@ -192,8 +180,7 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
             }
             UiEvent::PointerUp(event) => {
                 hover_node_id = self.handle_pointer_move(event);
-                let mut doc = self.doc.inner_mut();
-                doc.unactive_node();
+                self.doc.inner_mut().unactive_node();
 
                 if event.is_primary && matches!(event.id, PageframePointerId::Finger(_)) {
                     hover_end_event = Some(event.clone());
@@ -202,8 +189,7 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
             UiEvent::PointerCancel(event) => {
                 self.abort_range_drag();
                 hover_node_id = self.handle_pointer_move(event);
-                let mut doc = self.doc.inner_mut();
-                doc.unactive_node();
+                self.doc.inner_mut().unactive_node();
 
                 if event.is_primary && matches!(event.id, PageframePointerId::Finger(_)) {
                     hover_end_event = Some(event.clone());
@@ -215,20 +201,20 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
                 hover_node_id = None;
             }
             _ => {}
-        };
+        }
 
         let target = match event {
-            UiEvent::PointerMove(_) => hover_node_id,
-            UiEvent::PointerUp(_) => hover_node_id,
-            UiEvent::PointerDown(_) => hover_node_id,
-            UiEvent::PointerCancel(_) => hover_node_id,
-            UiEvent::PointerLeave(_) => hover_node_id,
-            UiEvent::Wheel(_) => hover_node_id,
-            UiEvent::KeyUp(_) => focussed_node_id,
-            UiEvent::KeyDown(_) => focussed_node_id,
-            UiEvent::Ime(_) => focussed_node_id,
-            UiEvent::Paste(_) => focussed_node_id,
-            UiEvent::AppleStandardKeybinding(_) => focussed_node_id,
+            UiEvent::PointerMove(_)
+            | UiEvent::PointerUp(_)
+            | UiEvent::PointerDown(_)
+            | UiEvent::PointerCancel(_)
+            | UiEvent::PointerLeave(_)
+            | UiEvent::Wheel(_) => hover_node_id,
+            UiEvent::KeyUp(_)
+            | UiEvent::KeyDown(_)
+            | UiEvent::Ime(_)
+            | UiEvent::Paste(_)
+            | UiEvent::AppleStandardKeybinding(_) => focussed_node_id,
         };
         // Fall back to the root element. A document without a root element (e.g. an
         // empty iframe sub-document) has no event target, so there is nothing to do.
@@ -237,6 +223,22 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
             return;
         };
 
+        self.dispatch_ui_event(target, event);
+
+        // Update document input state (hover, focus, active, etc)
+        if let Some(event) = hover_end_event {
+            self.handle_pointer_leave(&event);
+        }
+
+        // Update the cursor once the event (including any forwarding to a
+        // sub-document) has been fully handled
+        let doc = self.doc.inner();
+        if !is_leave && doc.hover_state() != prev_hover {
+            doc.update_cursor();
+        }
+    }
+
+    fn dispatch_ui_event(&mut self, target: NodeId, event: UiEvent) {
         match event {
             UiEvent::PointerMove(data) => {
                 self.handle_pointer_event(
@@ -279,16 +281,16 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
             // Out/leave events were dispatched by `handle_pointer_leave`
             UiEvent::PointerLeave(_) => {}
             UiEvent::Wheel(data) => {
-                self.handle_dom_event(DomEvent::new(target, DomEventData::Wheel(data)))
+                self.handle_dom_event(DomEvent::new(target, DomEventData::Wheel(data)));
             }
             UiEvent::KeyUp(data) => {
-                self.handle_dom_event(DomEvent::new(target, DomEventData::KeyUp(data)))
+                self.handle_dom_event(DomEvent::new(target, DomEventData::KeyUp(data)));
             }
             UiEvent::KeyDown(data) => {
-                self.handle_dom_event(DomEvent::new(target, DomEventData::KeyDown(data)))
+                self.handle_dom_event(DomEvent::new(target, DomEventData::KeyDown(data)));
             }
             UiEvent::Ime(data) => {
-                self.handle_dom_event(DomEvent::new(target, DomEventData::Ime(data)))
+                self.handle_dom_event(DomEvent::new(target, DomEventData::Ime(data)));
             }
             UiEvent::Paste(text) => {
                 super::ime::handle_ime_event(
@@ -304,18 +306,6 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
                 self.run_default_action(&mut dom_event);
                 self.process_queue();
             }
-        };
-
-        // Update document input state (hover, focus, active, etc)
-        if let Some(event) = hover_end_event {
-            self.handle_pointer_leave(&event);
-        }
-
-        // Update the cursor once the event (including any forwarding to a
-        // sub-document) has been fully handled
-        let doc = self.doc.inner();
-        if !is_leave && doc.hover_state() != prev_hover {
-            doc.update_cursor();
         }
     }
 
@@ -391,8 +381,8 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
         element: &mut Point<f32>,
     ) {
         if let Some(rect) = self.doc.inner().get_client_bounding_rect(target) {
-            element.x = coords.client_x - rect.x as f32;
-            element.y = coords.client_y - rect.y as f32;
+            element.x = coords.client_x - super::f64_to_f32(rect.x);
+            element.y = coords.client_y - super::f64_to_f32(rect.y);
         }
     }
 
@@ -405,8 +395,12 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
             let doc = self.doc.inner();
             let mut chain = doc.node_chain(event.target);
             let root = doc.root_node().id;
-            let top = chain.last().and_then(|id| doc.get_node(*id));
-            if top.is_some_and(|node| node.parent == Some(root)) {
+            let push_root = chain
+                .last()
+                .and_then(|id| doc.get_node(*id))
+                .is_some_and(|node| node.parent == Some(root));
+            drop(doc);
+            if push_root {
                 chain.push(root);
             }
             chain
@@ -437,10 +431,10 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
             | DomEventData::Click(data)
             | DomEventData::ContextMenu(data)
             | DomEventData::DoubleClick(data) => {
-                self.adjust_element_coords(event.target, &data.coords, &mut data.element)
+                self.adjust_element_coords(event.target, &data.coords, &mut data.element);
             }
             DomEventData::Wheel(data) => {
-                self.adjust_element_coords(event.target, &data.coords, &mut data.element)
+                self.adjust_element_coords(event.target, &data.coords, &mut data.element);
             }
             _ => {}
         }

@@ -40,7 +40,7 @@ impl DocumentUrl {
 
 impl Default for DocumentUrl {
     fn default() -> Self {
-        Self::from_str("data:text/css;charset=utf-8;base64,").unwrap()
+        Self::from_str("data:text/css;charset=utf-8;base64,").expect("default data URL is valid")
     }
 }
 impl FromStr for DocumentUrl {

@@ -12,6 +12,75 @@ use style::invalidation::element::restyle_hints::RestyleHint;
 
 const CONTAINER_QUERY_PASSES: usize = 4;
 
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "non-negative scaled sub-document viewport dimensions fit in u32"
+)]
+fn f32_to_u32_clamped(value: f32) -> u32 {
+    value.max(0.0) as u32
+}
+
+fn resolve_layout_children_recursive(doc: &mut BaseDocument, node_id: NodeId) {
+    // Anonymous blocks and pseudo-elements can be removed from the slab
+    // between render passes. Bail out rather than panicking on a stale key.
+    if doc.nodes.get(node_id).is_none() {
+        return;
+    }
+
+    let mut damage = doc.nodes[node_id].damage().unwrap_or(ALL_DAMAGE);
+
+    if damage.intersects(CONSTRUCT_FC | CONSTRUCT_BOX) {
+        // Deallocate the anonymous blocks created for this node in the
+        // previous construction round. They live only in the slab, so
+        // reconstructing without freeing them would leak a slab entry per
+        // anonymous block per reconstruction.
+        let old_anonymous_blocks = std::mem::take(&mut doc.nodes[node_id].anonymous_blocks);
+        for anon_id in old_anonymous_blocks {
+            doc.deallocate_anonymous_block(anon_id);
+        }
+
+        let mut collected = LayoutChildren::default();
+        collect_layout_children(doc, node_id, &mut collected);
+        let layout_children = collected.children;
+        doc.nodes[node_id].anonymous_blocks = collected.anonymous_blocks;
+
+        // Recurse into newly collected layout children
+        for child_id in layout_children.iter().copied() {
+            resolve_layout_children_recursive(doc, child_id);
+            doc.nodes[child_id].layout_parent.set(Some(node_id));
+            if let Some(mut data) = doc.nodes[child_id]
+                .try_stylo_element_data_mut()
+                .and_then(crate::node::StyloData::get_mut)
+            {
+                data.damage
+                    .remove(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+            }
+        }
+
+        *doc.nodes[node_id].layout_children.borrow_mut() = Some(layout_children);
+        damage.remove(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+    } else {
+        let layout_children = doc.nodes[node_id].layout_children.borrow_mut().take();
+        if let Some(layout_children) = layout_children {
+            for child_id in layout_children.iter().copied() {
+                // Anonymous blocks and pseudo-elements can be removed from the
+                // slab between render passes; skip stale IDs.
+                if !doc.nodes.contains_key(child_id) {
+                    continue;
+                }
+                resolve_layout_children_recursive(doc, child_id);
+                doc.nodes[child_id].layout_parent.set(Some(node_id));
+            }
+
+            *doc.nodes[node_id].layout_children.borrow_mut() = Some(layout_children);
+        }
+    }
+
+    doc.nodes[node_id].set_damage(damage);
+}
+
 #[cfg(feature = "parallel-construct")]
 use rayon::prelude::*;
 
@@ -176,8 +245,8 @@ impl BaseDocument {
 
                 let viewport_scale = self.viewport.scale();
                 sub_viewport.window_size = (
-                    (size.width * viewport_scale) as u32,
-                    (size.height * viewport_scale) as u32,
+                    f32_to_u32_clamped(size.width * viewport_scale),
+                    f32_to_u32_clamped(size.height * viewport_scale),
                 );
                 drop(sub_viewport);
 
@@ -199,28 +268,29 @@ impl BaseDocument {
 
         let scale = self.viewport.scale_f64();
 
-        if !self.nodes[node_id]
-            .damage()
-            .map(|d| d.contains(style::selector_parser::RestyleDamage::RECALCULATE_OVERFLOW))
-            .unwrap_or(false)
-        {
+        if !self.nodes[node_id].damage().is_some_and(|damage| {
+            damage.contains(style::selector_parser::RestyleDamage::RECALCULATE_OVERFLOW)
+        }) {
             let node = &self.nodes[node_id];
-            let location = node.final_layout().location.map(|v| v as f64 * scale);
+            let location = node
+                .final_layout()
+                .location
+                .map(|val| f64::from(val) * scale);
 
             let mut transform = Affine::translate((location.x, location.y));
-            if let Some(t) = node.transform().as_deref() {
-                transform *= *t
+            if let Some(node_transform) = node.transform().as_deref() {
+                transform *= *node_transform;
             }
 
             let overflow = *node.scrollable_overflow();
             return transform.transform_rect_bbox(overflow);
         }
 
-        let transform = self.nodes[node_id].set_transform(scale as f32);
+        let transform = self.nodes[node_id].set_transform(self.viewport.scale());
 
-        let w = self.nodes[node_id].final_layout().size.width as f64 * scale;
-        let h = self.nodes[node_id].final_layout().size.height as f64 * scale;
-        let mut overflow = Rect::new(0.0, 0.0, w, h);
+        let width = f64::from(self.nodes[node_id].final_layout().size.width) * scale;
+        let height = f64::from(self.nodes[node_id].final_layout().size.height) * scale;
+        let mut overflow = Rect::new(0.0, 0.0, width, height);
 
         let layout_children = std::mem::take(self.nodes[node_id].layout_children.get_mut());
 
@@ -270,11 +340,11 @@ impl BaseDocument {
         }
         *self.nodes[node_id].layout_children.get_mut() = layout_children;
 
-        let scaled_x = self.nodes[node_id].final_layout().location.x as f64 * scale;
-        let scaled_y = self.nodes[node_id].final_layout().location.y as f64 * scale;
+        let scaled_x = f64::from(self.nodes[node_id].final_layout().location.x) * scale;
+        let scaled_y = f64::from(self.nodes[node_id].final_layout().location.y) * scale;
 
-        let full = if let Some(t) = transform {
-            Affine::translate((scaled_x, scaled_y)) * t
+        let full = if let Some(node_transform) = transform {
+            Affine::translate((scaled_x, scaled_y)) * node_transform
         } else {
             Affine::translate((scaled_x, scaled_y))
         };
@@ -282,78 +352,9 @@ impl BaseDocument {
         full.transform_rect_bbox(overflow)
     }
 
-    /// Ensure that the layout_children field is populated for all nodes
+    /// Ensure that the `layout_children` field is populated for all nodes
     pub fn resolve_layout_children(&mut self) {
         resolve_layout_children_recursive(self, self.root_node().id);
-
-        fn resolve_layout_children_recursive(doc: &mut BaseDocument, node_id: NodeId) {
-            // Anonymous blocks and pseudo-elements can be removed from the slab
-            // between render passes. Bail out rather than panicking on a stale key.
-            if doc.nodes.get(node_id).is_none() {
-                return;
-            }
-
-            let mut damage = doc.nodes[node_id].damage().unwrap_or(ALL_DAMAGE);
-            let _flags = doc.nodes[node_id].flags;
-
-            if damage.intersects(CONSTRUCT_FC | CONSTRUCT_BOX) {
-                //} || flags.contains(NodeFlags::IS_INLINE_ROOT) {
-
-                // Deallocate the anonymous blocks created for this node in the
-                // previous construction round. They live only in the slab, so
-                // reconstructing without freeing them would leak a slab entry per
-                // anonymous block per reconstruction.
-                let old_anonymous_blocks = std::mem::take(&mut doc.nodes[node_id].anonymous_blocks);
-                for anon_id in old_anonymous_blocks {
-                    doc.deallocate_anonymous_block(anon_id);
-                }
-
-                let mut collected = LayoutChildren::default();
-                collect_layout_children(doc, node_id, &mut collected);
-                let layout_children = collected.children;
-                doc.nodes[node_id].anonymous_blocks = collected.anonymous_blocks;
-
-                // Recurse into newly collected layout children
-                for child_id in layout_children.iter().copied() {
-                    resolve_layout_children_recursive(doc, child_id);
-                    doc.nodes[child_id].layout_parent.set(Some(node_id));
-                    if let Some(mut data) = doc.nodes[child_id]
-                        .try_stylo_element_data_mut()
-                        .and_then(|s| s.get_mut())
-                    {
-                        data.damage
-                            .remove(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-                    }
-                }
-
-                *doc.nodes[node_id].layout_children.borrow_mut() = Some(layout_children.clone());
-                // *doc.nodes[node_id].paint_children.borrow_mut() = Some(layout_children);
-
-                damage.remove(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-                // damage.insert(RestyleDamage::RELAYOUT | RestyleDamage::REPAINT);
-            } else {
-                //if damage.contains(CONSTRUCT_DESCENDENT) {
-                let layout_children = doc.nodes[node_id].layout_children.borrow_mut().take();
-                if let Some(layout_children) = layout_children {
-                    for child_id in layout_children.iter().copied() {
-                        // Anonymous blocks and pseudo-elements can be removed from the
-                        // slab between render passes; skip stale IDs.
-                        if !doc.nodes.contains_key(child_id) {
-                            continue;
-                        }
-                        resolve_layout_children_recursive(doc, child_id);
-                        doc.nodes[child_id].layout_parent.set(Some(node_id));
-                    }
-
-                    *doc.nodes[node_id].layout_children.borrow_mut() = Some(layout_children);
-                }
-
-                // damage.remove(CONSTRUCT_DESCENDENT);
-                // damage.insert(RestyleDamage::RELAYOUT | RestyleDamage::REPAINT);
-            }
-
-            doc.nodes[node_id].set_damage(damage);
-        }
     }
 
     fn update_container_sizes(&mut self) -> bool {
@@ -428,39 +429,50 @@ impl BaseDocument {
         let results: Vec<ConstructionTaskResult> = iter
             .map(|task: ConstructionTask| match task.data {
                 ConstructionTaskData::InlineLayout(mut layout) => {
-                    #[cfg(feature = "parallel-construct")]
-                    let mut layout_ctx = LAYOUT_CTX
-                        .take()
-                        .unwrap_or_else(|| Box::new(LayoutContext::new()));
-                    #[cfg(feature = "parallel-construct")]
-                    let layout_ctx_mut = &mut layout_ctx;
-
-                    #[cfg(feature = "parallel-construct")]
-                    let mut font_ctx = self
-                        .thread_font_contexts
-                        .get_or(|| RefCell::new(Box::new(self.font_ctx.lock().unwrap().clone())))
-                        .borrow_mut();
-                    #[cfg(feature = "parallel-construct")]
-                    let font_ctx_mut = &mut *font_ctx;
-
-                    #[cfg(not(feature = "parallel-construct"))]
-                    let layout_ctx_mut = &mut self.layout_ctx;
-                    #[cfg(not(feature = "parallel-construct"))]
-                    let font_ctx_mut = &mut *self.font_ctx.lock().unwrap();
-
                     layout.content_widths = None;
-                    build_inline_layout_into(
-                        &self.nodes,
-                        layout_ctx_mut,
-                        font_ctx_mut,
-                        &mut layout,
-                        self.viewport.scale(),
-                        task.node_id,
-                    );
 
                     #[cfg(feature = "parallel-construct")]
                     {
+                        let mut layout_ctx = LAYOUT_CTX
+                            .take()
+                            .unwrap_or_else(|| Box::new(LayoutContext::new()));
+                        let mut font_ctx = self
+                            .thread_font_contexts
+                            .get_or(|| {
+                                RefCell::new(Box::new(
+                                    self.font_ctx
+                                        .lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                        .clone(),
+                                ))
+                            })
+                            .borrow_mut();
+                        build_inline_layout_into(
+                            &self.nodes,
+                            &mut layout_ctx,
+                            &mut font_ctx,
+                            &mut layout,
+                            self.viewport.scale(),
+                            task.node_id,
+                        );
+                        drop(font_ctx);
                         LAYOUT_CTX.set(Some(layout_ctx));
+                    }
+
+                    #[cfg(not(feature = "parallel-construct"))]
+                    {
+                        let mut font_ctx_guard = self
+                            .font_ctx
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        build_inline_layout_into(
+                            &self.nodes,
+                            &mut self.layout_ctx,
+                            &mut font_ctx_guard,
+                            &mut layout,
+                            self.viewport.scale(),
+                            task.node_id,
+                        );
                     }
 
                     // If layout doesn't contain any inline boxes, then it is safe to populate the content_widths
@@ -481,10 +493,9 @@ impl BaseDocument {
             match result.data {
                 ConstructionTaskResultData::InlineLayout(layout) => {
                     self.nodes[result.node_id].clear_layout_cache();
-                    self.nodes[result.node_id]
-                        .element_data_mut()
-                        .unwrap()
-                        .inline_layout_data = Some(layout);
+                    if let Some(el) = self.nodes[result.node_id].element_data_mut() {
+                        el.inline_layout_data = Some(layout);
+                    }
                 }
             }
         }

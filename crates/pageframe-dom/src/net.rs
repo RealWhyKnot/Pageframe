@@ -149,7 +149,7 @@ impl<T: Send + Sync + 'static> ResourceHandler<T> {
     where
         ResourceHandler<T>: NetHandler,
     {
-        Box::new(Self::new(tx, doc_id, node_id, shell_provider, data)) as _
+        Box::new(Self::new(tx, doc_id, node_id, shell_provider, data))
     }
 
     pub(crate) fn request_id(&self) -> usize {
@@ -168,7 +168,6 @@ impl<T: Send + Sync + 'static> ResourceHandler<T> {
     }
 }
 
-#[allow(unused)]
 pub struct ResourceLoadResponse {
     pub request_id: usize,
     pub node_id: Option<NodeId>,
@@ -203,8 +202,8 @@ impl NetHandler for ResourceHandler<StylesheetHandler> {
             Some(&StylesheetLoader {
                 tx: self.tx.clone(),
                 doc_id: self.doc_id,
-                net_provider: self.data.net_provider.clone(),
-                shell_provider: self.shell_provider.clone(),
+                net_provider: Arc::clone(&self.data.net_provider),
+                shell_provider: Arc::clone(&self.shell_provider),
                 abort_signal: self.data.abort_signal.clone(),
                 import_depth: 0,
             }),
@@ -246,7 +245,9 @@ impl ServoStylesheetLoader for StylesheetLoader {
         supports: Option<ImportSupportsCondition>,
         layer: ImportLayer,
     ) -> ServoArc<Locked<ImportRule>> {
-        if self.import_depth >= MAX_IMPORT_DEPTH || !supports.as_ref().is_none_or(|s| s.enabled) {
+        if self.import_depth >= MAX_IMPORT_DEPTH
+            || !supports.as_ref().is_none_or(|cond| cond.enabled)
+        {
             return ServoArc::new(lock.wrap(ImportRule {
                 url,
                 stylesheet: ImportSheet::new_refused(),
@@ -264,7 +265,15 @@ impl ServoStylesheetLoader for StylesheetLoader {
             source_location: location,
         };
 
-        let url = import.url.url().unwrap().clone();
+        let Some(url) = import.url.url().cloned() else {
+            return ServoArc::new(lock.wrap(ImportRule {
+                url: import.url,
+                stylesheet: ImportSheet::new_refused(),
+                supports: import.supports,
+                layer: import.layer,
+                source_location: import.source_location,
+            }));
+        };
         let import = ServoArc::new(lock.wrap(import));
         self.net_provider.fetch(
             self.doc_id,
@@ -273,7 +282,7 @@ impl ServoStylesheetLoader for StylesheetLoader {
                 self.tx.clone(),
                 self.doc_id,
                 None, // node_id
-                self.shell_provider.clone(),
+                Arc::clone(&self.shell_provider),
                 NestedStylesheetHandler {
                     url: url.clone(),
                     loader: StylesheetLoader {
@@ -283,7 +292,7 @@ impl ServoStylesheetLoader for StylesheetLoader {
                     lock: lock.clone(),
                     media,
                     import_rule: import.clone(),
-                    net_provider: self.net_provider.clone(),
+                    net_provider: Arc::clone(&self.net_provider),
                 },
             ),
         );
@@ -321,18 +330,20 @@ impl NetHandler for ResourceHandler<NestedStylesheetHandler> {
 
         // Fetch @font-face fonts
         fetch_font_face(
-            self.tx.clone(),
-            self.doc_id,
-            self.node_id,
+            &FontFaceFetchCtx {
+                tx: &self.tx,
+                doc_id: self.doc_id,
+                node_id: self.node_id,
+                network_provider: &self.data.net_provider,
+                shell_provider: &self.shell_provider,
+                abort_signal: self.data.loader.abort_signal.as_ref(),
+            },
             &sheet,
-            &self.data.net_provider,
-            &self.shell_provider,
             &self.data.lock.read(),
-            self.data.loader.abort_signal.as_ref(),
         );
 
         let import_rule = self.data.import_rule.clone();
-        self.respond(resolved_url, Ok(Resource::ImportedCss(import_rule, sheet)))
+        self.respond(resolved_url, Ok(Resource::ImportedCss(import_rule, sheet)));
     }
 }
 
@@ -342,12 +353,12 @@ struct FontFaceHandler {
 }
 impl NetHandler for ResourceHandler<FontFaceHandler> {
     fn bytes(mut self: Box<Self>, resolved_url: String, bytes: Bytes) {
-        let result = self.data.parse(bytes);
-        self.respond(resolved_url, result)
+        let resource = self.data.parse(bytes);
+        self.respond(resolved_url, Ok(resource));
     }
 }
 impl FontFaceHandler {
-    fn parse(&mut self, bytes: Bytes) -> Result<Resource, String> {
+    fn parse(&mut self, bytes: Bytes) -> Resource {
         if self.format == FontFaceSourceFormatKeyword::None && bytes.len() >= 4 {
             self.format = match &bytes.as_ref()[0..4] {
                 // WOFF (v1) files begin with 0x774F4646 ('wOFF' in ascii)
@@ -408,50 +419,43 @@ impl FontFaceHandler {
             }
             FontFaceSourceFormatKeyword::None => {
                 // Should this be an error?
-                return Ok(Resource::None);
+                return Resource::None;
             }
             _ => {}
         }
 
-        Ok(Resource::Font(bytes, std::mem::take(&mut self.overrides)))
+        Resource::Font(bytes, std::mem::take(&mut self.overrides))
     }
 }
 
+/// Shared context for fetching `@font-face` font resources.
+pub(crate) struct FontFaceFetchCtx<'a> {
+    pub(crate) tx: &'a Sender<DocumentEvent>,
+    pub(crate) doc_id: usize,
+    pub(crate) node_id: Option<NodeId>,
+    pub(crate) network_provider: &'a Arc<dyn NetProvider>,
+    pub(crate) shell_provider: &'a Arc<dyn ShellProvider>,
+    pub(crate) abort_signal: Option<&'a AbortSignal>,
+}
+
 /// Fetch the fonts of all `@font-face` rules in `sheet`
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn fetch_font_face(
-    tx: Sender<DocumentEvent>,
-    doc_id: usize,
-    node_id: Option<NodeId>,
+    ctx: &FontFaceFetchCtx<'_>,
     sheet: &Stylesheet,
-    network_provider: &Arc<dyn NetProvider>,
-    shell_provider: &Arc<dyn ShellProvider>,
-    read_guard: &SharedRwLockReadGuard,
-    abort_signal: Option<&AbortSignal>,
+    read_guard: &SharedRwLockReadGuard<'_>,
 ) {
     fetch_font_face_rules(
+        ctx,
         sheet.contents(read_guard).rules(read_guard).iter(),
-        tx,
-        doc_id,
-        node_id,
-        network_provider,
-        shell_provider,
         read_guard,
-        abort_signal,
-    )
+    );
 }
 
 /// Fetch the fonts of the `@font-face` rules among `rules`
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn fetch_font_face_rules<'a>(
+    ctx: &FontFaceFetchCtx<'_>,
     rules: impl Iterator<Item = &'a CssRule>,
-    tx: Sender<DocumentEvent>,
-    doc_id: usize,
-    node_id: Option<NodeId>,
-    network_provider: &Arc<dyn NetProvider>,
-    shell_provider: &Arc<dyn ShellProvider>,
-    read_guard: &SharedRwLockReadGuard,
-    abort_signal: Option<&AbortSignal>,
+    read_guard: &SharedRwLockReadGuard<'_>,
 ) {
     rules
         .filter_map(|rule| match rule {
@@ -467,7 +471,7 @@ pub(crate) fn fetch_font_face_rules<'a>(
                     weight: descriptor
                         .font_weight
                         .as_ref()
-                        .and_then(|range| range.0.compute().map(|w| w.value())),
+                        .and_then(|range| range.0.compute().map(|weight| weight.value())),
                     style: descriptor.font_style.as_ref().map(stylo_to_fontique_style),
                 };
                 Some((src, overrides))
@@ -476,19 +480,19 @@ pub(crate) fn fetch_font_face_rules<'a>(
         })
         .for_each(|(source_list, overrides)| {
             if let Some((url, format)) = preferred_font_source(source_list) {
-                network_provider.fetch(
-                    doc_id,
-                    stamped_request(url, abort_signal),
+                ctx.network_provider.fetch(
+                    ctx.doc_id,
+                    stamped_request(url, ctx.abort_signal),
                     ResourceHandler::boxed(
-                        tx.clone(),
-                        doc_id,
-                        node_id,
-                        shell_provider.clone(),
+                        ctx.tx.clone(),
+                        ctx.doc_id,
+                        ctx.node_id,
+                        Arc::clone(ctx.shell_provider),
                         FontFaceHandler { format, overrides },
                     ),
                 );
             }
-        })
+        });
 }
 
 /// The first source in an `@font-face` `src` list that is in a format we
@@ -605,7 +609,7 @@ fn stylo_to_fontique_style(style: &FontStyleRange) -> parley::fontique::FontStyl
             // Stylo emits `Oblique(0deg, 0deg)` for the literal CSS `normal`
             // keyword. Map that back to `Normal` so parley's font matching
             // doesn't misclassify upright fonts.
-            if angle.is_none_or(|a| a == 0.0) && max.degrees().is_none_or(|a| a == 0.0) {
+            if angle.is_none_or(|deg| deg == 0.0) && max.degrees().is_none_or(|deg| deg == 0.0) {
                 Fq::Normal
             } else {
                 Fq::Oblique(angle)
@@ -628,6 +632,7 @@ pub struct ImageHandler {
     kind: ImageType,
 }
 impl ImageHandler {
+    #[must_use]
     pub fn new(kind: ImageType) -> Self {
         Self { kind }
     }
@@ -639,14 +644,14 @@ impl NetHandler for ResourceHandler<ImageHandler> {
     }
 
     fn bytes(self: Box<Self>, resolved_url: String, bytes: Bytes) {
-        let result = self.data.parse(bytes);
-        self.respond(resolved_url, result)
+        let result = self.data.parse(&bytes);
+        self.respond(resolved_url, result);
     }
 }
 
 impl ImageHandler {
-    fn parse(&self, bytes: Bytes) -> Result<Resource, String> {
-        let image_err = match image::ImageReader::new(Cursor::new(&bytes))
+    fn parse(&self, bytes: &Bytes) -> Result<Resource, String> {
+        let image_err = match image::ImageReader::new(Cursor::new(bytes))
             .with_guessed_format()
             .expect("IO errors impossible with Cursor")
             .decode()
@@ -662,15 +667,15 @@ impl ImageHandler {
                     Arc::new(raw_rgba8_data),
                 ));
             }
-            Err(e) => e.to_string(),
+            Err(err) => err.to_string(),
         };
 
         #[cfg(feature = "svg")]
         let svg_err = {
             use crate::util::parse_svg_image;
-            match parse_svg_image(&bytes) {
+            match parse_svg_image(bytes) {
                 Ok(svg) => return Ok(Resource::Svg(self.kind, svg)),
-                Err(e) => e.to_string(),
+                Err(err) => err.to_string(),
             }
         };
         #[cfg(not(feature = "svg"))]

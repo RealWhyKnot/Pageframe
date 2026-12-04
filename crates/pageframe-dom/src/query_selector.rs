@@ -56,9 +56,9 @@ impl BaseDocument {
 
     /// Find the first node that matches the selector specified as a string
     /// Returns:
-    ///   - Err(_) if parsing the selector fails
-    ///   - Ok(None) if nothing matches
-    ///   - Ok(Some(node_id)) with the first node ID that matches if one is found
+    ///   - `Err(_)` if parsing the selector fails
+    ///   - `Ok(None)` if nothing matches
+    ///   - `Ok(Some(node_id))` with the first node ID that matches if one is found
     pub fn query_selector(&self, selector: &str) -> Result<Option<NodeId>, ParseError> {
         self.query_selector_in(self.root_node_id, selector)
     }

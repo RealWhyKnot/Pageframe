@@ -55,6 +55,7 @@ pub struct ColumnLayout {
 }
 
 impl ColumnLayout {
+    #[must_use]
     pub fn is_vertical(&self) -> bool {
         self.axes != ColumnAxes::Horizontal
     }
@@ -113,15 +114,18 @@ impl ColumnLayout {
         }
     }
 
+    #[must_use]
     pub fn shift(&self, index: usize) -> Point<f32> {
         self.physical_shift(self.offset(index))
     }
 
+    #[must_use]
     pub fn shift_at(&self, location: Point<f32>, size: Size<f32>) -> Point<f32> {
         let (location, _) = self.logical_box(location, size);
         self.shift(self.index_at(location.y))
     }
 
+    #[must_use]
     pub fn flow_span(&self, index: usize) -> (f32, f32) {
         let length = self
             .fragments
@@ -139,6 +143,7 @@ impl ColumnLayout {
         }
     }
 
+    #[must_use]
     pub fn rule_span(&self) -> (f32, f32) {
         let (start, end) = (self.content_top, self.content_top + self.height);
         match self.axes {
@@ -147,18 +152,21 @@ impl ColumnLayout {
         }
     }
 
-    pub fn flow_point(&self, x: f32, y: f32) -> Option<Point<f32>> {
-        let (point, _) = self.logical_box(Point { x, y }, Size::ZERO);
+    #[must_use]
+    pub fn flow_point(&self, pos_x: f32, pos_y: f32) -> Option<Point<f32>> {
+        let (point, _) = self.logical_box(Point { x: pos_x, y: pos_y }, Size::ZERO);
         let flow = self.logical_flow_point(point.x, point.y)?;
         Some(self.physical_box(flow, Size::ZERO).0)
     }
 
+    #[must_use]
     pub fn visual_box(&self, location: Point<f32>, size: Size<f32>) -> (Point<f32>, Size<f32>) {
         let (location, size) = self.logical_box(location, size);
         let (location, size) = self.logical_visual_box(location, size);
         self.physical_box(location, size)
     }
 
+    #[must_use]
     pub fn first_box(&self, location: Point<f32>, size: Size<f32>) -> (Point<f32>, Size<f32>) {
         let (location, size) = self.logical_box(location, size);
         let index = self.index_at(location.y);
@@ -186,6 +194,7 @@ impl ColumnLayout {
         }
     }
 
+    #[must_use]
     pub fn rule_x(&self, index: usize) -> f32 {
         let left = self.content_left + self.column_x(index);
         if self.is_rtl {
@@ -195,12 +204,14 @@ impl ColumnLayout {
         }
     }
 
+    #[must_use]
     pub fn index_at(&self, flow_y: f32) -> usize {
         self.fragments
             .partition_point(|fragment| fragment.flow_start <= flow_y + EDGE)
             .saturating_sub(1)
     }
 
+    #[must_use]
     pub fn offset(&self, index: usize) -> Point<f32> {
         let flow_start = self
             .fragments
@@ -212,6 +223,7 @@ impl ColumnLayout {
         }
     }
 
+    #[must_use]
     pub fn flow_range(&self, index: usize) -> (f32, f32) {
         let Some(fragment) = self.fragments.get(index) else {
             return (-FAR, FAR);
@@ -229,23 +241,23 @@ impl ColumnLayout {
         (start, end)
     }
 
-    fn logical_flow_point(&self, x: f32, y: f32) -> Option<Point<f32>> {
+    fn logical_flow_point(&self, pos_x: f32, pos_y: f32) -> Option<Point<f32>> {
         let last = self.fragments.len().checked_sub(1)?;
         let half_gap = self.gap / 2.0;
         (0..=last).find_map(|index| {
             let left = self.content_left + self.column_x(index);
             let right = left + self.column_width;
             let (leftmost, rightmost) = if self.is_rtl { (last, 0) } else { (0, last) };
-            let is_inside = (index == leftmost || x >= left - half_gap)
-                && (index == rightmost || x < right + half_gap);
+            let is_inside = (index == leftmost || pos_x >= left - half_gap)
+                && (index == rightmost || pos_x < right + half_gap);
             if !is_inside {
                 return None;
             }
             let offset = self.offset(index);
-            let flow_y = y - offset.y;
+            let flow_y = pos_y - offset.y;
             let (start, end) = self.flow_range(index);
             (flow_y >= start && flow_y < end).then_some(Point {
-                x: x - offset.x,
+                x: pos_x - offset.x,
                 y: flow_y,
             })
         })
@@ -287,6 +299,7 @@ impl ColumnLayout {
         )
     }
 
+    #[must_use]
     pub fn start(&self) -> f32 {
         if self.is_rtl {
             self.column_x(self.fragments.len().max(1) - 1)
@@ -295,6 +308,7 @@ impl ColumnLayout {
         }
     }
 
+    #[must_use]
     pub fn extent(&self) -> f32 {
         if self.is_rtl {
             return self.content_width;
@@ -513,7 +527,7 @@ fn balanced_height(
     }
     let mut high = total;
     for _ in 0..BALANCE_STEPS {
-        let middle = (low + high) / 2.0;
+        let middle = f32::midpoint(low, high);
         if fits(middle) {
             high = middle;
         } else {
@@ -548,36 +562,6 @@ impl BaseDocument {
             font_size: style.get_font().font_size.computed_size().px(),
             fill: column.column_fill,
             is_rtl: style.clone_direction() == Direction::Rtl,
-        })
-    }
-
-    fn is_breakable_container(&self, node: &Node) -> bool {
-        if node.is_scroll_container() {
-            return false;
-        }
-        if node.flags.is_inline_root() {
-            return true;
-        }
-        let Some(element) = node.data.downcast_element() else {
-            return false;
-        };
-        if !matches!(element.special_data, SpecialElementData::None)
-            || is_replaced_element(&element.name.local)
-            || node.flags.is_table_root()
-        {
-            return false;
-        }
-        if !matches!(
-            node.taffy_display(),
-            taffy::Display::Block | taffy::Display::FlowRoot
-        ) {
-            return false;
-        }
-        node.primary_styles().is_some_and(|style| {
-            let overflow = style.get_box();
-            !style.is_multicol()
-                && !overflow.overflow_x.is_scrollable()
-                && !overflow.overflow_y.is_scrollable()
         })
     }
 
@@ -640,7 +624,7 @@ impl BaseDocument {
             if child_bottom <= child_top {
                 continue;
             }
-            if !self.is_breakable_container(child) {
+            if !is_breakable_container(child) {
                 solids.push(Solid {
                     top: child_top,
                     bottom: child_bottom,
@@ -681,6 +665,45 @@ impl BaseDocument {
     }
 }
 
+fn is_breakable_container(node: &Node) -> bool {
+    if node.is_scroll_container() {
+        return false;
+    }
+    if node.flags.is_inline_root() {
+        return true;
+    }
+    let Some(element) = node.data.downcast_element() else {
+        return false;
+    };
+    if !matches!(element.special_data, SpecialElementData::None)
+        || is_replaced_element(&element.name.local)
+        || node.flags.is_table_root()
+    {
+        return false;
+    }
+    if !matches!(
+        node.taffy_display(),
+        taffy::Display::Block | taffy::Display::FlowRoot
+    ) {
+        return false;
+    }
+    node.primary_styles().is_some_and(|style| {
+        let overflow = style.get_box();
+        !style.is_multicol()
+            && !overflow.overflow_x.is_scrollable()
+            && !overflow.overflow_y.is_scrollable()
+    })
+}
+
+struct MulticolBoxMetrics {
+    padding_border: Rect<f32>,
+    padding: Rect<f32>,
+    style_size: Size<Option<f32>>,
+    min_size: Size<Option<f32>>,
+    max_size: Size<Option<f32>>,
+    is_scroll_container: bool,
+}
+
 impl LayoutPassState<'_> {
     #[cfg(feature = "writing-mode")]
     fn column_axes(&self, node_id: NodeId, block_size: f32) -> ColumnAxes {
@@ -694,9 +717,62 @@ impl LayoutPassState<'_> {
         }
     }
 
-    #[cfg(not(feature = "writing-mode"))]
-    fn column_axes(&self, _node_id: NodeId, _block_size: f32) -> ColumnAxes {
-        ColumnAxes::Horizontal
+    fn multicol_box_metrics(&self, node_id: NodeId, inputs: &LayoutInput) -> MulticolBoxMetrics {
+        let style = self.nodes[node_id].layout_style();
+        let padding = style
+            .padding()
+            .resolve_or_zero(inputs.parent_size.width, resolve_calc_value);
+        let border = style
+            .border()
+            .resolve_or_zero(inputs.parent_size.width, resolve_calc_value);
+        let padding_border = padding + border;
+        let overflow = style.overflow();
+        let is_scroll_container =
+            overflow.x.is_scroll_container() || overflow.y.is_scroll_container();
+        let (style_size, min_size, max_size) = if inputs.sizing_mode == SizingMode::ContentSize {
+            (Size::NONE, Size::NONE, Size::NONE)
+        } else {
+            let adjustment = if style.box_sizing() == BoxSizing::ContentBox {
+                padding_border.sum_axes()
+            } else {
+                Size::ZERO
+            };
+            (
+                style
+                    .size()
+                    .maybe_resolve(inputs.parent_size, resolve_calc_value)
+                    .maybe_add(adjustment),
+                style
+                    .min_size()
+                    .maybe_resolve(inputs.parent_size, resolve_calc_value)
+                    .maybe_add(adjustment),
+                style
+                    .max_size()
+                    .maybe_resolve(inputs.parent_size, resolve_calc_value)
+                    .maybe_add(adjustment),
+            )
+        };
+        MulticolBoxMetrics {
+            padding_border,
+            padding,
+            style_size,
+            min_size,
+            max_size,
+            is_scroll_container,
+        }
+    }
+
+    fn collect_sorted_solids(&self, node_id: NodeId, flow_start: f32) -> Vec<Solid> {
+        let mut solids = Vec::new();
+        let node = &self.nodes[node_id];
+        if node.flags.is_inline_root() {
+            self.collect_lines(node, flow_start, flow_start, &mut solids);
+        } else {
+            self.collect_solids(node_id, 0.0, &mut solids);
+        }
+        solids.sort_by(|left, right| left.top.total_cmp(&right.top));
+        relink_lines(&mut solids);
+        solids
     }
 
     pub(crate) fn compute_multicol_layout(
@@ -705,54 +781,12 @@ impl LayoutPassState<'_> {
         inputs: LayoutInput,
         mut flow_layout: impl FnMut(&mut Self, LayoutInput) -> LayoutOutput,
     ) -> LayoutOutput {
-        let (padding_border, padding, style_size, min_size, max_size) = {
-            let style = self.nodes[node_id].layout_style();
-            let padding = style
-                .padding()
-                .resolve_or_zero(inputs.parent_size.width, resolve_calc_value);
-            let border = style
-                .border()
-                .resolve_or_zero(inputs.parent_size.width, resolve_calc_value);
-            let padding_border = padding + border;
-            if inputs.sizing_mode == SizingMode::ContentSize {
-                (padding_border, padding, Size::NONE, Size::NONE, Size::NONE)
-            } else {
-                let adjustment = if style.box_sizing() == BoxSizing::ContentBox {
-                    padding_border.sum_axes()
-                } else {
-                    Size::ZERO
-                };
-                (
-                    padding_border,
-                    padding,
-                    style
-                        .size()
-                        .maybe_resolve(inputs.parent_size, resolve_calc_value)
-                        .maybe_add(adjustment),
-                    style
-                        .min_size()
-                        .maybe_resolve(inputs.parent_size, resolve_calc_value)
-                        .maybe_add(adjustment),
-                    style
-                        .max_size()
-                        .maybe_resolve(inputs.parent_size, resolve_calc_value)
-                        .maybe_add(adjustment),
-                )
-            }
-        };
-        let edges = padding_border.sum_axes();
-        let is_scroll_container = {
-            let overflow = self.nodes[node_id].layout_style().overflow();
-            overflow.x.is_scroll_container() || overflow.y.is_scroll_container()
-        };
-        let padding_size = padding.sum_axes();
-        let padding_width = padding_size.width;
-        let padding_height = padding_size.height;
-        let border_width = edges.width - padding_width;
-        let known_width = inputs
-            .known_dimensions
+        let metrics = self.multicol_box_metrics(node_id, &inputs);
+        let edges = metrics.padding_border.sum_axes();
+        let known_width = inputs.known_dimensions.width.or(metrics
+            .style_size
             .width
-            .or(style_size.width.maybe_clamp(min_size.width, max_size.width));
+            .maybe_clamp(metrics.min_size.width, metrics.max_size.width));
         let Some(column_style) = self.column_style(
             node_id,
             known_width.map_or(0.0, |width| width - edges.width),
@@ -769,7 +803,7 @@ impl LayoutPassState<'_> {
                 AvailableSpace::Definite(available) => wanted.min(available.max(edges.width)),
                 _ => wanted,
             };
-            fitted.maybe_clamp(min_size.width, max_size.width)
+            fitted.maybe_clamp(metrics.min_size.width, metrics.max_size.width)
         });
         let content_width = (width - edges.width).max(0.0);
         let (count, exact_width) = used_columns(&column_style, content_width, gap);
@@ -796,17 +830,37 @@ impl LayoutPassState<'_> {
         flow_inputs.vertical_margins_are_collapsible = Line::FALSE;
         let flow = flow_layout(self, flow_inputs);
 
-        let flow_start = padding_border.top;
-        let clamped_end = (flow.size.height - padding_border.bottom).max(flow_start);
-        let mut solids = Vec::new();
-        let node = &self.nodes[node_id];
-        if node.flags.is_inline_root() {
-            self.collect_lines(node, flow_start, flow_start, &mut solids);
-        } else {
-            self.collect_solids(node_id, 0.0, &mut solids);
-        }
-        solids.sort_by(|a, b| a.top.total_cmp(&b.top));
-        relink_lines(&mut solids);
+        self.finalize_multicol_layout(
+            node_id,
+            &inputs,
+            flow,
+            &metrics,
+            &column_style,
+            &MulticolGeometry {
+                width,
+                content_width,
+                count,
+                exact_width,
+                column_width,
+                gap,
+                steps,
+            },
+        )
+    }
+
+    fn finalize_multicol_layout(
+        &mut self,
+        node_id: NodeId,
+        inputs: &LayoutInput,
+        flow: LayoutOutput,
+        metrics: &MulticolBoxMetrics,
+        column_style: &ColumnStyle,
+        geometry: &MulticolGeometry,
+    ) -> LayoutOutput {
+        let edges = metrics.padding_border.sum_axes();
+        let flow_start = metrics.padding_border.top;
+        let clamped_end = (flow.size.height - metrics.padding_border.bottom).max(flow_start);
+        let solids = self.collect_sorted_solids(node_id, flow_start);
         let flow_end = solids
             .iter()
             .map(|solid| solid.bottom)
@@ -815,72 +869,121 @@ impl LayoutPassState<'_> {
         let fixed = inputs
             .known_dimensions
             .height
-            .or(style_size
+            .or(metrics
+                .style_size
                 .height
-                .maybe_clamp(min_size.height, max_size.height))
+                .maybe_clamp(metrics.min_size.height, metrics.max_size.height))
             .map(|height| (height - edges.height).max(0.0));
-        let limit = fixed.or(max_size
+        let limit = fixed.or(metrics
+            .max_size
             .height
             .map(|height| (height - edges.height).max(0.0)));
-        let (column_height, fragments) = if column_style.fill == ColumnFill::Auto {
-            let available = limit.unwrap_or(flow_end - flow_start);
-            let fragments = fill_columns(&solids, flow_start..flow_end, available, MAX_COLUMNS);
-            let used = fixed.unwrap_or_else(|| {
-                fragments
-                    .iter()
-                    .map(|fragment| fragment.flow_end - fragment.flow_start)
-                    .fold(0.0, f32::max)
-                    .min(available)
-            });
-            (used, fragments)
-        } else {
-            let balanced = balanced_height(&solids, flow_start, flow_end, count, steps);
-            let column_height = limit.map_or(balanced, |limit| balanced.min(limit));
-            let fragments = fill_columns(&solids, flow_start..flow_end, column_height, MAX_COLUMNS);
-            (column_height, fragments)
-        };
+        let (column_height, fragments) = partition_column_fragments(
+            &solids,
+            flow_start..flow_end,
+            column_style.fill,
+            fixed,
+            limit,
+            geometry.count,
+            geometry.steps,
+        );
         let content_height = fixed.unwrap_or_else(|| {
-            column_height.maybe_max(min_size.height.map(|height| height - edges.height))
+            column_height.maybe_max(metrics.min_size.height.map(|height| height - edges.height))
         });
+        #[cfg(feature = "writing-mode")]
         let axes = self.column_axes(node_id, content_height + edges.height);
+        #[cfg(not(feature = "writing-mode"))]
+        let axes = ColumnAxes::Horizontal;
         let columns = ColumnLayout {
             fragments,
-            column_width,
-            stride: exact_width + gap,
-            gap,
-            content_left: padding_border.left,
-            content_top: padding_border.top,
-            content_width,
+            column_width: geometry.column_width,
+            stride: geometry.exact_width + geometry.gap,
+            gap: geometry.gap,
+            content_left: metrics.padding_border.left,
+            content_top: metrics.padding_border.top,
+            content_width: geometry.content_width,
             height: content_height.max(column_height),
             is_rtl: column_style.is_rtl,
-            steps,
+            steps: geometry.steps,
             axes,
         };
 
-        let mut output = flow;
-        output.size = Size {
-            width,
-            height: content_height + edges.height,
-        };
-        output.scrollable_overflow_rect = ScrollableOverflow::new(
-            Rect {
-                left: (padding.left + columns.start()).min(0.0),
-                top: 0.0,
-                right: (columns.extent() + padding_width).max(width - border_width),
-                bottom: content_height + padding_height,
-            },
-            Point {
-                x: columns.is_rtl && is_scroll_container,
-                y: false,
-            },
-        );
-        output.baselines = Baselines::NONE;
-        output.top_margin = CollapsibleMarginSet::ZERO;
-        output.bottom_margin = CollapsibleMarginSet::ZERO;
-        output.margins_can_collapse_through = false;
+        let output =
+            finish_multicol_output(flow, &columns, metrics, geometry.width, content_height);
         if inputs.run_mode == RunMode::PerformLayout {
             self.nodes[node_id].layout_data_mut().columns = Some(Box::new(columns));
         }
         output
+    }
+}
+
+struct MulticolGeometry {
+    width: f32,
+    content_width: f32,
+    count: usize,
+    exact_width: f32,
+    column_width: f32,
+    gap: f32,
+    steps: f32,
+}
+
+fn finish_multicol_output(
+    mut output: LayoutOutput,
+    columns: &ColumnLayout,
+    metrics: &MulticolBoxMetrics,
+    width: f32,
+    content_height: f32,
+) -> LayoutOutput {
+    let edges = metrics.padding_border.sum_axes();
+    let padding_size = metrics.padding.sum_axes();
+    let border_width = edges.width - padding_size.width;
+    output.size = Size {
+        width,
+        height: content_height + edges.height,
+    };
+    output.scrollable_overflow_rect = ScrollableOverflow::new(
+        Rect {
+            left: (metrics.padding.left + columns.start()).min(0.0),
+            top: 0.0,
+            right: (columns.extent() + padding_size.width).max(width - border_width),
+            bottom: content_height + padding_size.height,
+        },
+        Point {
+            x: columns.is_rtl && metrics.is_scroll_container,
+            y: false,
+        },
+    );
+    output.baselines = Baselines::NONE;
+    output.top_margin = CollapsibleMarginSet::ZERO;
+    output.bottom_margin = CollapsibleMarginSet::ZERO;
+    output.margins_can_collapse_through = false;
+    output
+}
+
+fn partition_column_fragments(
+    solids: &[Solid],
+    flow: Range<f32>,
+    fill: ColumnFill,
+    fixed: Option<f32>,
+    limit: Option<f32>,
+    count: usize,
+    steps: f32,
+) -> (f32, Vec<ColumnFragment>) {
+    if fill == ColumnFill::Auto {
+        let available = limit.unwrap_or(flow.end - flow.start);
+        let fragments = fill_columns(solids, flow, available, MAX_COLUMNS);
+        let used = fixed.unwrap_or_else(|| {
+            fragments
+                .iter()
+                .map(|fragment| fragment.flow_end - fragment.flow_start)
+                .fold(0.0, f32::max)
+                .min(available)
+        });
+        (used, fragments)
+    } else {
+        let balanced = balanced_height(solids, flow.start, flow.end, count, steps);
+        let column_height = limit.map_or(balanced, |limit| balanced.min(limit));
+        let fragments = fill_columns(solids, flow, column_height, MAX_COLUMNS);
+        (column_height, fragments)
     }
 }

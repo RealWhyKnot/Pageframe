@@ -24,7 +24,12 @@ impl HitProbe {
         }
     }
 
-    pub(crate) fn through(self, inverse: kurbo::Affine, x: f32, y: f32) -> (f32, f32, Self) {
+    pub(crate) fn through(
+        self,
+        inverse: kurbo::Affine,
+        x_pos: f32,
+        y_pos: f32,
+    ) -> (f32, f32, Self) {
         let scale = self.scale;
         let local = |corner_x: f32, corner_y: f32| {
             let point = inverse
@@ -34,13 +39,13 @@ impl HitProbe {
                 (point.y / scale).to_f32().unwrap_or(f32::NAN),
             )
         };
-        let (local_x, local_y) = local(x, y);
+        let (local_x, local_y) = local(x_pos, y_pos);
         let reach = self.reach;
         let corners = [
-            local(x + reach.left, y + reach.top),
-            local(x + reach.right, y + reach.top),
-            local(x + reach.left, y + reach.bottom),
-            local(x + reach.right, y + reach.bottom),
+            local(x_pos + reach.left, y_pos + reach.top),
+            local(x_pos + reach.right, y_pos + reach.top),
+            local(x_pos + reach.left, y_pos + reach.bottom),
+            local(x_pos + reach.right, y_pos + reach.bottom),
         ];
         let mut bounds = taffy::Rect {
             left: f32::INFINITY,
@@ -64,17 +69,17 @@ impl HitProbe {
         )
     }
 
-    pub(crate) fn span(&self, x: f32, y: f32) -> taffy::Rect<f32> {
+    pub(crate) fn span(&self, x_pos: f32, y_pos: f32) -> taffy::Rect<f32> {
         taffy::Rect {
-            left: x + self.reach.left,
-            top: y + self.reach.top,
-            right: x + self.reach.right,
-            bottom: y + self.reach.bottom,
+            left: x_pos + self.reach.left,
+            top: y_pos + self.reach.top,
+            right: x_pos + self.reach.right,
+            bottom: y_pos + self.reach.bottom,
         }
     }
 
-    pub(crate) fn holds(&self, rect: &taffy::Rect<f32>, x: f32, y: f32) -> bool {
-        let span = self.span(x, y);
+    pub(crate) fn holds(&self, rect: &taffy::Rect<f32>, x_pos: f32, y_pos: f32) -> bool {
+        let span = self.span(x_pos, y_pos);
         rect.left < rect.right
             && rect.top < rect.bottom
             && span.right > rect.left

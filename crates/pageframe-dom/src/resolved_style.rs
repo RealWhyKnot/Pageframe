@@ -53,8 +53,8 @@ fn resolve_inset<P>(val: &GenericInset<P, LengthPercentage>, basis: f32) -> Opti
 
 /// Serialize a transform matrix component rounded to 6 decimal places (as
 /// browsers do when serializing resolved transform matrices)
-fn format_matrix_component(v: f64) -> String {
-    let rounded = (v * 1e6).round() / 1e6;
+fn format_matrix_component(val: f64) -> String {
+    let rounded = (val * 1e6).round() / 1e6;
     // Avoid "-0"
     let rounded = if rounded == 0.0 { 0.0 } else { rounded };
     format!("{rounded}")
@@ -62,37 +62,37 @@ fn format_matrix_component(v: f64) -> String {
 
 /// Serialize a used transform matrix the way `getComputedStyle()` does
 /// (`matrix(...)` for 2D transforms, `matrix3d(...)` otherwise).
-fn format_matrix(m: &euclid::default::Transform3D<f64>, is_3d: bool) -> String {
-    let c = format_matrix_component;
+fn format_matrix(matrix: &euclid::default::Transform3D<f64>, is_3d: bool) -> String {
+    let fmt = format_matrix_component;
     if is_3d {
         format!(
             "matrix3d({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
-            c(m.m11),
-            c(m.m12),
-            c(m.m13),
-            c(m.m14),
-            c(m.m21),
-            c(m.m22),
-            c(m.m23),
-            c(m.m24),
-            c(m.m31),
-            c(m.m32),
-            c(m.m33),
-            c(m.m34),
-            c(m.m41),
-            c(m.m42),
-            c(m.m43),
-            c(m.m44)
+            fmt(matrix.m11),
+            fmt(matrix.m12),
+            fmt(matrix.m13),
+            fmt(matrix.m14),
+            fmt(matrix.m21),
+            fmt(matrix.m22),
+            fmt(matrix.m23),
+            fmt(matrix.m24),
+            fmt(matrix.m31),
+            fmt(matrix.m32),
+            fmt(matrix.m33),
+            fmt(matrix.m34),
+            fmt(matrix.m41),
+            fmt(matrix.m42),
+            fmt(matrix.m43),
+            fmt(matrix.m44)
         )
     } else {
         format!(
             "matrix({}, {}, {}, {}, {}, {})",
-            c(m.m11),
-            c(m.m12),
-            c(m.m21),
-            c(m.m22),
-            c(m.m41),
-            c(m.m42)
+            fmt(matrix.m11),
+            fmt(matrix.m12),
+            fmt(matrix.m21),
+            fmt(matrix.m22),
+            fmt(matrix.m41),
+            fmt(matrix.m42)
         )
     }
 }
@@ -100,6 +100,7 @@ fn format_matrix(m: &euclid::default::Transform3D<f64>, is_3d: bool) -> String {
 /// Check whether `name` names a CSS property supported by the style engine.
 /// Custom properties (`--*`) are not considered "supported" here, matching the
 /// behaviour of the `in` operator on `CSSStyleDeclaration` objects in browsers.
+#[must_use]
 pub fn css_property_is_supported(name: &str) -> bool {
     matches!(
         PropertyId::parse_enabled_for_all_content(name),
@@ -115,30 +116,34 @@ pub fn css_property_is_supported(name: &str) -> bool {
 /// m44`) and whether the list contained only 2D transform functions.
 /// Returns `None` if the string fails to parse as a transform list or uses
 /// relative lengths (which cannot be resolved without a context).
+#[must_use]
 pub fn parse_transform_matrix(value: &str) -> Option<([f64; 16], bool)> {
     use style::properties::longhands::transform;
     // Transform lists cannot contain URLs, so any base URL will do
-    let url_data = UrlExtraData(ServoArc::new(Url::parse("about:blank").unwrap()));
+    let url_data = UrlExtraData(ServoArc::new(
+        Url::parse("about:blank").expect("static about:blank URL is valid"),
+    ));
     let context = ParserContext::new(
         Origin::Author,
         &url_data,
         Some(CssRuleType::Style),
         ParsingMode::DEFAULT,
         QuirksMode::NoQuirks,
-        Default::default(),
+        std::borrow::Cow::default(),
         None,
         None,
-        Default::default(),
+        style::custom_properties::AttrTaint::default(),
     );
     let mut parser = Parser::new(value);
     let transform = parser
-        .parse_entirely(|t| transform::parse(&context, t))
+        .parse_entirely(|input| transform::parse(&context, input))
         .ok()?;
-    let (m, is_3d) = transform.to_transform_3d_matrix_f64(None).ok()?;
+    let (matrix, is_3d) = transform.to_transform_3d_matrix_f64(None).ok()?;
     Some((
         [
-            m.m11, m.m12, m.m13, m.m14, m.m21, m.m22, m.m23, m.m24, m.m31, m.m32, m.m33, m.m34,
-            m.m41, m.m42, m.m43, m.m44,
+            matrix.m11, matrix.m12, matrix.m13, matrix.m14, matrix.m21, matrix.m22, matrix.m23,
+            matrix.m24, matrix.m31, matrix.m32, matrix.m33, matrix.m34, matrix.m41, matrix.m42,
+            matrix.m43, matrix.m44,
         ],
         !is_3d,
     ))
@@ -151,7 +156,7 @@ pub fn resolved_style_property_names() -> &'static [&'static str] {
     static NAMES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
     NAMES.get_or_init(|| {
         let mut names: Vec<&'static str> = NonCustomPropertyId::iter()
-            .filter_map(|id| id.as_longhand())
+            .filter_map(NonCustomPropertyId::as_longhand)
             .map(|longhand| longhand.name())
             .filter(|name| PropertyId::parse_enabled_for_all_content(name).is_ok())
             .collect();
@@ -306,10 +311,10 @@ impl BaseDocument {
             Some(CssRuleType::Style),
             ParsingMode::DEFAULT,
             QuirksMode::NoQuirks,
-            Default::default(),
+            std::borrow::Cow::default(),
             None,
             None,
-            Default::default(),
+            style::custom_properties::AttrTaint::default(),
         );
         condition.eval(&mut context)
     }
@@ -365,10 +370,10 @@ impl BaseDocument {
             },
         };
 
-        let display = styles.clone_display();
         // Non-atomic inline elements are laid out as style spans within their
         // inline root's text layout rather than as boxes of their own, so their
         // layout-dependent properties resolve to computed (not used) values.
+        let display = styles.clone_display();
         let is_non_atomic_inline = display.outside() == DisplayOutside::Inline
             && display.inside() == DisplayInside::Flow
             && !node.flags.is_inline_root()
@@ -396,7 +401,6 @@ impl BaseDocument {
 
         // Used lengths are serialized unzoomed, like computed lengths
         let zoom = styles.effective_zoom.value();
-        let format_used_px = |px: f32| format_px(px / zoom);
         let scale = self.nodes.device_scale();
         if let Err(PropertyDeclarationId::Longhand(longhand)) = property_id.as_shorthand() {
             let physical = longhand.to_physical(styles.writing_mode);
@@ -415,73 +419,103 @@ impl BaseDocument {
             }
         }
 
+        let ctx = UsedValueCtx {
+            node_id,
+            node,
+            styles,
+            generates_box,
+            has_layout_box,
+            zoom,
+        };
+        if let Some(used) = self.resolved_used_value(&ctx, &property_id, property_name) {
+            return used;
+        }
+
+        // General case: serialize the stylo computed value
+        let css = match property_id.as_shorthand() {
+            // Serialize shorthands from the resolved values of their longhands
+            Ok(shorthand) => serialize_resolved_shorthand(styles, shorthand, scale),
+            Err(declaration_id) => styles.computed_value_to_string(declaration_id),
+        };
+        canonicalize_computed_alignment(property_name, css)
+    }
+
+    fn resolved_used_value(
+        &self,
+        ctx: &UsedValueCtx<'_>,
+        property_id: &PropertyId,
+        property_name: &str,
+    ) -> Option<String> {
         // Layout-dependent "used value" special cases
+        let display = ctx.styles.clone_display();
         match property_name {
             // Shorthands of longhands that resolve to used values
             "margin" | "margin-block" | "margin-inline" | "padding" | "padding-block"
             | "padding-inline" | "inset" | "inset-block" | "inset-inline"
-                if has_layout_box =>
+                if ctx.has_layout_box =>
             {
-                if let Ok(shorthand) = property_id.as_shorthand() {
-                    let sides: Vec<String> = shorthand
-                        .longhands()
-                        .map(|longhand| self.resolved_style_value(node_id, longhand.name()))
-                        .collect();
-                    return serialize_sides(&sides);
-                }
+                let shorthand = property_id.as_shorthand().ok()?;
+                let sides: Vec<String> = shorthand
+                    .longhands()
+                    .map(|longhand| self.resolved_style_value(ctx.node_id, longhand.name()))
+                    .collect();
+                Some(serialize_sides(&sides))
             }
-            "grid-template-columns" | "grid-template-rows"
+            "grid-template-columns" | "grid-template-rows" | "grid-template"
                 if display.inside() == DisplayInside::Grid =>
             {
-                if let Some(info) =
-                    node.element_data()
-                        .and_then(|data| match &data.detailed_layout_info {
-                            taffy::DetailedLayoutInfo::Grid(info) => Some(info),
-                            _ => None,
-                        })
-                {
-                    return if property_name == "grid-template-columns" {
-                        info.grid_template_columns(zoom)
-                    } else {
-                        info.grid_template_rows(zoom)
-                    };
-                }
+                resolved_grid_style_value(ctx.node, ctx.styles, property_name, ctx.zoom)
             }
-            // Browsers serialize the `grid-template` shorthand from the computed
-            // track lists, except that a `none` track list on a grid container
-            // is replaced by the used (implicit) track sizes.
-            "grid-template" if display.inside() == DisplayInside::Grid => {
-                let pos_styles = styles.get_position();
-                let rows_are_none =
-                    matches!(pos_styles.grid_template_rows, GridTemplateComponent::None);
-                let columns_are_none = matches!(
-                    pos_styles.grid_template_columns,
-                    GridTemplateComponent::None
-                );
-                let info = node
-                    .element_data()
-                    .and_then(|data| match &data.detailed_layout_info {
-                        taffy::DetailedLayoutInfo::Grid(info) => Some(info),
-                        _ => None,
-                    });
-                if let Some(info) = info
-                    && (rows_are_none || columns_are_none)
-                    && matches!(pos_styles.grid_template_areas, GridTemplateAreas::None)
-                {
-                    let rows = if rows_are_none {
-                        info.grid_template_rows(zoom)
-                    } else {
-                        pos_styles.grid_template_rows.to_css_string()
-                    };
-                    let columns = if columns_are_none {
-                        info.grid_template_columns(zoom)
-                    } else {
-                        pos_styles.grid_template_columns.to_css_string()
-                    };
-                    return format!("{rows} / {columns}");
-                }
+            "width" | "height" | "margin-top" | "margin-right" | "margin-bottom"
+            | "margin-left" | "padding-top" | "padding-right" | "padding-bottom"
+            | "padding-left" | "transform-origin" | "perspective-origin"
+                if ctx.has_layout_box =>
+            {
+                self.resolved_box_geometry_value(
+                    ctx.node_id,
+                    ctx.node,
+                    ctx.styles,
+                    property_name,
+                    ctx.zoom,
+                )
             }
-            "width" | "height" if has_layout_box => {
+            "top" | "right" | "bottom" | "left" if ctx.has_layout_box => {
+                self.resolved_inset_value(ctx.node, ctx.styles, property_name, ctx.zoom)
+            }
+            // `min-width: auto` / `min-height: auto` resolve to `auto` only for
+            // boxes with a preferred aspect ratio and for flex and grid items;
+            // otherwise (including when no box is generated) they resolve to `0px`
+            "min-width" | "min-height" => {
+                let pos_styles = ctx.styles.get_position();
+                let is_auto = if property_name == "min-width" {
+                    pos_styles.min_width.is_auto()
+                } else {
+                    pos_styles.min_height.is_auto()
+                };
+                let has_aspect_ratio =
+                    !matches!(pos_styles.aspect_ratio.ratio, PreferredRatio::None);
+                let preserves_auto = ctx.generates_box
+                    && (has_aspect_ratio || self.is_flex_or_grid_item(ctx.node_id));
+                (is_auto && !preserves_auto).then(|| format_px(0.0))
+            }
+            // Used value: the transform list resolved to a matrix, with
+            // percentages resolved against the border box
+            "transform" if ctx.has_layout_box => resolved_transform_value(ctx.node, ctx.styles),
+            _ => None,
+        }
+    }
+
+    fn resolved_box_geometry_value(
+        &self,
+        node_id: NodeId,
+        node: &crate::Node,
+        styles: &ComputedValues,
+        property_name: &str,
+        zoom: f32,
+    ) -> Option<String> {
+        let format_used_px = |px: f32| format_px(px / zoom);
+        match property_name {
+            "width" | "height" => {
                 // Used value: the layout size interpreted according to `box-sizing`
                 // (border-box size for `border-box`, content-box size for `content-box`)
                 let layout = self.physical_unrounded_layout(node_id);
@@ -505,9 +539,9 @@ impl BaseDocument {
                         - layout.padding.top
                         - layout.padding.bottom
                 };
-                return format_used_px(size.max(0.0));
+                Some(format_used_px(size.max(0.0)))
             }
-            "margin-top" | "margin-right" | "margin-bottom" | "margin-left" if has_layout_box => {
+            "margin-top" | "margin-right" | "margin-bottom" | "margin-left" => {
                 // Used value: the margin resolved by layout (percentages and
                 // `auto` margins resolved to lengths)
                 let layout = node.final_layout();
@@ -518,11 +552,9 @@ impl BaseDocument {
                     "margin-left" => layout.margin.left,
                     _ => unreachable!(),
                 };
-                return format_used_px(margin);
+                Some(format_used_px(margin))
             }
-            "padding-top" | "padding-right" | "padding-bottom" | "padding-left"
-                if has_layout_box =>
-            {
+            "padding-top" | "padding-right" | "padding-bottom" | "padding-left" => {
                 // Used value: the padding resolved by layout (percentages
                 // resolved to lengths)
                 let layout = self
@@ -535,9 +567,9 @@ impl BaseDocument {
                     "padding-left" => layout.padding.left,
                     _ => unreachable!(),
                 };
-                return format_used_px(padding);
+                Some(format_used_px(padding))
             }
-            "transform-origin" | "perspective-origin" if has_layout_box => {
+            "transform-origin" | "perspective-origin" => {
                 // Used value: percentages resolved against the border box
                 let layout = self
                     .physical_unrounded_geometry(node_id, crate::document::ScrollOffsets::Ignored)
@@ -546,185 +578,144 @@ impl BaseDocument {
                     format_used_px(value.resolve(CSSPixelLength::new(basis)).px())
                 };
                 let box_styles = styles.get_box();
-                return if property_name == "transform-origin" {
+                Some(if property_name == "transform-origin" {
                     let origin = &box_styles.transform_origin;
-                    let x = resolve(&origin.horizontal, layout.size.width);
-                    let y = resolve(&origin.vertical, layout.size.height);
+                    let origin_x = resolve(&origin.horizontal, layout.size.width);
+                    let origin_y = resolve(&origin.vertical, layout.size.height);
                     if origin.depth.px() == 0.0 {
-                        format!("{x} {y}")
+                        format!("{origin_x} {origin_y}")
                     } else {
-                        format!("{x} {y} {}", format_used_px(origin.depth.px()))
+                        format!(
+                            "{origin_x} {origin_y} {}",
+                            format_used_px(origin.depth.px())
+                        )
                     }
                 } else {
                     let origin = &box_styles.perspective_origin;
-                    let x = resolve(&origin.horizontal, layout.size.width);
-                    let y = resolve(&origin.vertical, layout.size.height);
-                    format!("{x} {y}")
-                };
+                    let origin_x = resolve(&origin.horizontal, layout.size.width);
+                    let origin_y = resolve(&origin.vertical, layout.size.height);
+                    format!("{origin_x} {origin_y}")
+                })
             }
-            "top" | "right" | "bottom" | "left" if has_layout_box => {
-                let position = styles.clone_position();
-                let parent_layout = node
-                    .containing_block()
-                    .and_then(|id| self.get_node(id))
-                    .map(|parent| *parent.final_layout());
+            _ => None,
+        }
+    }
 
-                match position {
-                    // Used value: the relative offset. An `auto` side resolves
-                    // to the negation of the opposite side. When both sides
-                    // are set the axis is overconstrained and each side
-                    // resolves to its computed value instead.
-                    Position::Relative => {
-                        let (cb_width, cb_height) = parent_layout
-                            .map(|pl| {
-                                (
-                                    pl.size.width
-                                        - pl.border.left
-                                        - pl.border.right
-                                        - pl.padding.left
-                                        - pl.padding.right,
-                                    pl.size.height
-                                        - pl.border.top
-                                        - pl.border.bottom
-                                        - pl.padding.top
-                                        - pl.padding.bottom,
-                                )
-                            })
-                            .unwrap_or((0.0, 0.0));
-                        let pos_styles = styles.get_position();
-                        let is_vertical = matches!(property_name, "top" | "bottom");
-                        let basis = if is_vertical { cb_height } else { cb_width };
-                        let (start, end) = if is_vertical {
-                            (
-                                resolve_inset(&pos_styles.top, basis),
-                                resolve_inset(&pos_styles.bottom, basis),
-                            )
+    fn resolved_inset_value(
+        &self,
+        node: &crate::Node,
+        styles: &ComputedValues,
+        property_name: &str,
+        zoom: f32,
+    ) -> Option<String> {
+        let format_used_px = |px: f32| format_px(px / zoom);
+        let position = styles.clone_position();
+        let parent_layout = node
+            .containing_block()
+            .and_then(|id| self.get_node(id))
+            .map(|parent| *parent.final_layout());
+
+        match position {
+            Position::Relative => {
+                // Used value: the relative offset. An `auto` side resolves
+                // to the negation of the opposite side. When both sides
+                // are set the axis is overconstrained and each side
+                // resolves to its computed value instead.
+                let (cb_width, cb_height) = parent_layout.map_or((0.0, 0.0), |pl| {
+                    (
+                        pl.size.width
+                            - pl.border.left
+                            - pl.border.right
+                            - pl.padding.left
+                            - pl.padding.right,
+                        pl.size.height
+                            - pl.border.top
+                            - pl.border.bottom
+                            - pl.padding.top
+                            - pl.padding.bottom,
+                    )
+                });
+                let pos_styles = styles.get_position();
+                let is_vertical = matches!(property_name, "top" | "bottom");
+                let basis = if is_vertical { cb_height } else { cb_width };
+                let (start, end) = if is_vertical {
+                    (
+                        resolve_inset(&pos_styles.top, basis),
+                        resolve_inset(&pos_styles.bottom, basis),
+                    )
+                } else {
+                    (
+                        resolve_inset(&pos_styles.left, basis),
+                        resolve_inset(&pos_styles.right, basis),
+                    )
+                };
+                let is_start = matches!(property_name, "top" | "left");
+                let used = match (start, end) {
+                    (Some(start), Some(end)) => {
+                        if is_start {
+                            start
                         } else {
-                            (
-                                resolve_inset(&pos_styles.left, basis),
-                                resolve_inset(&pos_styles.right, basis),
-                            )
-                        };
-                        let is_start = matches!(property_name, "top" | "left");
-                        let used = match (start, end) {
-                            (Some(start), Some(end)) => {
-                                if is_start {
-                                    start
-                                } else {
-                                    end
-                                }
-                            }
-                            (Some(start), None) => {
-                                if is_start {
-                                    start
-                                } else {
-                                    -start
-                                }
-                            }
-                            (None, Some(end)) => {
-                                if is_start {
-                                    -end
-                                } else {
-                                    end
-                                }
-                            }
-                            (None, None) => 0.0,
-                        };
-                        return format_used_px(used);
-                    }
-                    // A specified (non-`auto`) inset resolves as-is (with
-                    // percentages resolved against the containing block), even
-                    // when overconstrained. An `auto` inset resolves to the
-                    // used distance between the box's margin edge and the
-                    // corresponding edge of the containing block's padding box.
-                    Position::Absolute | Position::Fixed => {
-                        if let Some(pl) = parent_layout {
-                            let cb_width = pl.size.width - pl.border.left - pl.border.right;
-                            let cb_height = pl.size.height - pl.border.top - pl.border.bottom;
-
-                            let pos_styles = styles.get_position();
-                            let (inset, basis) = match property_name {
-                                "top" => (&pos_styles.top, cb_height),
-                                "bottom" => (&pos_styles.bottom, cb_height),
-                                "left" => (&pos_styles.left, cb_width),
-                                "right" => (&pos_styles.right, cb_width),
-                                _ => unreachable!(),
-                            };
-                            if let Some(value) = resolve_inset(inset, basis) {
-                                return format_used_px(value);
-                            }
-
-                            let layout = node.final_layout();
-                            let margin_box_top =
-                                layout.location.y - layout.margin.top - pl.border.top;
-                            let margin_box_left =
-                                layout.location.x - layout.margin.left - pl.border.left;
-                            let margin_box_width =
-                                layout.margin.left + layout.size.width + layout.margin.right;
-                            let margin_box_height =
-                                layout.margin.top + layout.size.height + layout.margin.bottom;
-                            let used = match property_name {
-                                "top" => margin_box_top,
-                                "bottom" => cb_height - margin_box_top - margin_box_height,
-                                "left" => margin_box_left,
-                                "right" => cb_width - margin_box_left - margin_box_width,
-                                _ => unreachable!(),
-                            };
-                            return format_used_px(used);
+                            end
                         }
                     }
-                    // `static` and `sticky` boxes resolve to the computed value
-                    _ => {}
-                }
-            }
-            // `min-width: auto` / `min-height: auto` resolve to `auto` only for
-            // boxes with a preferred aspect ratio and for flex and grid items;
-            // otherwise (including when no box is generated) they resolve to `0px`
-            "min-width" | "min-height" => {
-                let pos_styles = styles.get_position();
-                let is_auto = if property_name == "min-width" {
-                    pos_styles.min_width.is_auto()
-                } else {
-                    pos_styles.min_height.is_auto()
-                };
-                let has_aspect_ratio =
-                    !matches!(pos_styles.aspect_ratio.ratio, PreferredRatio::None);
-                let preserves_auto =
-                    generates_box && (has_aspect_ratio || self.is_flex_or_grid_item(node_id));
-                if is_auto && !preserves_auto {
-                    return format_px(0.0);
-                }
-            }
-            "transform" if has_layout_box => {
-                let transform = &styles.get_box().transform;
-                if !transform.0.is_empty() {
-                    // Used value: the transform list resolved to a matrix, with
-                    // percentages resolved against the border box
-                    let layout = node.final_layout();
-                    let reference_box = euclid::Rect::new(
-                        euclid::Point2D::new(CSSPixelLength::new(0.0), CSSPixelLength::new(0.0)),
-                        euclid::Size2D::new(
-                            CSSPixelLength::new(layout.size.width),
-                            CSSPixelLength::new(layout.size.height),
-                        ),
-                    );
-                    if let Ok((matrix, is_3d)) =
-                        transform.to_transform_3d_matrix_f64(Some(&reference_box))
-                    {
-                        return format_matrix(&matrix, is_3d);
+                    (Some(start), None) => {
+                        if is_start {
+                            start
+                        } else {
+                            -start
+                        }
                     }
-                }
+                    (None, Some(end)) => {
+                        if is_start {
+                            -end
+                        } else {
+                            end
+                        }
+                    }
+                    (None, None) => 0.0,
+                };
+                Some(format_used_px(used))
             }
-            _ => {}
-        }
+            Position::Absolute | Position::Fixed => {
+                // A specified (non-`auto`) inset resolves as-is (with
+                // percentages resolved against the containing block), even
+                // when overconstrained. An `auto` inset resolves to the
+                // used distance between the box's margin edge and the
+                // corresponding edge of the containing block's padding box.
+                let pl = parent_layout?;
+                let cb_width = pl.size.width - pl.border.left - pl.border.right;
+                let cb_height = pl.size.height - pl.border.top - pl.border.bottom;
 
-        // General case: serialize the stylo computed value
-        let css = match property_id.as_shorthand() {
-            // Serialize shorthands from the resolved values of their longhands
-            Ok(shorthand) => serialize_resolved_shorthand(styles, shorthand, scale),
-            Err(declaration_id) => styles.computed_value_to_string(declaration_id),
-        };
-        canonicalize_computed_alignment(property_name, css)
+                let pos_styles = styles.get_position();
+                let (inset, basis) = match property_name {
+                    "top" => (&pos_styles.top, cb_height),
+                    "bottom" => (&pos_styles.bottom, cb_height),
+                    "left" => (&pos_styles.left, cb_width),
+                    "right" => (&pos_styles.right, cb_width),
+                    _ => unreachable!(),
+                };
+                if let Some(value) = resolve_inset(inset, basis) {
+                    return Some(format_used_px(value));
+                }
+
+                let layout = node.final_layout();
+                let margin_box_top = layout.location.y - layout.margin.top - pl.border.top;
+                let margin_box_left = layout.location.x - layout.margin.left - pl.border.left;
+                let margin_box_width = layout.margin.left + layout.size.width + layout.margin.right;
+                let margin_box_height =
+                    layout.margin.top + layout.size.height + layout.margin.bottom;
+                let used = match property_name {
+                    "top" => margin_box_top,
+                    "bottom" => cb_height - margin_box_top - margin_box_height,
+                    "left" => margin_box_left,
+                    "right" => cb_width - margin_box_left - margin_box_width,
+                    _ => unreachable!(),
+                };
+                Some(format_used_px(used))
+            }
+            // `static` and `sticky` boxes resolve to the computed value
+            _ => None,
+        }
     }
 
     /// Whether the node's box is a flex or grid item, i.e. its nearest ancestor
@@ -745,6 +736,79 @@ impl BaseDocument {
         }
         false
     }
+}
+
+struct UsedValueCtx<'a> {
+    node_id: NodeId,
+    node: &'a crate::Node,
+    styles: &'a ComputedValues,
+    generates_box: bool,
+    has_layout_box: bool,
+    zoom: f32,
+}
+
+fn resolved_grid_style_value(
+    node: &crate::Node,
+    styles: &ComputedValues,
+    property_name: &str,
+    zoom: f32,
+) -> Option<String> {
+    let info = node
+        .element_data()
+        .and_then(|data| match &data.detailed_layout_info {
+            taffy::DetailedLayoutInfo::Grid(info) => Some(info),
+            taffy::DetailedLayoutInfo::None => None,
+        })?;
+    if property_name == "grid-template-columns" {
+        return Some(info.grid_template_columns(zoom));
+    }
+    if property_name == "grid-template-rows" {
+        return Some(info.grid_template_rows(zoom));
+    }
+    // Browsers serialize the `grid-template` shorthand from the computed
+    // track lists, except that a `none` track list on a grid container
+    // is replaced by the used (implicit) track sizes.
+    let pos_styles = styles.get_position();
+    let rows_are_none = matches!(pos_styles.grid_template_rows, GridTemplateComponent::None);
+    let columns_are_none = matches!(
+        pos_styles.grid_template_columns,
+        GridTemplateComponent::None
+    );
+    if (rows_are_none || columns_are_none)
+        && matches!(pos_styles.grid_template_areas, GridTemplateAreas::None)
+    {
+        let rows = if rows_are_none {
+            info.grid_template_rows(zoom)
+        } else {
+            pos_styles.grid_template_rows.to_css_string()
+        };
+        let columns = if columns_are_none {
+            info.grid_template_columns(zoom)
+        } else {
+            pos_styles.grid_template_columns.to_css_string()
+        };
+        return Some(format!("{rows} / {columns}"));
+    }
+    None
+}
+
+fn resolved_transform_value(node: &crate::Node, styles: &ComputedValues) -> Option<String> {
+    let transform = &styles.get_box().transform;
+    if transform.0.is_empty() {
+        return None;
+    }
+    let layout = node.final_layout();
+    let reference_box = euclid::Rect::new(
+        euclid::Point2D::new(CSSPixelLength::new(0.0), CSSPixelLength::new(0.0)),
+        euclid::Size2D::new(
+            CSSPixelLength::new(layout.size.width),
+            CSSPixelLength::new(layout.size.height),
+        ),
+    );
+    let (matrix, is_3d) = transform
+        .to_transform_3d_matrix_f64(Some(&reference_box))
+        .ok()?;
+    Some(format_matrix(&matrix, is_3d))
 }
 
 /// Serialize the values of a two-sided (start, end) or four-sided (top, right,
@@ -843,7 +907,7 @@ fn serialize_resolved_shorthand(
 /// now requires: `flex-start`/`flex-end` compute to `flow-start`/`flow-end`
 /// (e.g. `align-self: flex-start` resolves to `flow-start`, `safe flex-end` to
 /// `safe flow-end`). Stylo does not yet do this, so patch the serialized value
-/// here until it does (see https://github.com/servo/stylo).
+/// here until it does (see <https://github.com/servo/stylo>).
 fn canonicalize_computed_alignment(property_name: &str, value: String) -> String {
     const ALIGNMENT_PROPERTIES: [&str; 9] = [
         "align-content",

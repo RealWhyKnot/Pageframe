@@ -53,11 +53,10 @@ impl BaseDocument {
                 .min_size()
                 .maybe_resolve(inputs.parent_size, resolve_calc_value)
                 .height
-                .map(|height| match style.box_sizing() {
+                .map_or(0.0, |height| match style.box_sizing() {
                     BoxSizing::ContentBox => height + inset.top + inset.bottom,
                     BoxSizing::BorderBox => height,
-                })
-                .unwrap_or(0.0);
+                });
             (inset, min_height)
         };
 

@@ -60,8 +60,7 @@ impl CaseTransform {
         let lang = match text_transform.case() {
             TextTransformCase::None | TextTransformCase::MathAuto => LanguageIdentifier::UNKNOWN,
             _ => LanguageIdentifier::try_from_str(&style.get_font()._x_lang.0)
-                .map(casing_language)
-                .unwrap_or(LanguageIdentifier::UNKNOWN),
+                .map_or(LanguageIdentifier::UNKNOWN, casing_language),
         };
         Self {
             text_transform,
@@ -206,18 +205,18 @@ impl TextTransformer {
 /// <https://w3c.github.io/mathml-core/#italic-mappings>
 fn math_auto(text: &str, output: &mut OutputSink<'_>) {
     let mut chars = text.chars();
-    let Some(c) = chars.next().filter(|_| chars.next().is_none()) else {
+    let Some(ch) = chars.next().filter(|_| chars.next().is_none()) else {
         output.push_str(text);
         return;
     };
-    let codepoint = match c {
-        'A'..='Z' => c as u32 + 0x1D3F3,
+    let codepoint = match ch {
+        'A'..='Z' => u32::from(ch) + 0x1D3F3,
         'h' => 0x210E,
-        'a'..='z' => c as u32 + 0x1D3ED,
+        'a'..='z' => u32::from(ch) + 0x1D3ED,
         '\u{131}' => 0x1D6A4,
         '\u{237}' => 0x1D6A5,
-        '\u{391}'..='\u{3A1}' | '\u{3A3}'..='\u{3A9}' => c as u32 + 0x1D351,
-        '\u{3B1}'..='\u{3C9}' => c as u32 + 0x1D34B,
+        '\u{391}'..='\u{3A1}' | '\u{3A3}'..='\u{3A9}' => u32::from(ch) + 0x1D351,
+        '\u{3B1}'..='\u{3C9}' => u32::from(ch) + 0x1D34B,
         '\u{3F4}' => 0x1D6F3,
         '\u{2207}' => 0x1D6FB,
         '\u{2202}' => 0x1D715,
@@ -232,25 +231,26 @@ fn math_auto(text: &str, output: &mut OutputSink<'_>) {
             return;
         }
     };
-    let mapped = char::from_u32(codepoint).unwrap();
+    let mapped = char::from_u32(codepoint).unwrap_or(ch);
     output.push_str(mapped.encode_utf8(&mut [0; 4]));
 }
 
-/// Whether Parley collapses `c` with the given `white-space-collapse`.
-fn is_collapsible(white_space_collapse: WhiteSpaceCollapse, c: char) -> bool {
+/// Whether Parley collapses `ch` with the given `white-space-collapse`.
+fn is_collapsible(white_space_collapse: WhiteSpaceCollapse, ch: char) -> bool {
     match white_space_collapse {
-        WhiteSpaceCollapse::Collapse => c.is_ascii_whitespace(),
-        WhiteSpaceCollapse::PreserveBreaks => matches!(c, ' ' | '\t'),
+        WhiteSpaceCollapse::Collapse => ch.is_ascii_whitespace(),
+        WhiteSpaceCollapse::PreserveBreaks => matches!(ch, ' ' | '\t'),
         WhiteSpaceCollapse::Preserve
         | WhiteSpaceCollapse::BreakSpaces
         | WhiteSpaceCollapse::PreserveSpaces => false,
     }
 }
 
-/// Maps `c` to its full-width form: the reverse of its `<wide>` decomposition mapping or its
+/// Maps `ch` to its full-width form: the reverse of its `<wide>` decomposition mapping or its
 /// `<narrow>` decomposition mapping, if any.
 /// <https://drafts.csswg.org/css-text-3/#text-transform-mapping>
-pub fn full_width(c: char) -> char {
+#[must_use]
+pub fn full_width(ch: char) -> char {
     const HALFWIDTH_KATAKANA: [char; 63] = [
         '\u{3002}', '\u{300C}', '\u{300D}', '\u{3001}', '\u{30FB}', '\u{30F2}', '\u{30A1}',
         '\u{30A3}', '\u{30A5}', '\u{30A7}', '\u{30A9}', '\u{30E3}', '\u{30E5}', '\u{30E7}',
@@ -262,9 +262,9 @@ pub fn full_width(c: char) -> char {
         '\u{30E1}', '\u{30E2}', '\u{30E4}', '\u{30E6}', '\u{30E8}', '\u{30E9}', '\u{30EA}',
         '\u{30EB}', '\u{30EC}', '\u{30ED}', '\u{30EF}', '\u{30F3}', '\u{3099}', '\u{309A}',
     ];
-    let codepoint = match c {
+    let codepoint = match ch {
         ' ' => 0x3000,
-        '!'..='~' => c as u32 + 0xFEE0,
+        '!'..='~' => u32::from(ch) + 0xFEE0,
         '\u{A2}' => 0xFFE0,
         '\u{A3}' => 0xFFE1,
         '\u{A5}' => 0xFFE5,
@@ -274,53 +274,64 @@ pub fn full_width(c: char) -> char {
         '\u{20A9}' => 0xFFE6,
         '\u{2985}' => 0xFF5F,
         '\u{2986}' => 0xFF60,
-        '\u{FF61}'..='\u{FF9F}' => return HALFWIDTH_KATAKANA[c as usize - 0xFF61],
+        '\u{FF61}'..='\u{FF9F}' => {
+            return usize::try_from(u32::from(ch) - 0xFF61)
+                .ok()
+                .and_then(|idx| HALFWIDTH_KATAKANA.get(idx).copied())
+                .unwrap_or(ch);
+        }
         // Halfwidth Hangul
         '\u{FFA0}' => 0x3164,
-        '\u{FFA1}'..='\u{FFBE}' => c as u32 - 0xCE70,
-        '\u{FFC2}'..='\u{FFC7}' => c as u32 - 0xCE73,
-        '\u{FFCA}'..='\u{FFCF}' => c as u32 - 0xCE75,
-        '\u{FFD2}'..='\u{FFD7}' => c as u32 - 0xCE77,
-        '\u{FFDA}'..='\u{FFDC}' => c as u32 - 0xCE79,
+        '\u{FFA1}'..='\u{FFBE}' => u32::from(ch) - 0xCE70,
+        '\u{FFC2}'..='\u{FFC7}' => u32::from(ch) - 0xCE73,
+        '\u{FFCA}'..='\u{FFCF}' => u32::from(ch) - 0xCE75,
+        '\u{FFD2}'..='\u{FFD7}' => u32::from(ch) - 0xCE77,
+        '\u{FFDA}'..='\u{FFDC}' => u32::from(ch) - 0xCE79,
         '\u{FFE8}' => 0x2502,
-        '\u{FFE9}'..='\u{FFEC}' => c as u32 - 0xDE59,
+        '\u{FFE9}'..='\u{FFEC}' => u32::from(ch) - 0xDE59,
         '\u{FFED}' => 0x25A0,
         '\u{FFEE}' => 0x25CB,
-        _ => return c,
+        _ => return ch,
     };
-    char::from_u32(codepoint).unwrap()
+    char::from_u32(codepoint).unwrap_or(ch)
 }
 
 /// Maps small kana to full-size kana.
 /// <https://drafts.csswg.org/css-text-3/#small-kana>
-pub fn full_size_kana(c: char) -> char {
+#[must_use]
+pub fn full_size_kana(ch: char) -> char {
     const SMALL_KATAKANA_EXTENSIONS: [char; 16] = [
         '\u{30AF}', '\u{30B7}', '\u{30B9}', '\u{30C8}', '\u{30CC}', '\u{30CF}', '\u{30D2}',
         '\u{30D5}', '\u{30D8}', '\u{30DB}', '\u{30E0}', '\u{30E9}', '\u{30EA}', '\u{30EB}',
         '\u{30EC}', '\u{30ED}',
     ];
-    let codepoint = match c {
+    let codepoint = match ch {
         '\u{3041}' | '\u{3043}' | '\u{3045}' | '\u{3047}' | '\u{3049}' | '\u{3063}'
         | '\u{3083}' | '\u{3085}' | '\u{3087}' | '\u{308E}' | '\u{30A1}' | '\u{30A3}'
         | '\u{30A5}' | '\u{30A7}' | '\u{30A9}' | '\u{30C3}' | '\u{30E3}' | '\u{30E5}'
-        | '\u{30E7}' | '\u{30EE}' => c as u32 + 1,
+        | '\u{30E7}' | '\u{30EE}' => u32::from(ch) + 1,
         '\u{3095}' => 0x304B,
         '\u{3096}' => 0x3051,
         '\u{30F5}' => 0x30AB,
         '\u{30F6}' => 0x30B1,
-        '\u{31F0}'..='\u{31FF}' => return SMALL_KATAKANA_EXTENSIONS[c as usize - 0x31F0],
-        '\u{FF67}'..='\u{FF6B}' => c as u32 + 10,
+        '\u{31F0}'..='\u{31FF}' => {
+            return usize::try_from(u32::from(ch) - 0x31F0)
+                .ok()
+                .and_then(|idx| SMALL_KATAKANA_EXTENSIONS.get(idx).copied())
+                .unwrap_or(ch);
+        }
+        '\u{FF67}'..='\u{FF6B}' => u32::from(ch) + 10,
         '\u{FF6C}' => 0xFF94,
         '\u{FF6D}' => 0xFF95,
         '\u{FF6E}' => 0xFF96,
         '\u{FF6F}' => 0xFF82,
         '\u{1B132}' => 0x3053,
-        '\u{1B150}'..='\u{1B152}' => c as u32 - 0x180C0,
+        '\u{1B150}'..='\u{1B152}' => u32::from(ch) - 0x180C0,
         '\u{1B155}' => 0x30B3,
-        '\u{1B164}'..='\u{1B167}' => c as u32 - 0x18074,
-        _ => return c,
+        '\u{1B164}'..='\u{1B167}' => u32::from(ch) - 0x18074,
+        _ => return ch,
     };
-    char::from_u32(codepoint).unwrap()
+    char::from_u32(codepoint).unwrap_or(ch)
 }
 
 /// Case maps ASCII `text`, borrowing it if no bytes need mapping and otherwise copying it into
@@ -331,7 +342,7 @@ fn map_ascii<'a>(
     needs_mapping: impl Fn(&u8) -> bool,
     map: impl FnOnce(&mut str),
 ) -> &'a str {
-    let Some(first) = text.bytes().position(|b| needs_mapping(&b)) else {
+    let Some(first) = text.bytes().position(|byte| needs_mapping(&byte)) else {
         return text;
     };
     buffer.clear();
@@ -364,43 +375,43 @@ impl<'a> OutputSink<'a> {
         }
     }
 
-    fn push_str(&mut self, s: &str) {
+    fn push_str(&mut self, text: &str) {
         if self.width.is_empty() {
-            self.push_unmapped(s);
+            self.push_unmapped(text);
         } else {
-            s.chars().for_each(|c| self.push_char(c));
+            text.chars().for_each(|ch| self.push_char(ch));
         }
     }
 
-    /// Pushes `c` after applying the `full-width` and `full-size-kana` mappings.
+    /// Pushes `ch` after applying the `full-width` and `full-size-kana` mappings.
     ///
     /// Text transforms apply after white space collapsing, so collapsible white space is left
     /// for Parley to collapse.
     // TODO: collapsed spaces should become U+3000 for `full-width`, which needs Parley support.
-    fn push_char(&mut self, mut c: char) {
+    fn push_char(&mut self, mut ch: char) {
         if self.width.contains(TextTransform::FULL_WIDTH)
-            && !is_collapsible(self.white_space_collapse, c)
+            && !is_collapsible(self.white_space_collapse, ch)
         {
-            c = full_width(c);
+            ch = full_width(ch);
         }
         if self.width.contains(TextTransform::FULL_SIZE_KANA) {
-            c = full_size_kana(c);
+            ch = full_size_kana(ch);
         }
-        self.push_unmapped(c.encode_utf8(&mut [0; 4]));
+        self.push_unmapped(ch.encode_utf8(&mut [0; 4]));
     }
 
-    #[inline(always)]
-    fn push_unmapped(&mut self, s: &str) {
+    #[inline]
+    fn push_unmapped(&mut self, text: &str) {
         if let Some(len) = self.unchanged_len {
-            if self.original[len..].starts_with(s) {
-                self.unchanged_len = Some(len + s.len());
+            if self.original[len..].starts_with(text) {
+                self.unchanged_len = Some(len + text.len());
                 return;
             }
             self.buffer.clear();
             self.buffer.push_str(&self.original[..len]);
             self.unchanged_len = None;
         }
-        self.buffer.push_str(s);
+        self.buffer.push_str(text);
     }
 
     #[cfg(feature = "text-transform-icu")]
@@ -491,8 +502,8 @@ fn titlecase_segment(text: &str, lang: &LanguageIdentifier, output: &mut OutputS
 
 #[cfg(not(feature = "text-transform-icu"))]
 fn uppercase(text: &str, _lang: &LanguageIdentifier, output: &mut OutputSink<'_>) {
-    for c in text.chars() {
-        push_chars(output, c.to_uppercase());
+    for ch in text.chars() {
+        push_chars(output, ch.to_uppercase());
     }
 }
 
@@ -503,8 +514,8 @@ fn lowercase(text: &str, _lang: &LanguageIdentifier, output: &mut OutputSink<'_>
         output.push_str(&text.to_lowercase());
         return;
     }
-    for c in text.chars() {
-        push_chars(output, c.to_lowercase());
+    for ch in text.chars() {
+        push_chars(output, ch.to_lowercase());
     }
 }
 
@@ -520,20 +531,20 @@ fn titlecase_segment(text: &str, _lang: &LanguageIdentifier, output: &mut Output
 
 #[cfg(not(feature = "text-transform-icu"))]
 fn push_chars(output: &mut OutputSink<'_>, chars: impl Iterator<Item = char>) {
-    for c in chars {
-        output.push_str(c.encode_utf8(&mut [0; 4]));
+    for ch in chars {
+        output.push_str(ch.encode_utf8(&mut [0; 4]));
     }
 }
 
 /// <https://drafts.csswg.org/css-text/#typographic-letter-unit>
-fn is_typographic_letter_unit(c: char) -> bool {
-    let category = GENERAL_CATEGORY.get(c);
+fn is_typographic_letter_unit(ch: char) -> bool {
+    let category = GENERAL_CATEGORY.get(ch);
     GeneralCategoryGroup::Letter.contains(category)
         || GeneralCategoryGroup::Number.contains(category)
 }
 
-fn ceil_char_boundary(s: &str, mut index: usize) -> usize {
-    while !s.is_char_boundary(index) {
+fn ceil_char_boundary(text: &str, mut index: usize) -> usize {
+    while !text.is_char_boundary(index) {
         index += 1;
     }
     index
@@ -547,7 +558,7 @@ mod tests {
     fn transform(kind: TextTransform, lang: &str, texts: &[&str]) -> Vec<String> {
         let transform = CaseTransform {
             text_transform: kind,
-            lang: casing_language(LanguageIdentifier::try_from_str(lang).unwrap()),
+            lang: casing_language(LanguageIdentifier::try_from_str(lang).expect("valid test lang")),
             ..CaseTransform::NONE
         };
         with_builder(|builder, transformer| {
@@ -558,11 +569,13 @@ mod tests {
         })
     }
 
-    fn with_builder<R>(f: impl FnOnce(&mut TreeBuilder<'_, ()>, &mut TextTransformer) -> R) -> R {
+    fn with_builder<R>(
+        func: impl FnOnce(&mut TreeBuilder<'_, ()>, &mut TextTransformer) -> R,
+    ) -> R {
         let mut font_ctx = FontContext::new();
         let mut layout_ctx = LayoutContext::new();
         let mut builder = layout_ctx.tree_builder(&mut font_ctx, 1.0, true, &TextStyle::default());
-        f(&mut builder, &mut TextTransformer::default())
+        func(&mut builder, &mut TextTransformer::default())
     }
 
     fn push(
@@ -709,7 +722,7 @@ mod tests {
     fn ascii_fast_path_matches_icu() {
         let ascii: String = (0..128u8).map(char::from).collect();
         for lang in ["und", "en", "lt", "nl", "el", "tr", "az"] {
-            let locale = LanguageIdentifier::try_from_str(lang).unwrap();
+            let locale = LanguageIdentifier::try_from_str(lang).expect("valid test locale");
             assert_eq!(
                 transform(TextTransform::UPPERCASE, lang, &[&ascii]),
                 [CASE_MAPPER.uppercase_to_string(&ascii, &locale)],
@@ -760,7 +773,7 @@ mod tests {
                     ),
                     [expected.to_string()],
                     "U+{:04X}",
-                    input as u32,
+                    u32::from(input),
                 );
             }
         }

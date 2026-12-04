@@ -55,7 +55,7 @@ use self::replaced::{
 use self::table::TableTreeWrapper;
 
 /// The default object size for replaced elements
-/// (https://drafts.csswg.org/css-images/#default-object-size).
+/// (<https://drafts.csswg.org/css-images/#default-object-size>).
 const DEFAULT_OBJECT_SIZE: taffy::Size<f32> = taffy::Size {
     width: 300.0,
     height: 150.0,
@@ -90,9 +90,20 @@ fn tag_intrinsic_sizes(
 }
 
 pub(crate) fn resolve_calc_value(calc_ptr: *const (), parent_size: f32) -> f32 {
-    let calc = unsafe { &*(calc_ptr as *const CalcLengthPercentage) };
+    // SAFETY: `calc_ptr` is produced by `stylo_taffy` from a valid `&CalcLengthPercentage`
+    // that remains alive for the duration of the layout pass.
+    let calc = unsafe { &*calc_ptr.cast::<CalcLengthPercentage>() };
     let result = calc.resolve(CSSPixelLength::new(parent_size));
     result.px()
+}
+
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "HTML dimension attributes and raster image pixel dimensions are u32 while layout uses f32"
+)]
+fn u32_to_f32(value: u32) -> f32 {
+    value as f32
 }
 
 /// Per-pass layout state: wraps the document for the duration of a layout pass and carries
@@ -142,11 +153,13 @@ impl FormControlSizing {
 }
 
 fn positive_integer_attr(element: &crate::node::ElementData, name: LocalName, default: u32) -> f32 {
-    element
-        .attr(name)
-        .and_then(|value| value.trim().parse::<u32>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(default) as f32
+    u32_to_f32(
+        element
+            .attr(name)
+            .and_then(|value| value.trim().parse::<u32>().ok())
+            .filter(|value| *value > 0)
+            .unwrap_or(default),
+    )
 }
 
 impl<'doc> LayoutPassState<'doc> {
@@ -162,7 +175,11 @@ impl<'doc> LayoutPassState<'doc> {
         let font_size = style.slow_clone_font_size().used_size().px();
         let scale = self.doc.viewport.scale();
         let metrics = crate::font_metrics::form_control_metrics(
-            &mut self.doc.font_ctx.lock().unwrap(),
+            &mut self
+                .doc
+                .font_ctx
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
             style.get_font(),
             font_size,
             scale,
@@ -189,19 +206,12 @@ impl<'doc> LayoutPassState<'doc> {
 
     /// The containing block's inline size when `dom_id` is the box currently laid out in an orthogonal
     /// flow: its percentage padding resolves against it (see `layout::writing_mode`).
+    #[cfg(feature = "writing-mode")]
     #[inline]
     fn orthogonal_percent_basis_of(&self, dom_id: crate::NodeId) -> Option<f32> {
-        #[cfg(feature = "writing-mode")]
-        {
-            self.orthogonal_percent_basis
-                .filter(|(node, _)| *node == dom_id)
-                .map(|(_, basis)| basis)
-        }
-        #[cfg(not(feature = "writing-mode"))]
-        {
-            let _ = dom_id;
-            None
-        }
+        self.orthogonal_percent_basis
+            .filter(|(node, _)| *node == dom_id)
+            .map(|(_, basis)| basis)
     }
 
     pub(crate) fn new(doc: &'doc mut BaseDocument) -> Self {
@@ -315,8 +325,7 @@ impl LayoutPassState<'_> {
             let span_hoisted = self.nodes[dom_node_id(node_id)]
                 .element_data()
                 .and_then(|element| element.inline_layout_data.as_deref())
-                .map(|layout| layout.span_hoisted.clone())
-                .unwrap_or_default();
+                .map_or_default(|layout| layout.span_hoisted.clone());
             if !span_hoisted.is_empty() {
                 self.add_hoisted_children(node_id, &span_hoisted);
             }
@@ -450,6 +459,13 @@ impl LayoutPassState<'_> {
     /// The style of a node being laid out *by* the node whose algorithm is currently running,
     /// expressed in that node's writing mode (see `layout::writing_mode`).
     #[inline]
+    #[cfg_attr(
+        not(feature = "writing-mode"),
+        expect(
+            clippy::unused_self,
+            reason = "Reads self.layout_wm when the writing-mode feature is enabled"
+        )
+    )]
     pub(crate) fn child_layout_style<'a>(
         &self,
         node: &'a Node,
@@ -473,18 +489,17 @@ impl LayoutPassState<'_> {
         block_ctx: Option<&mut BlockContext<'_>>,
         floor: f32,
     ) -> taffy::tree::LayoutOutput {
-        let assumed_width = match inputs.known_dimensions.width {
-            Some(width) => width,
-            None => {
-                let measure = taffy::tree::LayoutInput {
-                    run_mode: RunMode::ComputeSize,
-                    axis: taffy::RequestedAxis::Horizontal,
-                    ..inputs
-                };
-                self.dispatch_child_layout(node_id, measure, None)
-                    .size
-                    .width
-            }
+        let assumed_width = if let Some(width) = inputs.known_dimensions.width {
+            width
+        } else {
+            let measure = taffy::tree::LayoutInput {
+                run_mode: RunMode::ComputeSize,
+                axis: taffy::RequestedAxis::Horizontal,
+                ..inputs
+            };
+            self.dispatch_child_layout(node_id, measure, None)
+                .size
+                .width
         };
         if assumed_width >= floor {
             return self.dispatch_child_layout(node_id, inputs, block_ctx);
@@ -507,7 +522,10 @@ impl LayoutPassState<'_> {
         inputs: taffy::tree::LayoutInput,
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::tree::LayoutOutput {
+        #[cfg(feature = "writing-mode")]
         let orthogonal_percent_basis = self.orthogonal_percent_basis_of(dom_node_id(node_id));
+        #[cfg(not(feature = "writing-mode"))]
+        let orthogonal_percent_basis = None;
         let form_control = self.form_control_metrics(dom_node_id(node_id));
         let legend_pass = self.needs_legend_pass(dom_node_id(node_id), &inputs);
         let node = &mut self.nodes[dom_node_id(node_id)];
@@ -524,8 +542,8 @@ impl LayoutPassState<'_> {
 
             (font_size, line_height)
         });
-        let font_size = font_styles.map(|s| s.0);
-        let resolved_line_height = font_styles.map(|s| s.1);
+        let font_size = font_styles.map(|styles| styles.0);
+        let resolved_line_height = font_styles.map(|styles| styles.1);
 
         match &mut node.data {
             NodeData::Text(data) => {
@@ -542,77 +560,19 @@ impl LayoutPassState<'_> {
                 let _ = data;
 
                 taffy::LayoutOutput::HIDDEN
-                // unreachable!();
-
-                // compute_leaf_layout(inputs, &node.style, |known_dimensions, available_space| {
-                //     let context = TextContext {
-                //         text_content: &data.content.trim(),
-                //         writing_mode: WritingMode::Horizontal,
-                //     };
-                //     let font_metrics = FontMetrics {
-                //         char_width: 8.0,
-                //         char_height: 16.0,
-                //     };
-                //     text_measure_function(
-                //         known_dimensions,
-                //         available_space,
-                //         &context,
-                //         &font_metrics,
-                //     )
-                // })
             }
             NodeData::Element(element_data) | NodeData::AnonymousBlock(element_data) => {
-                // TODO: deduplicate with single-line text input
-                if *element_data.name.local == *"textarea" {
-                    let rows = positive_integer_attr(element_data, local_name!("rows"), 2);
-                    let cols = positive_integer_attr(element_data, local_name!("cols"), 20);
-                    let (text_width, line_height) = match &form_control {
-                        Some(control) => (control.text_width(cols, 0.0), control.line_height),
-                        None => (
-                            font_size.unwrap_or(16.0) * 0.6 * cols,
-                            resolved_line_height.unwrap_or(16.0),
-                        ),
-                    };
-
-                    let output = compute_leaf_layout(
+                let tag = element_data.name.local.clone();
+                if *tag == *"textarea" {
+                    return self.layout_textarea(
+                        node_id,
                         inputs,
-                        &node.layout_style(),
-                        resolve_calc_value,
-                        |_known_size, _available_space| taffy::Size {
-                            width: text_width + SCROLLBAR_WIDTH,
-                            height: line_height * rows,
-                        },
+                        form_control.as_ref(),
+                        font_size,
+                        resolved_line_height,
                     );
-                    if inputs.run_mode == RunMode::PerformLayout {
-                        let pb = {
-                            let style = node.layout_style();
-                            style
-                                .padding()
-                                .resolve_or_zero(inputs.parent_size.width, resolve_calc_value)
-                                + style
-                                    .border()
-                                    .resolve_or_zero(inputs.parent_size.width, resolve_calc_value)
-                        };
-                        let content_width = (output.size.width - pb.horizontal_axis_sum()).max(0.0);
-                        let doc = &mut *self.doc;
-                        let scale = doc.viewport.scale();
-                        let node = &mut doc.nodes[dom_node_id(node_id)];
-                        if let Some(input) = node
-                            .data
-                            .downcast_element_mut()
-                            .and_then(|el| el.text_input_data_mut())
-                        {
-                            input.set_width(Some(content_width * scale));
-                            input.refresh_layout(
-                                &mut doc.font_ctx.lock().unwrap(),
-                                &mut doc.layout_ctx,
-                            );
-                        }
-                    }
-                    return output;
                 }
-
-                if matches!(element_data.name.local.as_ref(), "progress" | "meter") {
+                if matches!(tag.as_ref(), "progress" | "meter") {
                     let mut output = compute_leaf_layout(
                         inputs,
                         &node.layout_style(),
@@ -623,440 +583,534 @@ impl LayoutPassState<'_> {
                     output.baselines.last = Some(output.size.height);
                     return output;
                 }
-
-                if *element_data.name.local == *"input" {
-                    match element_data.input_type().as_deref() {
-                        // if the input type is hidden, hide it
-                        Some("hidden") => {
-                            return taffy::LayoutOutput::HIDDEN;
-                        }
-                        Some("checkbox" | "radio") => {
-                            let mut output = compute_leaf_layout(
-                                inputs,
-                                &node.layout_style(),
-                                resolve_calc_value,
-                                |_known_size, _available_space| {
-                                    let side = node
-                                        .primary_styles()
-                                        .filter(|style| {
-                                            style.get_box().appearance != Appearance::None
-                                        })
-                                        .map_or(0.0, |style| {
-                                            NATIVE_TOGGLE_SIDE * style.effective_zoom.value()
-                                        });
-                                    taffy::Size {
-                                        width: side,
-                                        height: side,
-                                    }
-                                },
-                            );
-                            output.baselines.first = Some(output.size.height);
-                            output.baselines.last = Some(output.size.height);
-                            return output;
-                        }
-                        Some("date" | "time" | "datetime-local" | "month" | "week") => {
-                            return date_field::layout(node, inputs);
-                        }
-                        Some("range") => {
-                            let mut output = compute_leaf_layout(
-                                inputs,
-                                &node.layout_style(),
-                                resolve_calc_value,
-                                |_known_size, _available_space| SLIDER_SIZE,
-                            );
-                            output.baselines.first = Some(output.size.height);
-                            output.baselines.last = Some(output.size.height);
-                            return output;
-                        }
-                        Some("color") => {
-                            let style = node.layout_style();
-                            let mut output = compute_leaf_layout(
-                                inputs,
-                                &style,
-                                resolve_calc_value,
-                                |_known_size, _available_space| taffy::Size::ZERO,
-                            );
-                            let bottom_inset = style
-                                .border()
-                                .bottom
-                                .resolve_or_zero(inputs.parent_size.width, resolve_calc_value)
-                                + style
-                                    .padding()
-                                    .bottom
-                                    .resolve_or_zero(inputs.parent_size.width, resolve_calc_value);
-                            let baseline =
-                                (output.size.height - bottom_inset - COLOR_SWATCH_INSET).max(0.0);
-                            output.baselines.first = Some(baseline);
-                            output.baselines.last = Some(baseline);
-                            return output;
-                        }
-                        None
-                        | Some(
-                            "text" | "password" | "email" | "tel" | "url" | "search" | "number",
-                        ) => {
-                            let size = positive_integer_attr(element_data, local_name!("size"), 20);
-                            let (width, height) = match &form_control {
-                                Some(control) => (
-                                    control.text_width(size - 1.0, control.max_char_width),
-                                    control.line_height,
-                                ),
-                                None => (
-                                    font_size.unwrap_or(16.0) * 0.5 * size,
-                                    resolved_line_height.unwrap_or(16.0),
-                                ),
-                            };
-                            let style = node.layout_style();
-                            let mut output = compute_leaf_layout(
-                                inputs,
-                                &style,
-                                resolve_calc_value,
-                                |_known_size, _available_space| taffy::Size { width, height },
-                            );
-                            if let Some(control) = &form_control {
-                                let content_top = style
-                                    .border()
-                                    .top
-                                    .resolve_or_zero(inputs.parent_size.width, resolve_calc_value)
-                                    + style.padding().top.resolve_or_zero(
-                                        inputs.parent_size.width,
-                                        resolve_calc_value,
-                                    );
-                                let content_height = output.size.height
-                                    - content_top
-                                    - style.border().bottom.resolve_or_zero(
-                                        inputs.parent_size.width,
-                                        resolve_calc_value,
-                                    )
-                                    - style.padding().bottom.resolve_or_zero(
-                                        inputs.parent_size.width,
-                                        resolve_calc_value,
-                                    );
-                                let baseline = content_top
-                                    + (content_height - control.line_height) / 2.0
-                                    + control.baseline;
-                                output.baselines.first = Some(baseline);
-                                output.baselines.last = Some(baseline);
-                            }
-                            return output;
-                        }
-                        _ => {}
-                    }
-                }
-
-                if is_replaced_element(&element_data.name.local) {
-                    if matches!(
-                        element_data.special_data,
-                        SpecialElementData::ImageFallback(_)
-                    ) {
-                        return image_fallback::layout(node, inputs);
-                    }
-                    // Width/height attributes are presentational hints mapped to the CSS
-                    // width/height properties by
-                    // `synthesize_presentational_hints_for_legacy_attributes`, so they
-                    // are already part of the style. They are only read here for the
-                    // elements whose attributes determine their *intrinsic* size
-                    // (canvas, and custom widgets on canvas tags).
-                    let attr_size = taffy::Size {
-                        width: element_data
-                            .attr(local_name!("width"))
-                            .and_then(|val| val.parse::<f32>().ok()),
-                        height: element_data
-                            .attr(local_name!("height"))
-                            .and_then(|val| val.parse::<f32>().ok()),
-                    };
-
-                    // Get the element's intrinsic dimensions and default object size
-                    let (intrinsic_sizes, default_object_size) = match &element_data.special_data {
-                        SpecialElementData::Image(image_data) => match &**image_data {
-                            ImageData::Raster(image) => {
-                                let (width, height) = (image.width as f32, image.height as f32);
-                                (
-                                    IntrinsicSizes {
-                                        width: Some(width),
-                                        height: Some(height),
-                                        ratio: Some(width / height),
-                                    },
-                                    DEFAULT_OBJECT_SIZE,
-                                )
-                            }
-                            #[cfg(feature = "svg")]
-                            ImageData::Svg(svg) => {
-                                let mut width = svg.intrinsic_width();
-                                let mut height = svg.intrinsic_height();
-                                // An SVG with no declared dimensions and no viewBox has no
-                                // intrinsic dimensions per CSS, but usvg still resolves a
-                                // concrete size; use it in place of the default object size.
-                                if width.is_none()
-                                    && height.is_none()
-                                    && svg.viewbox_aspect_ratio().is_none()
-                                {
-                                    let size = svg.tree.size();
-                                    width = Some(size.width());
-                                    height = Some(size.height());
-                                }
-                                (
-                                    IntrinsicSizes {
-                                        width,
-                                        height,
-                                        ratio: Some(svg.aspect_ratio()),
-                                    },
-                                    DEFAULT_OBJECT_SIZE,
-                                )
-                            }
-                            ImageData::None => (IntrinsicSizes::default(), taffy::Size::ZERO),
-                        },
-                        SpecialElementData::Canvas(_)
-                        | SpecialElementData::SubDocument(_)
-                        | SpecialElementData::None => {
-                            tag_intrinsic_sizes(&element_data.name.local, attr_size)
-                        }
-                        #[cfg(feature = "custom-widget")]
-                        SpecialElementData::CustomWidget(widget_data) => {
-                            let (fallback, default_object_size) =
-                                tag_intrinsic_sizes(&element_data.name.local, attr_size);
-                            // A canvas's content attributes determine its intrinsic size,
-                            // overriding the widget-reported one; the widget-reported size
-                            // in turn overrides the tag's fallback.
-                            let attr_intrinsic =
-                                if *element_data.name.local == local_name!("canvas") {
-                                    attr_size
-                                } else {
-                                    taffy::Size::NONE
-                                };
-                            let attr_ratio = match (attr_intrinsic.width, attr_intrinsic.height) {
-                                (Some(w), Some(h)) => Some(w / h),
-                                _ => None,
-                            };
-                            let widget_sizes = widget_data.widget.intrinsic_sizes();
-                            (
-                                IntrinsicSizes {
-                                    width: attr_intrinsic
-                                        .width
-                                        .or(widget_sizes.width)
-                                        .or(fallback.width),
-                                    height: attr_intrinsic
-                                        .height
-                                        .or(widget_sizes.height)
-                                        .or(fallback.height),
-                                    ratio: attr_ratio.or(widget_sizes.ratio).or(fallback.ratio),
-                                },
-                                default_object_size,
-                            )
-                        }
-                        _ => unreachable!(),
-                    };
-
-                    #[cfg(feature = "writing-mode")]
-                    let (intrinsic_sizes, default_object_size) =
-                        if node.writing_mode().is_vertical() {
-                            // Intrinsic sizes are physical; the element's algorithm runs in its own writing mode
-                            (
-                                crate::layout::replaced::IntrinsicSizes {
-                                    width: intrinsic_sizes.height,
-                                    height: intrinsic_sizes.width,
-                                    ratio: intrinsic_sizes.ratio.map(|ratio| 1.0 / ratio),
-                                },
-                                default_object_size.transpose(),
-                            )
-                        } else {
-                            (intrinsic_sizes, default_object_size)
-                        };
-
-                    let replaced_context = ReplacedContext {
-                        intrinsic_sizes,
-                        default_object_size,
-                    };
-
-                    let mut style = node.layout_style();
-                    style.set_percent_basis(orthogonal_percent_basis);
-                    return compute_replaced_layout(
+                if *tag == *"input"
+                    && let Some(output) = layout_input_element(
+                        node,
                         inputs,
-                        &style,
-                        resolve_calc_value,
-                        &replaced_context,
-                    );
-                }
-
-                if node.flags.is_table_root() {
-                    if let Some(layout_data) = node.try_layout_data_mut() {
-                        layout_data.columns = None;
-                    }
-                    // The space available to an absolutely positioned table never exceeds
-                    // the size of its containing block (less the table's margins), even
-                    // when negative insets would otherwise add to it
-                    // (https://drafts.csswg.org/css-tables-3/#abspos).
-                    let mut inputs = inputs;
-                    if self.nodes[dom_node_id(node_id)].is_out_of_flow() {
-                        let margin = self.nodes[dom_node_id(node_id)]
-                            .layout_style()
-                            .margin()
-                            .resolve_or_zero(inputs.parent_size.width, resolve_calc_value);
-                        let max_available_space = inputs
-                            .parent_size
-                            .maybe_sub(margin.sum_axes())
-                            .maybe_max(taffy::Size::ZERO);
-                        inputs.available_space =
-                            inputs.available_space.maybe_min(max_available_space);
-                    }
-
-                    let SpecialElementData::TableRoot(context) = &self.nodes[dom_node_id(node_id)]
-                        .data
-                        .downcast_element()
-                        .unwrap()
-                        .special_data
-                    else {
-                        panic!("Node marked as table root but doesn't have TableContext");
-                    };
-                    let context = Arc::clone(context);
-
-                    let mut table_wrapper = TableTreeWrapper {
-                        doc: self,
-                        ctx: context,
-                        style: None,
-                        cell_baselines: Vec::new(),
-                    };
-                    table_wrapper.size_auto_columns(&inputs);
-                    let inputs = table_wrapper.widen_for_captions(inputs);
-                    let mut grid_inputs = inputs;
-                    if table_wrapper.ctx.rows.iter().any(|row| row.is_collapsed)
-                        || table_wrapper.ctx.has_collapsed_columns()
-                    {
-                        grid_inputs.run_mode = RunMode::PerformLayout;
-                    }
-                    let mut output = compute_grid_layout(&mut table_wrapper, node_id, grid_inputs);
-                    if table_wrapper.size_spanning_rows(&grid_inputs) {
-                        output = compute_grid_layout(&mut table_wrapper, node_id, grid_inputs);
-                    }
-                    if table_wrapper.spread_spare_height(&grid_inputs, &output) {
-                        output = compute_grid_layout(&mut table_wrapper, node_id, grid_inputs);
-                    }
-                    table_wrapper.seat_on_first_row(&grid_inputs, &mut output);
-                    let width = output.size.width;
-                    table_wrapper.collapse_columns(&grid_inputs, &mut output);
-                    if inputs.run_mode != RunMode::PerformLayout {
-                        output.size.width = width;
-                    }
-                    table_wrapper.collapse_rows(&grid_inputs, &mut output);
-                    table_wrapper.place_captions(&inputs, &mut output);
-                    table_wrapper.offset_cells(dom_node_id(node_id), &grid_inputs);
-                    table_wrapper.place_rows(dom_node_id(node_id), &grid_inputs);
-
-                    // Absolutely positioned children take no part in the table grid. Their
-                    // static position is the top-left of the table's content box.
-                    let context = table_wrapper.ctx;
-                    if inputs.run_mode == RunMode::PerformLayout && !context.oof_children.is_empty()
-                    {
-                        let style = &context.style;
-                        let parent_width = inputs.parent_size.width;
-                        let padding = style
-                            .padding
-                            .resolve_or_zero(parent_width, resolve_calc_value);
-                        let border = style
-                            .border
-                            .resolve_or_zero(parent_width, resolve_calc_value);
-                        let static_position = taffy::Point {
-                            x: padding.left + border.left,
-                            y: padding.top + border.top,
-                        }
-                        .map(|pos| AxisStaticPosition::from_edge(pos, AxisStaticEdge::Start));
-                        let in_flow_count = context.cells.len();
-                        for (idx, (child_id, position)) in context.oof_children.iter().enumerate() {
-                            output.oof_candidates.push(OofCandidate {
-                                node: taffy_node_id(*child_id),
-                                order: (in_flow_count + idx) as u32,
-                                position: *position,
-                                static_position,
-                            });
-                        }
-                    }
-
-                    // HACK: Cap scrollable overflow at node size to prevent scrolling
-                    let overflow = output.scrollable_overflow_rect;
-                    output.scrollable_overflow_rect = taffy::ScrollableOverflow::new(
-                        taffy::Rect {
-                            left: 0.0,
-                            top: 0.0,
-                            right: overflow.right().min(output.size.width),
-                            bottom: overflow.bottom().min(output.size.height),
-                        },
-                        output.scrollable_overflow_rect.is_reversed(),
-                    );
-
+                        form_control.as_ref(),
+                        font_size,
+                        resolved_line_height,
+                    )
+                {
                     return output;
                 }
-
+                if is_replaced_element(&tag) {
+                    return layout_replaced_element(node, inputs, orthogonal_percent_basis);
+                }
+                if node.flags.is_table_root() {
+                    return self.layout_table_root(node_id, inputs);
+                }
                 if node.is_ruby_box() {
                     return self.compute_ruby_layout(dom_node_id(node_id), inputs);
                 }
-
-                let is_multicol = {
-                    let style = node.primary_styles();
-                    style.is_some_and(|style| style.is_multicol())
-                } && (node.flags.is_inline_root()
-                    || matches!(node.taffy_display(), Display::Block | Display::FlowRoot));
-                if !is_multicol && let Some(layout_data) = node.try_layout_data_mut() {
-                    layout_data.columns = None;
-                }
-                if node.flags.is_inline_root() {
-                    if is_multicol {
-                        return self.compute_multicol_layout(
-                            dom_node_id(node_id),
-                            inputs,
-                            |doc, inputs| {
-                                doc.compute_inline_layout(dom_node_id(node_id), inputs, None)
-                            },
-                        );
-                    }
-                    return self.compute_inline_layout(dom_node_id(node_id), inputs, block_ctx);
-                }
-                if is_multicol {
-                    let mut output = self.compute_multicol_layout(
-                        dom_node_id(node_id),
-                        inputs,
-                        |doc, inputs| compute_block_layout(doc, node_id, inputs, None),
-                    );
-                    self.clamp_child_lines(dom_node_id(node_id), &inputs, &mut output);
-                    return output;
-                }
-
-                let is_fieldset = node.data.is_element_with_tag_name(&local_name!("fieldset"));
-                // The default CSS file will set
-                match node.taffy_display() {
-                    Display::Block | Display::FlowRoot if legend_pass => {
-                        let mut output = compute_block_layout(self, node_id, inputs, None);
-                        self.place_rendered_legend(dom_node_id(node_id), &inputs, &mut output);
-                        self.clamp_child_lines(dom_node_id(node_id), &inputs, &mut output);
-                        output
-                    }
-                    Display::Block if !is_fieldset => {
-                        let mut output = compute_block_layout(self, node_id, inputs, block_ctx);
-                        self.clamp_child_lines(dom_node_id(node_id), &inputs, &mut output);
-                        output
-                    }
-                    Display::Block | Display::FlowRoot => {
-                        let mut output = compute_block_layout(self, node_id, inputs, None);
-                        self.clamp_child_lines(dom_node_id(node_id), &inputs, &mut output);
-                        output
-                    }
-                    Display::Flex => {
-                        #[cfg(feature = "writing-mode")]
-                        {
-                            self.current_align_axis_is_inline = node.is_column_flex_container();
-                        }
-                        compute_flexbox_layout(self, node_id, inputs)
-                    }
-                    Display::Grid => compute_grid_layout(self, node_id, inputs),
-                    Display::None => {
-                        self.clear_hoisted_children(node_id);
-                        taffy::LayoutOutput::HIDDEN
-                    }
-                }
+                self.layout_container_element(node_id, inputs, block_ctx, legend_pass)
             }
             NodeData::Document(_) => compute_block_layout(self, node_id, inputs, None),
-
-            _ => taffy::LayoutOutput::HIDDEN,
+            NodeData::Comment { .. } => taffy::LayoutOutput::HIDDEN,
         }
     }
+
+    fn layout_textarea(
+        &mut self,
+        node_id: NodeId,
+        inputs: taffy::tree::LayoutInput,
+        form_control: Option<&FormControlSizing>,
+        font_size: Option<f32>,
+        resolved_line_height: Option<f32>,
+    ) -> taffy::tree::LayoutOutput {
+        let node = &self.nodes[dom_node_id(node_id)];
+        let Some(element_data) = node.element_data() else {
+            return taffy::LayoutOutput::HIDDEN;
+        };
+        let rows = positive_integer_attr(element_data, local_name!("rows"), 2);
+        let cols = positive_integer_attr(element_data, local_name!("cols"), 20);
+        let (text_width, line_height) = match form_control {
+            Some(control) => (control.text_width(cols, 0.0), control.line_height),
+            None => (
+                font_size.unwrap_or(16.0) * 0.6 * cols,
+                resolved_line_height.unwrap_or(16.0),
+            ),
+        };
+
+        let output = compute_leaf_layout(
+            inputs,
+            &node.layout_style(),
+            resolve_calc_value,
+            |_known_size, _available_space| taffy::Size {
+                width: text_width + SCROLLBAR_WIDTH,
+                height: line_height * rows,
+            },
+        );
+        if inputs.run_mode == RunMode::PerformLayout {
+            let pb = {
+                let style = node.layout_style();
+                style
+                    .padding()
+                    .resolve_or_zero(inputs.parent_size.width, resolve_calc_value)
+                    + style
+                        .border()
+                        .resolve_or_zero(inputs.parent_size.width, resolve_calc_value)
+            };
+            let content_width = (output.size.width - pb.horizontal_axis_sum()).max(0.0);
+            let doc = &mut *self.doc;
+            let scale = doc.viewport.scale();
+            let node = &mut doc.nodes[dom_node_id(node_id)];
+            if let Some(input) = node
+                .data
+                .downcast_element_mut()
+                .and_then(|el| el.text_input_data_mut())
+            {
+                input.set_width(Some(content_width * scale));
+                input.refresh_layout(
+                    &mut doc
+                        .font_ctx
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                    &mut doc.layout_ctx,
+                );
+            }
+        }
+        output
+    }
+
+    fn layout_table_root(
+        &mut self,
+        node_id: NodeId,
+        mut inputs: taffy::tree::LayoutInput,
+    ) -> taffy::tree::LayoutOutput {
+        let dom_id = dom_node_id(node_id);
+        if let Some(layout_data) = self.nodes[dom_id].try_layout_data_mut() {
+            layout_data.columns = None;
+        }
+        if self.nodes[dom_id].is_out_of_flow() {
+            // The space available to an absolutely positioned table never exceeds
+            // the size of its containing block (less the table's margins), even
+            // when negative insets would otherwise add to it
+            // (https://drafts.csswg.org/css-tables-3/#abspos).
+            let margin = self.nodes[dom_id]
+                .layout_style()
+                .margin()
+                .resolve_or_zero(inputs.parent_size.width, resolve_calc_value);
+            let max_available_space = inputs
+                .parent_size
+                .maybe_sub(margin.sum_axes())
+                .maybe_max(taffy::Size::ZERO);
+            inputs.available_space = inputs.available_space.maybe_min(max_available_space);
+        }
+
+        let SpecialElementData::TableRoot(context) = &self.nodes[dom_id]
+            .data
+            .downcast_element()
+            .expect("table root node must be an element")
+            .special_data
+        else {
+            panic!("Node marked as table root but doesn't have TableContext");
+        };
+        let context = Arc::clone(context);
+
+        let mut table_wrapper = TableTreeWrapper {
+            doc: self,
+            ctx: context,
+            style: None,
+            cell_baselines: Vec::new(),
+        };
+        table_wrapper.size_auto_columns(&inputs);
+        let inputs = table_wrapper.widen_for_captions(inputs);
+        let mut grid_inputs = inputs;
+        if table_wrapper.ctx.rows.iter().any(|row| row.is_collapsed)
+            || table_wrapper.ctx.has_collapsed_columns()
+        {
+            grid_inputs.run_mode = RunMode::PerformLayout;
+        }
+        let mut output = compute_grid_layout(&mut table_wrapper, node_id, grid_inputs);
+        if table_wrapper.size_spanning_rows(&grid_inputs) {
+            output = compute_grid_layout(&mut table_wrapper, node_id, grid_inputs);
+        }
+        if table_wrapper.spread_spare_height(&grid_inputs, &output) {
+            output = compute_grid_layout(&mut table_wrapper, node_id, grid_inputs);
+        }
+        table_wrapper.seat_on_first_row(&grid_inputs, &mut output);
+        let width = output.size.width;
+        table_wrapper.collapse_columns(&grid_inputs, &mut output);
+        if inputs.run_mode != RunMode::PerformLayout {
+            output.size.width = width;
+        }
+        table_wrapper.collapse_rows(&grid_inputs, &mut output);
+        table_wrapper.place_captions(&inputs, &mut output);
+        table_wrapper.offset_cells(dom_id, &grid_inputs);
+        table_wrapper.place_rows(dom_id, &grid_inputs);
+
+        let context = table_wrapper.ctx;
+        if inputs.run_mode == RunMode::PerformLayout && !context.oof_children.is_empty() {
+            // Absolutely positioned children take no part in the table grid. Their
+            // static position is the top-left of the table's content box.
+            let style = &context.style;
+            let parent_width = inputs.parent_size.width;
+            let padding = style
+                .padding
+                .resolve_or_zero(parent_width, resolve_calc_value);
+            let border = style
+                .border
+                .resolve_or_zero(parent_width, resolve_calc_value);
+            let static_position = taffy::Point {
+                x: padding.left + border.left,
+                y: padding.top + border.top,
+            }
+            .map(|pos| AxisStaticPosition::from_edge(pos, AxisStaticEdge::Start));
+            let in_flow_count = context.cells.len();
+            for (idx, (child_id, position)) in context.oof_children.iter().enumerate() {
+                output.oof_candidates.push(OofCandidate {
+                    node: taffy_node_id(*child_id),
+                    order: u32::try_from(in_flow_count + idx).unwrap_or(u32::MAX),
+                    position: *position,
+                    static_position,
+                });
+            }
+        }
+
+        // HACK: Cap scrollable overflow at node size to prevent scrolling
+        let overflow = output.scrollable_overflow_rect;
+        output.scrollable_overflow_rect = taffy::ScrollableOverflow::new(
+            taffy::Rect {
+                left: 0.0,
+                top: 0.0,
+                right: overflow.right().min(output.size.width),
+                bottom: overflow.bottom().min(output.size.height),
+            },
+            output.scrollable_overflow_rect.is_reversed(),
+        );
+
+        output
+    }
+
+    fn layout_container_element(
+        &mut self,
+        node_id: NodeId,
+        inputs: taffy::tree::LayoutInput,
+        block_ctx: Option<&mut BlockContext<'_>>,
+        legend_pass: bool,
+    ) -> taffy::tree::LayoutOutput {
+        let dom_id = dom_node_id(node_id);
+        let node = &mut self.nodes[dom_id];
+        let is_multicol = node
+            .primary_styles()
+            .is_some_and(|style| style.is_multicol())
+            && (node.flags.is_inline_root()
+                || matches!(node.taffy_display(), Display::Block | Display::FlowRoot));
+        if !is_multicol && let Some(layout_data) = node.try_layout_data_mut() {
+            layout_data.columns = None;
+        }
+        if node.flags.is_inline_root() {
+            if is_multicol {
+                return self.compute_multicol_layout(dom_id, inputs, |doc, inputs| {
+                    doc.compute_inline_layout(dom_id, inputs, None)
+                });
+            }
+            return self.compute_inline_layout(dom_id, inputs, block_ctx);
+        }
+        if is_multicol {
+            let mut output = self.compute_multicol_layout(dom_id, inputs, |doc, inputs| {
+                compute_block_layout(doc, node_id, inputs, None)
+            });
+            self.clamp_child_lines(dom_id, &inputs, &mut output);
+            return output;
+        }
+
+        let is_fieldset = node.data.is_element_with_tag_name(&local_name!("fieldset"));
+        match node.taffy_display() {
+            Display::Block | Display::FlowRoot if legend_pass => {
+                let mut output = compute_block_layout(self, node_id, inputs, None);
+                self.place_rendered_legend(dom_id, &inputs, &mut output);
+                self.clamp_child_lines(dom_id, &inputs, &mut output);
+                output
+            }
+            Display::Block if !is_fieldset => {
+                let mut output = compute_block_layout(self, node_id, inputs, block_ctx);
+                self.clamp_child_lines(dom_id, &inputs, &mut output);
+                output
+            }
+            Display::Block | Display::FlowRoot => {
+                let mut output = compute_block_layout(self, node_id, inputs, None);
+                self.clamp_child_lines(dom_id, &inputs, &mut output);
+                output
+            }
+            Display::Flex => {
+                #[cfg(feature = "writing-mode")]
+                {
+                    self.current_align_axis_is_inline = node.is_column_flex_container();
+                }
+                compute_flexbox_layout(self, node_id, inputs)
+            }
+            Display::Grid => compute_grid_layout(self, node_id, inputs),
+            Display::None => {
+                self.clear_hoisted_children(node_id);
+                taffy::LayoutOutput::HIDDEN
+            }
+        }
+    }
+}
+
+fn layout_input_element(
+    node: &mut Node,
+    inputs: taffy::tree::LayoutInput,
+    form_control: Option<&FormControlSizing>,
+    font_size: Option<f32>,
+    resolved_line_height: Option<f32>,
+) -> Option<taffy::tree::LayoutOutput> {
+    let input_type = node.element_data()?.input_type();
+    match input_type.as_deref() {
+        Some("hidden") => Some(taffy::LayoutOutput::HIDDEN),
+        Some("checkbox" | "radio") => {
+            let mut output = compute_leaf_layout(
+                inputs,
+                &node.layout_style(),
+                resolve_calc_value,
+                |_known_size, _available_space| {
+                    let side = node
+                        .primary_styles()
+                        .filter(|style| style.get_box().appearance != Appearance::None)
+                        .map_or(0.0, |style| {
+                            NATIVE_TOGGLE_SIDE * style.effective_zoom.value()
+                        });
+                    taffy::Size {
+                        width: side,
+                        height: side,
+                    }
+                },
+            );
+            output.baselines.first = Some(output.size.height);
+            output.baselines.last = Some(output.size.height);
+            Some(output)
+        }
+        Some("date" | "time" | "datetime-local" | "month" | "week") => {
+            Some(date_field::layout(node, inputs))
+        }
+        Some("range") => {
+            let mut output = compute_leaf_layout(
+                inputs,
+                &node.layout_style(),
+                resolve_calc_value,
+                |_known_size, _available_space| SLIDER_SIZE,
+            );
+            output.baselines.first = Some(output.size.height);
+            output.baselines.last = Some(output.size.height);
+            Some(output)
+        }
+        Some("color") => {
+            let style = node.layout_style();
+            let mut output = compute_leaf_layout(
+                inputs,
+                &style,
+                resolve_calc_value,
+                |_known_size, _available_space| taffy::Size::ZERO,
+            );
+            let bottom_inset = style
+                .border()
+                .bottom
+                .resolve_or_zero(inputs.parent_size.width, resolve_calc_value)
+                + style
+                    .padding()
+                    .bottom
+                    .resolve_or_zero(inputs.parent_size.width, resolve_calc_value);
+            let baseline = (output.size.height - bottom_inset - COLOR_SWATCH_INSET).max(0.0);
+            output.baselines.first = Some(baseline);
+            output.baselines.last = Some(baseline);
+            Some(output)
+        }
+        None | Some("text" | "password" | "email" | "tel" | "url" | "search" | "number") => {
+            layout_text_input(node, inputs, form_control, font_size, resolved_line_height)
+        }
+        _ => None,
+    }
+}
+
+fn layout_text_input(
+    node: &Node,
+    inputs: taffy::tree::LayoutInput,
+    form_control: Option<&FormControlSizing>,
+    font_size: Option<f32>,
+    resolved_line_height: Option<f32>,
+) -> Option<taffy::tree::LayoutOutput> {
+    let element_data = node.element_data()?;
+    let size = positive_integer_attr(element_data, local_name!("size"), 20);
+    let (width, height) = match form_control {
+        Some(control) => (
+            control.text_width(size - 1.0, control.max_char_width),
+            control.line_height,
+        ),
+        None => (
+            font_size.unwrap_or(16.0) * 0.5 * size,
+            resolved_line_height.unwrap_or(16.0),
+        ),
+    };
+    let style = node.layout_style();
+    let mut output = compute_leaf_layout(
+        inputs,
+        &style,
+        resolve_calc_value,
+        |_known_size, _available_space| taffy::Size { width, height },
+    );
+    if let Some(control) = form_control {
+        let content_top = style
+            .border()
+            .top
+            .resolve_or_zero(inputs.parent_size.width, resolve_calc_value)
+            + style
+                .padding()
+                .top
+                .resolve_or_zero(inputs.parent_size.width, resolve_calc_value);
+        let content_height = output.size.height
+            - content_top
+            - style
+                .border()
+                .bottom
+                .resolve_or_zero(inputs.parent_size.width, resolve_calc_value)
+            - style
+                .padding()
+                .bottom
+                .resolve_or_zero(inputs.parent_size.width, resolve_calc_value);
+        let baseline =
+            content_top + (content_height - control.line_height) / 2.0 + control.baseline;
+        output.baselines.first = Some(baseline);
+        output.baselines.last = Some(baseline);
+    }
+    Some(output)
+}
+
+fn replaced_intrinsic_sizes(
+    element_data: &crate::node::ElementData,
+    attr_size: taffy::Size<Option<f32>>,
+) -> (IntrinsicSizes, taffy::Size<f32>) {
+    match &element_data.special_data {
+        SpecialElementData::Image(image_data) => match &**image_data {
+            ImageData::Raster(image) => {
+                let (width, height) = (u32_to_f32(image.width), u32_to_f32(image.height));
+                (
+                    IntrinsicSizes {
+                        width: Some(width),
+                        height: Some(height),
+                        ratio: Some(width / height),
+                    },
+                    DEFAULT_OBJECT_SIZE,
+                )
+            }
+            #[cfg(feature = "svg")]
+            ImageData::Svg(svg) => {
+                let mut width = svg.intrinsic_width();
+                let mut height = svg.intrinsic_height();
+                if width.is_none() && height.is_none() && svg.viewbox_aspect_ratio().is_none() {
+                    // An SVG with no declared dimensions and no viewBox has no
+                    // intrinsic dimensions per CSS, but usvg still resolves a
+                    // concrete size; use it in place of the default object size.
+                    let size = svg.tree.size();
+                    width = Some(size.width());
+                    height = Some(size.height());
+                }
+                (
+                    IntrinsicSizes {
+                        width,
+                        height,
+                        ratio: Some(svg.aspect_ratio()),
+                    },
+                    DEFAULT_OBJECT_SIZE,
+                )
+            }
+            ImageData::None => (IntrinsicSizes::default(), taffy::Size::ZERO),
+        },
+        SpecialElementData::Canvas(_)
+        | SpecialElementData::SubDocument(_)
+        | SpecialElementData::None => tag_intrinsic_sizes(&element_data.name.local, attr_size),
+        #[cfg(feature = "custom-widget")]
+        SpecialElementData::CustomWidget(widget_data) => {
+            let (fallback, default_object_size) =
+                tag_intrinsic_sizes(&element_data.name.local, attr_size);
+            // A canvas's content attributes determine its intrinsic size,
+            // overriding the widget-reported one; the widget-reported size
+            // in turn overrides the tag's fallback.
+            let attr_intrinsic = if *element_data.name.local == local_name!("canvas") {
+                attr_size
+            } else {
+                taffy::Size::NONE
+            };
+            let attr_ratio = match (attr_intrinsic.width, attr_intrinsic.height) {
+                (Some(width), Some(height)) => Some(width / height),
+                _ => None,
+            };
+            let widget_sizes = widget_data.widget.intrinsic_sizes();
+            (
+                IntrinsicSizes {
+                    width: attr_intrinsic
+                        .width
+                        .or(widget_sizes.width)
+                        .or(fallback.width),
+                    height: attr_intrinsic
+                        .height
+                        .or(widget_sizes.height)
+                        .or(fallback.height),
+                    ratio: attr_ratio.or(widget_sizes.ratio).or(fallback.ratio),
+                },
+                default_object_size,
+            )
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn layout_replaced_element(
+    node: &mut Node,
+    inputs: taffy::tree::LayoutInput,
+    orthogonal_percent_basis: Option<f32>,
+) -> taffy::tree::LayoutOutput {
+    if node
+        .element_data()
+        .is_some_and(|element| matches!(element.special_data, SpecialElementData::ImageFallback(_)))
+    {
+        return image_fallback::layout(node, inputs);
+    }
+    let Some(element_data) = node.element_data() else {
+        return taffy::LayoutOutput::HIDDEN;
+    };
+    // Width/height attributes are presentational hints mapped to the CSS
+    // width/height properties by
+    // `synthesize_presentational_hints_for_legacy_attributes`, so they
+    // are already part of the style. They are only read here for the
+    // elements whose attributes determine their *intrinsic* size
+    // (canvas, and custom widgets on canvas tags).
+    let attr_size = taffy::Size {
+        width: element_data
+            .attr(local_name!("width"))
+            .and_then(|val| val.parse::<f32>().ok()),
+        height: element_data
+            .attr(local_name!("height"))
+            .and_then(|val| val.parse::<f32>().ok()),
+    };
+
+    // Get the element's intrinsic dimensions and default object size
+    let (intrinsic_sizes, default_object_size) = replaced_intrinsic_sizes(element_data, attr_size);
+
+    // Intrinsic sizes are physical; the element's algorithm runs in its own writing mode
+    #[cfg(feature = "writing-mode")]
+    let (intrinsic_sizes, default_object_size) = if node.writing_mode().is_vertical() {
+        (
+            crate::layout::replaced::IntrinsicSizes {
+                width: intrinsic_sizes.height,
+                height: intrinsic_sizes.width,
+                ratio: intrinsic_sizes.ratio.map(|ratio| 1.0 / ratio),
+            },
+            default_object_size.transpose(),
+        )
+    } else {
+        (intrinsic_sizes, default_object_size)
+    };
+
+    let replaced_context = ReplacedContext {
+        intrinsic_sizes,
+        default_object_size,
+    };
+
+    let mut style = node.layout_style();
+    style.set_percent_basis(orthogonal_percent_basis);
+    compute_replaced_layout(inputs, &style, resolve_calc_value, &replaced_context)
 }
 
 impl TraversePartialTree for LayoutPassState<'_> {
@@ -1066,9 +1120,11 @@ impl TraversePartialTree for LayoutPassState<'_> {
         Self: 'a;
 
     fn child_ids(&self, node_id: NodeId) -> Self::ChildIter<'_> {
-        let layout_children = self.node_from_id(node_id).layout_children.borrow(); //.unwrap().as_ref();
+        let layout_children = self.node_from_id(node_id).layout_children.borrow();
         RefCellChildIter::new(Ref::map(layout_children, |children| {
-            children.as_ref().map(|c| c.as_slice()).unwrap_or(&[])
+            children
+                .as_ref()
+                .map_or(&[][..], thin_vec::ThinVec::as_slice)
         }))
     }
 
@@ -1077,8 +1133,7 @@ impl TraversePartialTree for LayoutPassState<'_> {
             .layout_children
             .borrow()
             .as_ref()
-            .map(|c| c.len())
-            .unwrap_or(0)
+            .map_or(0, thin_vec::ThinVec::len)
     }
 
     fn get_child_id(&self, node_id: NodeId, index: usize) -> NodeId {
@@ -1087,7 +1142,7 @@ impl TraversePartialTree for LayoutPassState<'_> {
                 .layout_children
                 .borrow()
                 .as_ref()
-                .unwrap()[index],
+                .expect("get_child_id called on node without layout_children")[index],
         )
     }
 }
@@ -1134,7 +1189,7 @@ impl LayoutPartialTree for LayoutPassState<'_> {
         resolve_calc_value(calc_ptr, parent_size)
     }
 
-    #[inline(always)]
+    #[inline]
     fn compute_child_layout(
         &mut self,
         node_id: NodeId,
@@ -1162,10 +1217,10 @@ impl LayoutContainingBlock for LayoutPassState<'_> {
         for &hoisted_id in hoisted.iter() {
             // A box which has since been claimed by another containing block
             // must keep pointing at that one.
-            if let Some(node) = self.nodes.get(hoisted_id) {
-                if node.oof_containing_block.get() == Some(containing_block) {
-                    node.oof_containing_block.set(None);
-                }
+            if let Some(node) = self.nodes.get(hoisted_id)
+                && node.oof_containing_block.get() == Some(containing_block)
+            {
+                node.oof_containing_block.set(None);
             }
         }
         hoisted.clear();
@@ -1187,8 +1242,9 @@ impl LayoutContainingBlock for LayoutPassState<'_> {
     fn get_detailed_layout_info(&self, node_id: NodeId) -> &DetailedLayoutInfo<Atom> {
         self.node_from_id(node_id)
             .element_data()
-            .map(|element| &element.detailed_layout_info)
-            .unwrap_or(&DetailedLayoutInfo::None)
+            .map_or(&DetailedLayoutInfo::None, |element| {
+                &element.detailed_layout_info
+            })
     }
 }
 
@@ -1242,7 +1298,7 @@ impl taffy::LayoutBlockContainer for LayoutPassState<'_> {
         self.child_layout_style(self.node_from_id(child_node_id))
     }
 
-    #[inline(always)]
+    #[inline]
     fn compute_block_child_layout(
         &mut self,
         node_id: NodeId,
@@ -1347,7 +1403,9 @@ impl TraversePartialTree for TaffyDebugTree<'_> {
     fn child_ids(&self, node_id: NodeId) -> Self::ChildIter<'_> {
         let layout_children = self.node_from_id(node_id).layout_children.borrow();
         RefCellChildIter::new(Ref::map(layout_children, |children| {
-            children.as_ref().map(|c| c.as_slice()).unwrap_or(&[])
+            children
+                .as_ref()
+                .map_or(&[][..], thin_vec::ThinVec::as_slice)
         }))
     }
 
@@ -1356,8 +1414,7 @@ impl TraversePartialTree for TaffyDebugTree<'_> {
             .layout_children
             .borrow()
             .as_ref()
-            .map(|c| c.len())
-            .unwrap_or(0)
+            .map_or(0, thin_vec::ThinVec::len)
     }
 
     fn get_child_id(&self, node_id: NodeId, index: usize) -> NodeId {
@@ -1366,7 +1423,7 @@ impl TraversePartialTree for TaffyDebugTree<'_> {
                 .layout_children
                 .borrow()
                 .as_ref()
-                .unwrap()[index],
+                .expect("get_child_id called on node without layout_children")[index],
         )
     }
 }
@@ -1413,7 +1470,7 @@ impl PrintTree for TaffyDebugTree<'_> {
 //     }
 // }
 
-pub struct RefCellChildIter<'a> {
+pub(crate) struct RefCellChildIter<'a> {
     items: Ref<'a, [crate::NodeId]>,
     idx: usize,
 }

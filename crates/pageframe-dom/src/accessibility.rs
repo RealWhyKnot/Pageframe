@@ -18,8 +18,7 @@ impl BaseDocument {
             if node.is_hidden_from_accessibility_tree()
                 || node
                     .parent
-                    .map(|p| hidden_nodes.contains(&p))
-                    .unwrap_or(false)
+                    .is_some_and(|parent_id| hidden_nodes.contains(&parent_id))
             {
                 hidden_nodes.insert(node_id);
                 return;
@@ -27,9 +26,8 @@ impl BaseDocument {
             let parent = node
                 .parent
                 .and_then(|parent_id| nodes.get_mut(&parent_id))
-                .map(|(_, parent)| parent)
-                .unwrap_or(&mut window);
-            let (id, builder) = self.build_accessibility_node(node, parent);
+                .map_or(&mut window, |(_, parent)| parent);
+            let (id, builder) = Self::build_accessibility_node(node, parent);
 
             if node.attr(local_name!("aria-labelledby")).is_some() {
                 labelled_by_nodes.push(node_id);
@@ -93,7 +91,10 @@ impl BaseDocument {
             tree_id: TreeId::ROOT,
             nodes,
             tree: Some(tree),
-            focus: NodeId(self.focus_node_id.map(|id| id.as_u64()).unwrap_or(u64::MAX)),
+            focus: NodeId(
+                self.focus_node_id
+                    .map_or(u64::MAX, PageframeDomNodeId::as_u64),
+            ),
         }
     }
 
@@ -107,7 +108,6 @@ impl BaseDocument {
     }
 
     fn build_accessibility_node(
-        &self,
         node: &PageframeDomNode,
         parent: &mut AccessKitNode,
     ) -> (NodeId, AccessKitNode) {
@@ -115,7 +115,7 @@ impl BaseDocument {
 
         let mut builder = AccessKitNode::default();
         if node.parent.is_none() {
-            builder.set_role(Role::Window)
+            builder.set_role(Role::Window);
         } else if let Some(element_data) = node.element_data() {
             let name = element_data.name.local.to_string();
             let role_attr = element_data.attr(local_name!("role"));
@@ -173,7 +173,7 @@ impl BaseDocument {
         } else if node.is_text_node() {
             builder.set_role(Role::TextRun);
             builder.set_value(node.text_content());
-            parent.push_labelled_by(id)
+            parent.push_labelled_by(id);
         }
 
         parent.push_child(id);
@@ -187,13 +187,12 @@ impl PageframeDomNode {
     fn is_hidden_from_accessibility_tree(&self) -> bool {
         self.try_stylo_element_data()
             .as_ref()
-            .and_then(|s| s.get())
-            .map(|s| {
-                s.styles.is_display_none()
-                    || s.styles.primary().clone_visibility()
+            .and_then(|stylo_data| stylo_data.get())
+            .is_some_and(|stylo_data| {
+                stylo_data.styles.is_display_none()
+                    || stylo_data.styles.primary().clone_visibility()
                         == visibility::computed_value::T::Hidden
             })
-            .unwrap_or(false)
     }
 
     fn write_text_alternative(&self, out: &mut FlatText) {
@@ -227,8 +226,8 @@ struct FlatText {
 
 impl FlatText {
     fn push(&mut self, text: &str) {
-        for (i, word) in text.split(|c: char| c.is_ascii_whitespace()).enumerate() {
-            self.pending_space |= i > 0;
+        for (idx, word) in text.split(|ch: char| ch.is_ascii_whitespace()).enumerate() {
+            self.pending_space |= idx > 0;
             if word.is_empty() {
                 continue;
             }
@@ -373,7 +372,7 @@ fn role_from_element_data(element_data: &ElementData) -> Option<Role> {
         "tr" => Some(Role::Row),
         "td" => Some(Role::Cell),
         "th" => match element_data.attr(local_name!("scope")) {
-            Some("row") | Some("rowgroup") => Some(Role::RowHeader),
+            Some("row" | "rowgroup") => Some(Role::RowHeader),
             _ => Some(Role::ColumnHeader),
         },
 
@@ -384,8 +383,7 @@ fn role_from_element_data(element_data: &ElementData) -> Option<Role> {
             None => Some(Role::GenericContainer),
         },
         "button" => Some(Role::Button),
-        "label" => Some(Role::Label),
-        "legend" => Some(Role::Label),
+        "label" | "legend" => Some(Role::Label),
         "select" => match element_data.attr(local_name!("multiple")) {
             Some(_) => Some(Role::ListBox),
             None => Some(Role::ComboBox),

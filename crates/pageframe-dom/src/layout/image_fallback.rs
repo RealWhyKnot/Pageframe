@@ -25,21 +25,7 @@ pub(crate) fn layout(node: &mut Node, mut inputs: LayoutInput) -> LayoutOutput {
         .attr(local_name!("alt"))
         .is_some_and(|alt| !alt.is_empty());
     let missing_source = source.is_none();
-    let mut style: taffy::Style = {
-        let source_style = node.layout_style();
-        taffy::Style {
-            size: source_style.size(),
-            min_size: source_style.min_size(),
-            max_size: source_style.max_size(),
-            padding: source_style.padding(),
-            border: source_style.border(),
-            margin: source_style.margin(),
-            box_sizing: source_style.box_sizing(),
-            aspect_ratio: source_style.aspect_ratio(),
-            overflow: source_style.overflow(),
-            ..Default::default()
-        }
-    };
+    let mut style = fallback_taffy_style(node);
     let inline = node
         .display_style()
         .is_some_and(|display| display.is_inline_flow());
@@ -59,8 +45,9 @@ pub(crate) fn layout(node: &mut Node, mut inputs: LayoutInput) -> LayoutOutput {
     });
     let alignment = node
         .primary_styles()
-        .map(|s| crate::stylo_to_parley::text_align(s.clone_text_align()))
-        .unwrap_or(parley::Alignment::Start);
+        .map_or(parley::Alignment::Start, |styles| {
+            crate::stylo_to_parley::text_align(styles.clone_text_align())
+        });
     let framed = if fallback.quirks {
         sized
     } else {
@@ -85,62 +72,147 @@ pub(crate) fn layout(node: &mut Node, mut inputs: LayoutInput) -> LayoutOutput {
             .border()
             .resolve_or_zero(inputs.parent_size.width, resolve_calc_value);
     let mut output = compute_leaf_layout(inputs, &style, resolve_calc_value, |known, available| {
-        let known = Size {
-            width: known.width.or(specified.width),
-            height: known.height.or(specified.height),
-        };
-        let width = known.width.unwrap_or_else(|| {
-            if square {
-                known.height.unwrap_or(natural + inset)
-            } else if block && (!missing_source || has_alt) {
-                available.width.into_option().unwrap_or(natural)
-            } else {
-                natural.min(available.width.into_option().unwrap_or(natural))
-            }
-        });
-        fallback.layout.layout.break_all_lines(Some(line_width(
-            (width - inset).max(0.0),
-            scale,
-            max_content,
-        )));
-        let height = known.height.unwrap_or_else(|| {
-            if square {
-                width
-            } else if fallback.loading || natural == 0.0 {
-                0.0
-            } else if !has_alt {
-                16.0
-            } else {
-                fallback.layout.layout.height() / scale + inset
-            }
-        });
-        Size { width, height }
+        measure_fallback_size(
+            &mut fallback,
+            known,
+            available,
+            specified,
+            &FallbackSizing {
+                scale,
+                inset,
+                max_content,
+                natural,
+                square,
+                fill_available_width: block && (!missing_source || has_alt),
+                has_alt,
+            },
+        )
     });
     let content_width = (output.size.width - pb.horizontal_axis_sum() - inset).max(0.0);
+    finalize_fallback_lines(
+        &mut fallback,
+        &mut output,
+        &FallbackLineParams {
+            content_width,
+            scale,
+            max_content,
+            alignment,
+            pb,
+            has_source,
+            has_alt,
+            sized,
+        },
+    );
+    if let Some(element) = node.element_data_mut() {
+        element.special_data = SpecialElementData::ImageFallback(fallback);
+    }
+    output
+}
+
+struct FallbackLineParams {
+    content_width: f32,
+    scale: f32,
+    max_content: f32,
+    alignment: parley::Alignment,
+    pb: taffy::Rect<f32>,
+    has_source: bool,
+    has_alt: bool,
+    sized: bool,
+}
+
+fn finalize_fallback_lines(
+    fallback: &mut crate::node::ImageFallback,
+    output: &mut LayoutOutput,
+    params: &FallbackLineParams,
+) {
+    fallback.layout.layout.break_all_lines(Some(line_width(
+        params.content_width,
+        params.scale,
+        params.max_content,
+    )));
     fallback
         .layout
         .layout
-        .break_all_lines(Some(line_width(content_width, scale, max_content)));
-    fallback
-        .layout
-        .layout
-        .align(alignment, AlignmentOptions::default());
-    if has_alt && !(sized && fallback.quirks) {
+        .align(params.alignment, AlignmentOptions::default());
+    if params.has_alt && !(params.sized && fallback.quirks) {
         output.baselines.first = fallback
             .layout
             .layout
             .lines()
             .last()
-            .map(|line| pb.top + line.metrics().baseline / scale);
+            .map(|line| params.pb.top + line.metrics().baseline / params.scale);
         output.baselines.last = output.baselines.first;
-    } else if fallback.inset != 0.0 && (has_source || has_alt) {
-        output.baselines.first = Some(output.size.height - pb.bottom);
+    } else if fallback.inset != 0.0 && (params.has_source || params.has_alt) {
+        output.baselines.first = Some(output.size.height - params.pb.bottom);
         output.baselines.last = output.baselines.first;
     }
-    if let Some(element) = node.element_data_mut() {
-        element.special_data = SpecialElementData::ImageFallback(fallback);
+}
+
+fn fallback_taffy_style(node: &Node) -> taffy::Style {
+    let source_style = node.layout_style();
+    taffy::Style {
+        size: source_style.size(),
+        min_size: source_style.min_size(),
+        max_size: source_style.max_size(),
+        padding: source_style.padding(),
+        border: source_style.border(),
+        margin: source_style.margin(),
+        box_sizing: source_style.box_sizing(),
+        aspect_ratio: source_style.aspect_ratio(),
+        overflow: source_style.overflow(),
+        ..Default::default()
     }
-    output
+}
+
+struct FallbackSizing {
+    scale: f32,
+    inset: f32,
+    max_content: f32,
+    natural: f32,
+    square: bool,
+    fill_available_width: bool,
+    has_alt: bool,
+}
+
+fn measure_fallback_size(
+    fallback: &mut crate::node::ImageFallback,
+    known: Size<Option<f32>>,
+    available: Size<taffy::AvailableSpace>,
+    specified: Size<Option<f32>>,
+    sizing: &FallbackSizing,
+) -> Size<f32> {
+    let known = Size {
+        width: known.width.or(specified.width),
+        height: known.height.or(specified.height),
+    };
+    let width = known.width.unwrap_or_else(|| {
+        if sizing.square {
+            known.height.unwrap_or(sizing.natural + sizing.inset)
+        } else if sizing.fill_available_width {
+            available.width.into_option().unwrap_or(sizing.natural)
+        } else {
+            sizing
+                .natural
+                .min(available.width.into_option().unwrap_or(sizing.natural))
+        }
+    });
+    fallback.layout.layout.break_all_lines(Some(line_width(
+        (width - sizing.inset).max(0.0),
+        sizing.scale,
+        sizing.max_content,
+    )));
+    let height = known.height.unwrap_or_else(|| {
+        if sizing.square {
+            width
+        } else if fallback.loading || sizing.natural == 0.0 {
+            0.0
+        } else if !sizing.has_alt {
+            16.0
+        } else {
+            fallback.layout.layout.height() / sizing.scale + sizing.inset
+        }
+    });
+    Size { width, height }
 }
 
 fn line_width(css_width: f32, scale: f32, max_content: f32) -> f32 {
@@ -164,8 +236,7 @@ pub(crate) fn prepare(doc: &mut crate::BaseDocument, node_id: crate::NodeId) {
     };
     let mut text_style = node
         .primary_styles()
-        .map(|s| crate::stylo_to_parley::style(node_id, &s))
-        .unwrap_or_default();
+        .map_or_default(|styles| crate::stylo_to_parley::style(node_id, &styles));
     text_style.vertical_align = parley::VerticalAlign::BASELINE;
     let alt = element.attr(local_name!("alt"));
     let size = node.layout_style().size();

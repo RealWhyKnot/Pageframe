@@ -6,14 +6,14 @@ pub use style::properties::ComputedValues as ComputedStyles;
 // use accesskit::Node as AccessKitNode;
 // use taffy::{LayoutInput, LayoutOutput};
 
-pub use anyrender::{RenderContext, Scene};
+pub(crate) use anyrender::{RenderContext, Scene};
 
 use crate::BaseDocument;
 use crate::layout::replaced::IntrinsicSizes;
 
 impl BaseDocument {
     pub fn can_create_surfaces(&mut self, render_context: &mut dyn RenderContext) {
-        for &node_id in self.custom_widget_nodes.iter() {
+        for &node_id in &self.custom_widget_nodes {
             let node = &mut self.nodes[node_id];
             if let Some(widget_data) = node
                 .element_data_mut()
@@ -24,15 +24,13 @@ impl BaseDocument {
                     inner: render_context,
                 };
 
-                widget_data
-                    .widget
-                    .can_create_surfaces(&mut render_context as _);
+                widget_data.widget.can_create_surfaces(&mut render_context);
             }
         }
     }
 
     pub fn destroy_surfaces(&mut self) {
-        for &node_id in self.custom_widget_nodes.iter() {
+        for &node_id in &self.custom_widget_nodes {
             let node = &mut self.nodes[node_id];
             if let Some(widget_data) = node
                 .element_data_mut()
@@ -124,11 +122,11 @@ pub trait Widget {
 
     /// Callback for the widget to paint it's content.
     ///
-    /// Output is recorded to an AnyRender `Scene`.
+    /// Output is recorded to an `AnyRender` `Scene`.
     /// If the widget wants to render to a WGPU texture or similar then it should:
     ///   - Get a handle to the Device and Queue in `can_create_surfaces`
     ///   - Create it's own texture
-    ///   - Pass the `ResourceId` of the paint for an Image in the AnyRender `Scene`
+    ///   - Pass the `ResourceId` of the paint for an Image in the `AnyRender` `Scene`
     fn paint(
         &mut self,
         render_ctx: &mut dyn RenderContext,

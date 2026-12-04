@@ -14,6 +14,7 @@ pub enum OverflowControl {
 }
 
 impl OverflowControl {
+    #[must_use]
     pub fn scrollbar(self) -> Option<ScrollbarRef> {
         match self {
             Self::Scrollbar(scrollbar) => Some(scrollbar),
@@ -21,6 +22,7 @@ impl OverflowControl {
         }
     }
 
+    #[must_use]
     pub fn resizer(self) -> Option<NodeId> {
         match self {
             Self::Resizer(node_id) => Some(node_id),
@@ -29,6 +31,7 @@ impl OverflowControl {
     }
 }
 
+#[must_use]
 pub fn resizer_size(scale: f64) -> f64 {
     (RESIZER_SIZE * scale).round()
 }
@@ -69,7 +72,7 @@ impl Node {
         }
         let layout = self.final_layout();
         let size = resizer_size(scale);
-        let device = |v: f32| (f64::from(v) * scale).round();
+        let device = |val: f32| (f64::from(val) * scale).round();
         let x0 = if self.resizer_on_left() {
             device(layout.border.left)
         } else {
@@ -79,10 +82,13 @@ impl Node {
         Some(KurboRect::new(x0, y0, x0 + size, y0 + size))
     }
 
-    pub(crate) fn resizer_at_local(&self, x: f64, y: f64, scale: f64) -> Option<NodeId> {
+    pub(crate) fn resizer_at_local(&self, x_pos: f64, y_pos: f64, scale: f64) -> Option<NodeId> {
         let corner = self.resizer_corner(scale)?;
         corner
-            .contains(kurbo::Point::new((x * scale).floor(), (y * scale).floor()))
+            .contains(kurbo::Point::new(
+                (x_pos * scale).floor(),
+                (y_pos * scale).floor(),
+            ))
             .then_some(self.id)
     }
 }

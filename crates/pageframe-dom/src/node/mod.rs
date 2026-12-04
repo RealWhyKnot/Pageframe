@@ -1,5 +1,3 @@
-#![allow(clippy::module_inception)]
-
 mod attributes;
 mod caret;
 #[cfg(feature = "custom-widget")]
@@ -8,6 +6,10 @@ mod element;
 mod empty_span;
 mod hit_probe;
 mod inline_hit;
+#[expect(
+    clippy::module_inception,
+    reason = "node::node holds Node and NodeData re-exported at node::*"
+)]
 mod node;
 pub(crate) mod resizer;
 pub(crate) mod scrollbar;
@@ -33,6 +35,7 @@ pub use node::*;
 pub use resizer::{OverflowControl, RESIZER_SIZE, resizer_size};
 pub use scrollbar::{ScrollbarColor, ScrollbarRef, ScrollbarWidth};
 pub use stylo_data::ComputedStyleRef;
+pub(crate) use stylo_data::StyloData;
 #[cfg(feature = "svg")]
 pub use svg::{SvgImageData, SvgIntrinsicDimensions};
 pub use text::{

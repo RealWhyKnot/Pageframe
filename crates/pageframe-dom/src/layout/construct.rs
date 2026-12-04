@@ -104,16 +104,16 @@ impl LayoutChildren {
         }
 
         // If anonymous block node only contains whitespace then delete it
-        if let Some(anon_id) = self.anonymous_block_id {
-            if block_is_only_whitespace(doc, anon_id) {
-                // Remove by identity, not pop(): hoisted display:contents
-                // children may have been pushed after the anon block.
-                if let Some(pos) = self.children.iter().rposition(|id| *id == anon_id) {
-                    self.children.remove(pos);
-                }
-                self.anonymous_blocks.retain(|id| *id != anon_id);
-                doc.remove_node_from_tree(anon_id);
+        if let Some(anon_id) = self.anonymous_block_id
+            && block_is_only_whitespace(doc, anon_id)
+        {
+            // Remove by identity, not pop(): hoisted display:contents
+            // children may have been pushed after the anon block.
+            if let Some(pos) = self.children.iter().rposition(|id| *id == anon_id) {
+                self.children.remove(pos);
             }
+            self.anonymous_blocks.retain(|id| *id != anon_id);
+            doc.remove_node_from_tree(anon_id);
         }
 
         self.anonymous_block_id = None;
@@ -126,12 +126,12 @@ impl LayoutChildren {
         doc: &mut BaseDocument,
     ) {
         self.anonymous_table_id = None;
-        if self.anonymous_block_id.is_none() {
-            self.create_anonymous_block(container_node_id, doc);
-        }
-        doc.nodes[self.anonymous_block_id.unwrap()]
-            .children
-            .push(child_id);
+        let block_id = if let Some(block_id) = self.anonymous_block_id {
+            block_id
+        } else {
+            self.create_anonymous_block(container_node_id, doc)
+        };
+        doc.nodes[block_id].children.push(child_id);
     }
 
     fn push_table_part(
@@ -140,33 +140,34 @@ impl LayoutChildren {
         child_id: NodeId,
         doc: &mut BaseDocument,
     ) {
-        let table_id = match self.anonymous_table_id {
-            Some(table_id) => table_id,
-            None => {
-                self.maybe_push_anon_block(doc);
-                let table_id = self.create_anonymous(
-                    container_node_id,
-                    doc,
-                    &PseudoElement::ServoAnonymousTable,
-                );
-                self.anonymous_table_id = Some(table_id);
-                table_id
-            }
+        let table_id = if let Some(table_id) = self.anonymous_table_id {
+            table_id
+        } else {
+            self.maybe_push_anon_block(doc);
+            let table_id =
+                self.create_anonymous(container_node_id, doc, PseudoElement::ServoAnonymousTable);
+            self.anonymous_table_id = Some(table_id);
+            table_id
         };
         doc.nodes[table_id].children.push(child_id);
     }
 
-    fn create_anonymous_block(&mut self, container_node_id: NodeId, doc: &mut BaseDocument) {
+    fn create_anonymous_block(
+        &mut self,
+        container_node_id: NodeId,
+        doc: &mut BaseDocument,
+    ) -> NodeId {
         let node_id =
-            self.create_anonymous(container_node_id, doc, &PseudoElement::ServoAnonymousBox);
+            self.create_anonymous(container_node_id, doc, PseudoElement::ServoAnonymousBox);
         self.anonymous_block_id = Some(node_id);
+        node_id
     }
 
     fn create_anonymous(
         &mut self,
         container_node_id: NodeId,
         doc: &mut BaseDocument,
-        pseudo: &PseudoElement,
+        pseudo: PseudoElement,
     ) -> NodeId {
         const NAME: QualName = QualName {
             prefix: None,
@@ -179,12 +180,14 @@ impl LayoutChildren {
         ))));
 
         // Set style data
-        let parent_style = doc.nodes[container_node_id].primary_styles().unwrap();
+        let parent_style = doc.nodes[container_node_id]
+            .primary_styles()
+            .expect("anonymous box container must have primary styles");
         let read_guard = doc.guard.read();
         let guards = StylesheetGuards::same(&read_guard);
         let style = doc
             .stylist
-            .style_for_anonymous::<&Node>(&guards, pseudo, &parent_style);
+            .style_for_anonymous::<&Node>(&guards, &pseudo, &parent_style);
         let mut stylo_element_data = StyloElementData {
             damage: ALL_DAMAGE,
             ..Default::default()
@@ -220,19 +223,6 @@ fn is_table_part(display: Display) -> bool {
         display.outside(),
         DisplayOutside::InternalTable | DisplayOutside::TableCaption
     )
-}
-
-fn push_children_and_pseudos(layout_children: &mut ThinVec<NodeId>, node: &Node) {
-    if let Some(before) = node.before() {
-        layout_children.push(before);
-    }
-    layout_children.extend(node.children.iter().copied().filter(|child_id| {
-        let child_node = node.with(*child_id);
-        child_node.data.kind() != NodeKind::Comment
-    }));
-    if let Some(after) = node.after() {
-        layout_children.push(after);
-    }
 }
 
 /// Wrapping policy of the nearest non-contents ancestor container. Children
@@ -287,7 +277,7 @@ fn push_hoisted_child(
     out.push(child_id, doc);
 }
 
-/// Push the container's children (and ::before/::after pseudos) as layout
+/// Push the container's children (and `::before`/`::after` pseudos) as layout
 /// children, hoisting transparently through display:contents nodes and
 /// filtering out comments and whitespace.
 fn push_hoisted_children_and_pseudos(
@@ -327,32 +317,28 @@ fn push_non_whitespace_children_and_pseudos(layout_children: &mut ThinVec<NodeId
     }
 }
 
-/// Result of classifying the in-flow children of a flow container as
-/// all-block, all-inline and/or all-out-of-flow.
-struct FlowClassification {
-    all_block: bool,
-    all_inline: bool,
-    all_out_of_flow: bool,
-    has_contents: bool,
-    /// An in-flow inline-level child that is laid out in an anonymous block (text, or an inline box without block content).
-    has_inline_level: bool,
-    has_table_parts: bool,
+bitflags::bitflags! {
+    /// Result of classifying the in-flow children of a flow container as
+    /// all-block, all-inline and/or all-out-of-flow.
+    #[derive(Clone, Copy)]
+    struct FlowClassification: u8 {
+        const ALL_BLOCK = 1 << 0;
+        const ALL_INLINE = 1 << 1;
+        const ALL_OUT_OF_FLOW = 1 << 2;
+        const HAS_CONTENTS = 1 << 3;
+        /// An in-flow inline-level child that is laid out in an anonymous block (text, or an inline box without block content).
+        const HAS_INLINE_LEVEL = 1 << 4;
+        const HAS_TABLE_PARTS = 1 << 5;
+    }
 }
 
 impl Default for FlowClassification {
     fn default() -> Self {
-        Self {
-            all_block: true,
-            all_inline: true,
-            all_out_of_flow: true,
-            has_contents: false,
-            has_inline_level: false,
-            has_table_parts: false,
-        }
+        Self::ALL_BLOCK | Self::ALL_INLINE | Self::ALL_OUT_OF_FLOW
     }
 }
 
-/// Classify a flow container's children (including its ::before/::after
+/// Classify a flow container's children (including its `::before`/`::after`
 /// pseudo-elements) for inline-vs-block layout, recursing transparently
 /// through display:contents nodes (whose children participate in the
 /// container's formatting context).
@@ -370,7 +356,6 @@ fn classify_flow_children(
     let child_ids = node.children.iter().copied().chain(pseudo_ids);
     for child_id in child_ids {
         let child = &doc.nodes[child_id];
-
         // Comment nodes generate no boxes and must not affect the
         // inline-vs-block classification: an unstyled comment would
         // default to display:inline below and force an inline
@@ -383,29 +368,22 @@ fn classify_flow_children(
 
         // Unwraps on Text and SVG nodes
         let style = child.primary_styles();
-        let style = style.as_ref();
+        let style = style.as_deref().map(std::ops::Deref::deref);
         let display = child.display_style().unwrap_or(Display::inline());
         if matches!(display.inside(), DisplayInside::Contents) {
             // Transparent for box generation: the contents node casts
             // no vote itself — its children decide.
-            classification.has_contents = true;
+            classification.insert(FlowClassification::HAS_CONTENTS);
             classify_flow_children(doc, child_id, classification);
-        } else if matches!(display.inside(), DisplayInside::None) {
-            // display:none children generate no boxes and cast no vote.
-            continue;
-        } else {
-            let position = style
-                .map(|s| s.clone_position())
-                .unwrap_or(PositionProperty::Static);
-            let float = style.map(|s| s.clone_float()).unwrap_or(Float::None);
+        } else if !matches!(display.inside(), DisplayInside::None) {
+            let position = style.map_or(PositionProperty::Static, ComputedValues::clone_position);
+            let float = style.map_or(Float::None, ComputedValues::clone_float);
 
-            // Ignore nodes whose whitespace is entirely collapsed away
-            if child.is_collapsible_whitespace_node() {
-                continue;
-            }
-
-            // display:none children generate no boxes and cast no vote
-            if matches!(display.outside(), DisplayOutside::None) {
+            // Ignore nodes whose whitespace is entirely collapsed away, and
+            // display:none children which generate no boxes and cast no vote.
+            if child.is_collapsible_whitespace_node()
+                || matches!(display.outside(), DisplayOutside::None)
+            {
                 continue;
             }
 
@@ -418,21 +396,25 @@ fn classify_flow_children(
                 continue;
             }
 
-            classification.all_out_of_flow = false;
-            classification.has_table_parts |= is_table_part(display);
+            classification.remove(FlowClassification::ALL_OUT_OF_FLOW);
+            if is_table_part(display) {
+                classification.insert(FlowClassification::HAS_TABLE_PARTS);
+            }
             match display.outside() {
                 DisplayOutside::None => {}
                 DisplayOutside::Block
                 | DisplayOutside::TableCaption
-                | DisplayOutside::InternalTable => classification.all_inline = false,
+                | DisplayOutside::InternalTable => {
+                    classification.remove(FlowClassification::ALL_INLINE);
+                }
                 DisplayOutside::Inline => {
-                    classification.all_block = false;
+                    classification.remove(FlowClassification::ALL_BLOCK);
 
                     // We need the "complex" tree fixing when an inline contains a block
                     if breaks_inline_flow(doc, child_id) {
-                        classification.all_inline = false;
+                        classification.remove(FlowClassification::ALL_INLINE);
                     } else {
-                        classification.has_inline_level = true;
+                        classification.insert(FlowClassification::HAS_INLINE_LEVEL);
                     }
                 }
             }
@@ -472,7 +454,7 @@ fn has_inline_content(doc: &BaseDocument, node_id: NodeId) -> bool {
                     (DisplayOutside::None, DisplayInside::Contents) => {
                         has_inline_content(doc, child_id)
                     }
-                    (DisplayOutside::None, _) | (DisplayOutside::Block, _) => false,
+                    (DisplayOutside::None | DisplayOutside::Block, _) => false,
                     (DisplayOutside::Inline, DisplayInside::Flow) if !child.is_ruby_box() => {
                         !breaks_inline_flow(doc, child_id)
                     }
@@ -489,7 +471,157 @@ pub(crate) fn collect_layout_children(
     container_node_id: NodeId,
     out: &mut LayoutChildren,
 ) {
-    collect_layout_children_with_wrap(doc, container_node_id, out, None)
+    collect_layout_children_with_wrap(doc, container_node_id, out, None);
+}
+
+fn try_construct_special_element(doc: &mut BaseDocument, container_node_id: NodeId) -> bool {
+    if matches!(
+        doc.nodes[container_node_id]
+            .element_data()
+            .map(|element| &element.special_data),
+        Some(SpecialElementData::ImageFallback(_))
+    ) {
+        super::image_fallback::prepare(doc, container_node_id);
+        return true;
+    }
+
+    let Some(el) = doc.nodes[container_node_id].data.downcast_element() else {
+        return false;
+    };
+    let tag_name = el.name.local.as_ref();
+    if matches!(tag_name, "input" | "textarea") {
+        let type_attr = doc.nodes[container_node_id]
+            .data
+            .downcast_element()
+            .and_then(|el| el.attr(local_name!("type")))
+            .map(str::to_ascii_lowercase);
+        let type_attr = type_attr.as_deref();
+        if tag_name == "textarea" {
+            create_text_editor(doc, container_node_id, true);
+            return true;
+        } else if matches!(
+            type_attr,
+            None | Some("text" | "password" | "email" | "number" | "search" | "tel" | "url")
+        ) {
+            create_text_editor(doc, container_node_id, false);
+            return true;
+        } else if matches!(type_attr, Some("checkbox" | "radio")) {
+            create_checkbox_input(doc, container_node_id);
+            return true;
+        } else if matches!(
+            type_attr,
+            Some("date" | "time" | "datetime-local" | "month" | "week")
+        ) {
+            super::date_field::prepare(doc, container_node_id);
+            return true;
+        }
+    }
+
+    if matches!(tag_name, "progress" | "meter") {
+        doc.iter_subtree_mut(container_node_id, |id: NodeId, doc: &mut BaseDocument| {
+            doc.nodes[id].remove_damage(CONSTRUCT_BOX | CONSTRUCT_DESCENDENT | CONSTRUCT_FC);
+        });
+        return true;
+    }
+
+    #[cfg(feature = "svg")]
+    if matches!(tag_name, "svg") {
+        let outer_html = doc.nodes[container_node_id].svg_source();
+        doc.iter_subtree_mut(container_node_id, |id: NodeId, doc: &mut BaseDocument| {
+            doc.nodes[id].remove_damage(CONSTRUCT_BOX | CONSTRUCT_DESCENDENT | CONSTRUCT_FC);
+        });
+        match crate::util::parse_svg_image(outer_html.as_bytes()) {
+            Ok(svg) => {
+                if let Some(element) = doc.nodes[container_node_id].element_data_mut() {
+                    element.special_data =
+                        SpecialElementData::Image(Box::new(crate::node::ImageData::Svg(svg)));
+                }
+            }
+            Err(err) => {
+                #[cfg(feature = "tracing")]
+                tracing::warn!(
+                    node_id = ?container_node_id,
+                    html = outer_html,
+                    error = ?err,
+                    "SVG parse failed",
+                );
+                #[cfg(not(feature = "tracing"))]
+                let _ = err;
+            }
+        }
+        return true;
+    }
+
+    number_list_items(doc, container_node_id);
+    false
+}
+
+fn collect_flow_layout_children(
+    doc: &mut BaseDocument,
+    container_node_id: NodeId,
+    out: &mut LayoutChildren,
+) {
+    let mut classification = FlowClassification::default();
+    classify_flow_children(doc, container_node_id, &mut classification);
+
+    if doc.nodes[container_node_id]
+        .display_style()
+        .is_some_and(|display| display.is_inline_flow())
+        && !doc.nodes[container_node_id].is_ruby_box()
+        && !classification.contains(FlowClassification::ALL_INLINE)
+        && !classification.contains(FlowClassification::HAS_INLINE_LEVEL)
+    {
+        // Inline box whose in-flow content is block-level only: it is laid out as block
+        // boxes, so paint must not draw its own box over them.
+        doc.nodes[container_node_id]
+            .flags
+            .insert(NodeFlags::IS_INLINE_WITH_ONLY_BLOCK_CHILDREN);
+    }
+
+    if classification.contains(FlowClassification::ALL_OUT_OF_FLOW) {
+        // Contents-transparent: a display:contents child may be
+        // holding the out-of-flow elements (otherwise the contents
+        // node itself would be pushed as a layout box).
+        let wrap = Some(WrapContext {
+            container_node_id,
+            needs_wrap: text_item_needs_wrap,
+        });
+        push_hoisted_children_and_pseudos(doc, container_node_id, out, wrap);
+        return;
+    }
+
+    if classification.contains(FlowClassification::ALL_INLINE) {
+        let existing_layout = doc.nodes[container_node_id]
+            .element_data_mut()
+            .and_then(|el| el.inline_layout_data.take());
+        let layout = existing_layout.unwrap_or_else(|| Box::new(TextLayout::new()));
+
+        // Queue node for inline layout construction. Deferring construction of inline layouts to a
+        // dedicated phase allows us to multithread the expensive text shaping step.
+        doc.deferred_construction_nodes.push(ConstructionTask {
+            node_id: container_node_id,
+            data: ConstructionTaskData::InlineLayout(layout),
+        });
+        doc.nodes[container_node_id]
+            .flags
+            .insert(NodeFlags::IS_INLINE_ROOT);
+
+        find_inline_layout_embedded_boxes(doc, container_node_id, &mut out.children);
+        return;
+    }
+
+    // If the children are either all inline or all block then simply return the regular children
+    // as the layout children
+    if classification.contains(FlowClassification::ALL_BLOCK)
+        && !classification.contains(FlowClassification::HAS_CONTENTS)
+        && !classification.contains(FlowClassification::HAS_TABLE_PARTS)
+        && !details_summary_moves(doc, container_node_id)
+    {
+        push_non_whitespace_children_and_pseudos(&mut out.children, &doc.nodes[container_node_id]);
+        return;
+    }
+
+    collect_complex_layout_children(doc, container_node_id, out, false, block_item_needs_wrap);
 }
 
 fn collect_layout_children_with_wrap(
@@ -504,100 +636,20 @@ fn collect_layout_children_with_wrap(
     }
 
     // Reset construction flags
-    // TODO: make incremental and only remove this if the element is no longer an inline root
     doc.nodes[container_node_id]
         .flags
         .reset_construction_flags();
+    // TODO: make incremental and only remove this if the element is no longer an inline root
     if let Some(element_data) = doc.nodes[container_node_id].element_data_mut() {
         element_data.take_inline_layout();
     }
 
     flush_pseudo_elements(doc, container_node_id);
-    if matches!(
-        doc.nodes[container_node_id]
-            .element_data()
-            .map(|e| &e.special_data),
-        Some(SpecialElementData::ImageFallback(_))
-    ) {
-        super::image_fallback::prepare(doc, container_node_id);
+    if try_construct_special_element(doc, container_node_id) {
         return;
     }
 
-    if let Some(el) = doc.nodes[container_node_id].data.downcast_element() {
-        // Handle text inputs
-        let tag_name = el.name.local.as_ref();
-        if matches!(tag_name, "input" | "textarea") {
-            let type_attr = doc.nodes[container_node_id]
-                .data
-                .downcast_element()
-                .and_then(|el| el.attr(local_name!("type")))
-                .map(str::to_ascii_lowercase);
-            let type_attr = type_attr.as_deref();
-            if tag_name == "textarea" {
-                create_text_editor(doc, container_node_id, true);
-                return;
-            } else if matches!(
-                type_attr,
-                None | Some("text" | "password" | "email" | "number" | "search" | "tel" | "url")
-            ) {
-                create_text_editor(doc, container_node_id, false);
-                return;
-            } else if matches!(type_attr, Some("checkbox" | "radio")) {
-                create_checkbox_input(doc, container_node_id);
-                return;
-            } else if matches!(
-                type_attr,
-                Some("date" | "time" | "datetime-local" | "month" | "week")
-            ) {
-                super::date_field::prepare(doc, container_node_id);
-                return;
-            }
-        }
-
-        if matches!(tag_name, "progress" | "meter") {
-            doc.iter_subtree_mut(container_node_id, |id: NodeId, doc: &mut BaseDocument| {
-                doc.nodes[id].remove_damage(CONSTRUCT_BOX | CONSTRUCT_DESCENDENT | CONSTRUCT_FC);
-            });
-            return;
-        }
-
-        #[cfg(feature = "svg")]
-        if matches!(tag_name, "svg") {
-            let outer_html = doc.get_node(container_node_id).unwrap().svg_source();
-
-            // Remove contruction damage from subtree
-            doc.iter_subtree_mut(container_node_id, |id: NodeId, doc: &mut BaseDocument| {
-                doc.nodes[id].remove_damage(CONSTRUCT_BOX | CONSTRUCT_DESCENDENT | CONSTRUCT_FC);
-            });
-
-            match crate::util::parse_svg_image(outer_html.as_bytes()) {
-                Ok(svg) => {
-                    doc.get_node_mut(container_node_id)
-                        .unwrap()
-                        .element_data_mut()
-                        .unwrap()
-                        .special_data =
-                        SpecialElementData::Image(Box::new(crate::node::ImageData::Svg(svg)));
-                }
-                Err(err) => {
-                    #[cfg(feature = "tracing")]
-                    tracing::warn!(
-                        node_id = ?container_node_id,
-                        html = outer_html,
-                        error = ?err,
-                        "SVG parse failed",
-                    );
-                    #[cfg(not(feature = "tracing"))]
-                    let _ = err;
-                }
-            };
-            return;
-        }
-
-        number_list_items(doc, container_node_id);
-    }
-
-    // Skip further construction if the node has no children or psuedo-children
+    // Skip further construction if the node has no children or pseudo-children
     {
         let node = &doc.nodes[container_node_id];
         if node.children.is_empty() && node.before().is_none() && node.after().is_none() {
@@ -615,16 +667,16 @@ fn collect_layout_children_with_wrap(
     match container_display.inside() {
         DisplayInside::None => {}
         DisplayInside::Contents => {
-            doc.nodes[container_node_id]
-                .remove_damage(CONSTRUCT_BOX | CONSTRUCT_DESCENDENT | CONSTRUCT_FC);
             // display:contents is transparent for box generation: hoist the
             // children THEMSELVES (not their layout children) into the
             // parent, recursing only through nested contents nodes.
+            // ::before/::after pseudos must be checked too: a pseudo with
+            // display:contents hoists its text content into the container.
+            doc.nodes[container_node_id]
+                .remove_damage(CONSTRUCT_BOX | CONSTRUCT_DESCENDENT | CONSTRUCT_FC);
             push_hoisted_children_and_pseudos(doc, container_node_id, out, wrap);
         }
         DisplayInside::Flex | DisplayInside::Grid => {
-            // ::before/::after pseudos must be checked too: a pseudo with
-            // display:contents hoists its text content into the container.
             let container = &doc.nodes[container_node_id];
             let has_text_node_or_contents = container
                 .children
@@ -639,12 +691,7 @@ fn collect_layout_children_with_wrap(
                     display.inside() == DisplayInside::Contents || node_kind == NodeKind::Text
                 });
 
-            if !has_text_node_or_contents {
-                push_non_whitespace_children_and_pseudos(
-                    &mut out.children,
-                    &doc.nodes[container_node_id],
-                );
-            } else {
+            if has_text_node_or_contents {
                 collect_complex_layout_children(
                     doc,
                     container_node_id,
@@ -652,15 +699,22 @@ fn collect_layout_children_with_wrap(
                     true,
                     text_item_needs_wrap,
                 );
+            } else {
+                push_non_whitespace_children_and_pseudos(
+                    &mut out.children,
+                    &doc.nodes[container_node_id],
+                );
             }
 
             // Flex/grid items are laid out in order-modified document order.
             sort_layout_children_by_order(&doc.nodes, &mut out.children);
         }
-
         DisplayInside::Table => {
             let (table_context, tlayout_children) = build_table_context(doc, container_node_id);
-            #[allow(clippy::arc_with_non_send_sync)]
+            #[expect(
+                clippy::arc_with_non_send_sync,
+                reason = "SpecialElementData::TableRoot stores TableContext in an Arc for cheap cloning"
+            )]
             let data = SpecialElementData::TableRoot(Arc::new(table_context));
             doc.nodes[container_node_id]
                 .flags
@@ -668,7 +722,7 @@ fn collect_layout_children_with_wrap(
             doc.nodes[container_node_id]
                 .data
                 .downcast_element_mut()
-                .unwrap()
+                .expect("table container must be an element")
                 .special_data = data;
             if let Some(before) = doc.nodes[container_node_id].before() {
                 out.push(before, doc);
@@ -678,7 +732,6 @@ fn collect_layout_children_with_wrap(
                 out.push(after, doc);
             }
         }
-
         // Flow, FlowRoot and TableCell, plus internal table displays (row,
         // row group, column, ...) occurring outside of a table. Pageframe does
         // not yet generate anonymous table wrapper boxes for the latter, so
@@ -686,79 +739,7 @@ fn collect_layout_children_with_wrap(
         // their text children get wrapped rather than being pushed as bare
         // layout children (text nodes carry no style and cannot be laid out
         // as block/flex/grid items).
-        _ => {
-            let mut classification = FlowClassification::default();
-            classify_flow_children(doc, container_node_id, &mut classification);
-
-            // Inline box whose in-flow content is block-level only: it is laid out as block
-            // boxes, so paint must not draw its own box over them.
-            if doc.nodes[container_node_id]
-                .display_style()
-                .is_some_and(|display| display.is_inline_flow())
-                && !doc.nodes[container_node_id].is_ruby_box()
-                && !classification.all_inline
-                && !classification.has_inline_level
-            {
-                doc.nodes[container_node_id]
-                    .flags
-                    .insert(NodeFlags::IS_INLINE_WITH_ONLY_BLOCK_CHILDREN);
-            }
-
-            if classification.all_out_of_flow {
-                // Contents-transparent: a display:contents child may be
-                // holding the out-of-flow elements (otherwise the contents
-                // node itself would be pushed as a layout box).
-                let wrap = Some(WrapContext {
-                    container_node_id,
-                    needs_wrap: text_item_needs_wrap,
-                });
-                return push_hoisted_children_and_pseudos(doc, container_node_id, out, wrap);
-            }
-
-            // TODO: fix display:contents
-            if classification.all_inline {
-                let existing_layout = doc.nodes[container_node_id]
-                    .element_data_mut()
-                    .and_then(|el| el.inline_layout_data.take());
-                let layout = existing_layout.unwrap_or_else(|| Box::new(TextLayout::new()));
-
-                // Queue node for inline layout construction. Deferring construction of inline layouts to a
-                // dedicated phase allows us to multithread the expensive text shaping step.
-                doc.deferred_construction_nodes.push(ConstructionTask {
-                    node_id: container_node_id,
-                    data: ConstructionTaskData::InlineLayout(layout),
-                });
-                doc.nodes[container_node_id]
-                    .flags
-                    .insert(NodeFlags::IS_INLINE_ROOT);
-
-                find_inline_layout_embedded_boxes(doc, container_node_id, &mut out.children);
-                return;
-            }
-
-            // If the children are either all inline or all block then simply return the regular children
-            // as the layout children
-            if classification.all_block
-                && !classification.has_contents
-                && !classification.has_table_parts
-                && !details_summary_moves(doc, container_node_id)
-            {
-                return push_non_whitespace_children_and_pseudos(
-                    &mut out.children,
-                    &doc.nodes[container_node_id],
-                );
-            } else if classification.all_inline & !classification.has_contents {
-                return push_children_and_pseudos(&mut out.children, &doc.nodes[container_node_id]);
-            }
-
-            collect_complex_layout_children(
-                doc,
-                container_node_id,
-                out,
-                false,
-                block_item_needs_wrap,
-            );
-        }
+        _ => collect_flow_layout_children(doc, container_node_id, out),
     }
 }
 
@@ -804,13 +785,15 @@ fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
         let after_node_id = node.after();
 
         // Note: yes these are kinda backwards
-        let style_data = node.try_stylo_element_data().and_then(|s| s.get());
+        let style_data = node
+            .try_stylo_element_data()
+            .and_then(crate::node::StyloData::get);
         let before_style = style_data
             .as_ref()
-            .and_then(|d| d.styles.pseudos.as_array()[1].clone());
+            .and_then(|data| data.styles.pseudos.as_array()[1].clone());
         let after_style = style_data
             .as_ref()
-            .and_then(|d| d.styles.pseudos.as_array()[0].clone());
+            .and_then(|data| data.styles.pseudos.as_array()[0].clone());
 
         (before_style, after_style, before_node_id, after_node_id)
     };
@@ -831,91 +814,115 @@ fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
 
         // Create pseudo element if it should exist but doesn't
         if let (None, Some(pe_style)) = (pe_node_id, &pe_style) {
-            let new_node_id = doc.create_node(NodeData::AnonymousBlock(Box::new(
-                ElementData::new(DUMMY_NAME, Vec::new()),
-            )));
-            doc.nodes[new_node_id].parent = Some(node_id);
-            doc.nodes[new_node_id].layout_parent.set(Some(node_id));
-            if doc.nodes[node_id].flags.contains(NodeFlags::IS_IN_DOCUMENT) {
-                doc.nodes[new_node_id]
-                    .flags
-                    .insert(NodeFlags::IS_IN_DOCUMENT);
-            }
-
-            if let Some(text) = pseudo_text(doc, node_id, idx, pe_style) {
-                let text_node_id = doc.create_text_node(&text);
-                doc.nodes[text_node_id].parent = Some(new_node_id);
-                doc.nodes[new_node_id].children.push(text_node_id);
-            }
-
-            doc.nodes[new_node_id].record_out_of_flow(pe_style);
-            let mut element_data = StyloElementData::default();
-            element_data.styles.primary = Some(pe_style.clone());
-            element_data.set_restyled();
-            element_data.damage = ALL_DAMAGE;
-            *doc.nodes[new_node_id]
-                .stylo_element_data_mut()
-                .ensure_init_mut() = element_data;
-
-            let node = &mut doc.nodes[node_id];
-            node.set_pe_by_index(idx, Some(new_node_id));
-            node.insert_damage(ALL_DAMAGE);
-
-            doc.pending_style_image_nodes.push(new_node_id);
+            create_pseudo_element(doc, node_id, idx, pe_style);
         }
 
         // Else: Update psuedo element
         if let (Some(pe_node_id), Some(pe_style)) = (pe_node_id, pe_style) {
-            // Sync the pseudo-element's text node with its `content` style, which
-            // may have changed (e.g. `details[open] summary::after { content: ... }`).
-            //
-            // Note: this deliberately compares the text itself rather than relying on
-            // the style-pointer comparison below, as the pseudo-element's style may
-            // already have been updated by `sync_pseudo_element_styles` during the
-            // style traversal without the text having been updated.
-            let new_text = pseudo_text(doc, node_id, idx, &pe_style);
-            let existing_text_node_id = doc.nodes[pe_node_id]
+            update_pseudo_element(doc, node_id, pe_node_id, idx, pe_style);
+        }
+    }
+}
+
+fn create_pseudo_element(
+    doc: &mut BaseDocument,
+    node_id: NodeId,
+    idx: usize,
+    pe_style: &style::servo_arc::Arc<ComputedValues>,
+) {
+    let new_node_id = doc.create_node(NodeData::AnonymousBlock(Box::new(ElementData::new(
+        DUMMY_NAME,
+        Vec::new(),
+    ))));
+    doc.nodes[new_node_id].parent = Some(node_id);
+    doc.nodes[new_node_id].layout_parent.set(Some(node_id));
+    if doc.nodes[node_id].flags.contains(NodeFlags::IS_IN_DOCUMENT) {
+        doc.nodes[new_node_id]
+            .flags
+            .insert(NodeFlags::IS_IN_DOCUMENT);
+    }
+
+    if let Some(text) = pseudo_text(doc, node_id, idx, pe_style) {
+        let text_node_id = doc.create_text_node(&text);
+        doc.nodes[text_node_id].parent = Some(new_node_id);
+        doc.nodes[new_node_id].children.push(text_node_id);
+    }
+
+    doc.nodes[new_node_id].record_out_of_flow(pe_style);
+    let mut element_data = StyloElementData::default();
+    element_data.styles.primary = Some(pe_style.clone());
+    element_data.set_restyled();
+    element_data.damage = ALL_DAMAGE;
+    *doc.nodes[new_node_id]
+        .stylo_element_data_mut()
+        .ensure_init_mut() = element_data;
+
+    let node = &mut doc.nodes[node_id];
+    node.set_pe_by_index(idx, Some(new_node_id));
+    node.insert_damage(ALL_DAMAGE);
+
+    doc.pending_style_image_nodes.push(new_node_id);
+}
+
+fn update_pseudo_element(
+    doc: &mut BaseDocument,
+    node_id: NodeId,
+    pe_node_id: NodeId,
+    idx: usize,
+    pe_style: style::servo_arc::Arc<ComputedValues>,
+) {
+    // Sync the pseudo-element's text node with its `content` style, which
+    // may have changed (e.g. `details[open] summary::after { content: ... }`).
+    //
+    // Note: this deliberately compares the text itself rather than relying on
+    // the style-pointer comparison below, as the pseudo-element's style may
+    // already have been updated by `sync_pseudo_element_styles` during the
+    // style traversal without the text having been updated.
+    let new_text = pseudo_text(doc, node_id, idx, &pe_style);
+    let existing_text_node_id = doc.nodes[pe_node_id]
+        .children
+        .first()
+        .copied()
+        .filter(|&child_id| doc.nodes[child_id].is_text_node());
+    match (existing_text_node_id, new_text) {
+        (Some(text_node_id), Some(new_text)) => {
+            if let Some(text_data) = doc.nodes[text_node_id].text_data_mut()
+                && text_data.content != new_text
+            {
+                text_data.content = new_text;
+                doc.nodes[node_id].insert_damage(ALL_DAMAGE);
+            }
+        }
+        (None, Some(new_text)) => {
+            let text_node_id = doc.create_text_node(&new_text);
+            doc.nodes[text_node_id].parent = Some(pe_node_id);
+            doc.nodes[pe_node_id].children.push(text_node_id);
+            doc.nodes[node_id].insert_damage(ALL_DAMAGE);
+        }
+        (Some(text_node_id), None) => {
+            doc.nodes[pe_node_id]
                 .children
-                .first()
-                .copied()
-                .filter(|&child_id| doc.nodes[child_id].is_text_node());
-            match (existing_text_node_id, new_text) {
-                (Some(text_node_id), Some(new_text)) => {
-                    let text_data = doc.nodes[text_node_id].text_data_mut().unwrap();
-                    if text_data.content != new_text {
-                        text_data.content = new_text;
-                        doc.nodes[node_id].insert_damage(ALL_DAMAGE);
-                    }
-                }
-                (None, Some(new_text)) => {
-                    let text_node_id = doc.create_text_node(&new_text);
-                    doc.nodes[text_node_id].parent = Some(pe_node_id);
-                    doc.nodes[pe_node_id].children.push(text_node_id);
-                    doc.nodes[node_id].insert_damage(ALL_DAMAGE);
-                }
-                (Some(text_node_id), None) => {
-                    doc.nodes[pe_node_id]
-                        .children
-                        .retain(|&child_id| child_id != text_node_id);
-                    doc.remove_node_from_tree(text_node_id);
-                    doc.nodes[node_id].insert_damage(ALL_DAMAGE);
-                }
-                (None, None) => {}
-            }
+                .retain(|&child_id| child_id != text_node_id);
+            doc.remove_node_from_tree(text_node_id);
+            doc.nodes[node_id].insert_damage(ALL_DAMAGE);
+        }
+        (None, None) => {}
+    }
 
-            doc.nodes[pe_node_id].record_out_of_flow(&pe_style);
-            let mut node_styles = doc.nodes[pe_node_id]
-                .try_stylo_element_data_mut()
-                .and_then(|s| s.get_mut());
-            let node_styles = &mut node_styles.as_mut().unwrap();
-            node_styles.damage.insert(ALL_DAMAGE);
-            let primary_styles = &mut node_styles.styles.primary;
-
-            if !std::ptr::eq(&**primary_styles.as_ref().unwrap(), &*pe_style) {
-                *primary_styles = Some(pe_style);
-                node_styles.set_restyled();
-                doc.pending_style_image_nodes.push(pe_node_id);
-            }
+    doc.nodes[pe_node_id].record_out_of_flow(&pe_style);
+    if let Some(mut node_styles) = doc.nodes[pe_node_id]
+        .try_stylo_element_data_mut()
+        .and_then(crate::node::StyloData::get_mut)
+    {
+        node_styles.damage.insert(ALL_DAMAGE);
+        let primary_styles = &mut node_styles.styles.primary;
+        let same_style = primary_styles
+            .as_ref()
+            .is_some_and(|existing| std::ptr::eq(&raw const **existing, &raw const *pe_style));
+        if !same_style {
+            *primary_styles = Some(pe_style);
+            node_styles.set_restyled();
+            doc.pending_style_image_nodes.push(pe_node_id);
         }
     }
 }
@@ -961,7 +968,7 @@ fn collect_complex_layout_children(
                 container_node_id,
                 needs_wrap,
             });
-            collect_layout_children_with_wrap(doc, child_id, out, wrap)
+            collect_layout_children_with_wrap(doc, child_id, out, wrap);
         } else if is_table_part(*child_display)
             || (out.anonymous_table_id.is_some()
                 && (is_whitespace_node || display_inside == DisplayInside::None))
@@ -1034,16 +1041,17 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
     let parley_style = node
         .primary_styles()
         .as_ref()
-        .map(|s| stylo_to_parley::style(node.id, s))
-        .unwrap_or_default();
+        .map_or_default(|style| stylo_to_parley::style(node.id, style));
     let alignment = node
         .primary_styles()
-        .map(|s| stylo_to_parley::text_align(s.clone_text_align()))
-        .unwrap_or(parley::layout::Alignment::Start);
+        .map_or(parley::layout::Alignment::Start, |style| {
+            stylo_to_parley::text_align(style.clone_text_align())
+        });
     let base_direction = node
         .primary_styles()
-        .map(|s| stylo_to_parley::base_direction(s.clone_direction(), s.clone_unicode_bidi()))
-        .unwrap_or(parley::BaseDirection::Auto);
+        .map_or(parley::BaseDirection::Auto, |style| {
+            stylo_to_parley::base_direction(style.clone_direction(), style.clone_unicode_bidi())
+        });
 
     let initial_text = if is_multiline {
         node.text_content()
@@ -1055,7 +1063,9 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
         && node
             .attr(local_name!("type"))
             .is_some_and(|kind| kind.eq_ignore_ascii_case("password"));
-    let element = &mut node.data.downcast_element_mut().unwrap();
+    let Some(element) = node.data.downcast_element_mut() else {
+        return;
+    };
     if !matches!(element.special_data, SpecialElementData::TextInput(_)) {
         let mut text_input_data = TextInputData::new(is_multiline);
         let editor = &mut text_input_data.editor;
@@ -1093,7 +1103,13 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
         Placeholder { editor, style }
     });
 
-    text_input_data.refresh_layout(&mut doc.font_ctx.lock().unwrap(), &mut doc.layout_ctx);
+    text_input_data.refresh_layout(
+        &mut doc
+            .font_ctx
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        &mut doc.layout_ctx,
+    );
 }
 
 fn placeholder_style(
@@ -1217,7 +1233,9 @@ fn configure_editor(
 fn create_checkbox_input(doc: &mut BaseDocument, input_element_id: NodeId) {
     let node = &mut doc.nodes[input_element_id];
 
-    let element = &mut node.data.downcast_element_mut().unwrap();
+    let Some(element) = node.data.downcast_element_mut() else {
+        return;
+    };
     if !matches!(element.special_data, SpecialElementData::CheckboxInput(_)) {
         let checked = element.has_attr(local_name!("checked"));
         element.special_data = SpecialElementData::CheckboxInput(checked);
@@ -1225,7 +1243,7 @@ fn create_checkbox_input(doc: &mut BaseDocument, input_element_id: NodeId) {
     }
 }
 
-/// Find and return the "layout_children" (inline boxes) for an inline layout
+/// Find and return the `layout_children` (inline boxes) for an inline layout
 /// without actually constructing the layout. This allows us to defer the expensive
 /// construction of the Parley layout (which invokes text shaping) to a paralell phase.
 pub(crate) fn find_inline_layout_embedded_boxes(
@@ -1243,93 +1261,93 @@ pub(crate) fn find_inline_layout_embedded_boxes(
             layout_children,
         );
     });
+}
 
-    fn flush_inline_pseudos_recursive(doc: &mut BaseDocument, node_id: NodeId) {
-        doc.iter_children_mut(node_id, |child_id, doc| {
-            flush_pseudo_elements(doc, child_id);
-            let display = doc.nodes[child_id]
-                .display_style()
-                .unwrap_or(Display::inline());
-            let do_recurse = match (display.outside(), display.inside()) {
-                (DisplayOutside::None, DisplayInside::Contents) => true,
-                (DisplayOutside::Inline, DisplayInside::Flow) => true,
-                (_, _) => false,
-            };
-            if do_recurse {
-                flush_inline_pseudos_recursive(doc, child_id);
+fn flush_inline_pseudos_recursive(doc: &mut BaseDocument, node_id: NodeId) {
+    doc.iter_children_mut(node_id, |child_id, doc| {
+        flush_pseudo_elements(doc, child_id);
+        let display = doc.nodes[child_id]
+            .display_style()
+            .unwrap_or(Display::inline());
+        let do_recurse = matches!(
+            (display.outside(), display.inside()),
+            (DisplayOutside::None, DisplayInside::Contents)
+                | (DisplayOutside::Inline, DisplayInside::Flow)
+        );
+        if do_recurse {
+            flush_inline_pseudos_recursive(doc, child_id);
+        }
+    });
+}
+
+fn find_inline_layout_embedded_boxes_recursive(
+    nodes: &mut crate::NodeTree,
+    parent_id: NodeId,
+    node_id: NodeId,
+    layout_children: &mut ThinVec<NodeId>,
+) {
+    let node = &mut nodes[node_id];
+
+    // Set layout_parent for node.
+    node.layout_parent.set(Some(parent_id));
+
+    match &node.data {
+        NodeData::Element(element_data) | NodeData::AnonymousBlock(element_data) => {
+            // if the input type is hidden, hide it
+            if *element_data.name.local == *"input"
+                && element_data.input_type().as_deref() == Some("hidden")
+            {
+                return;
             }
-        });
-    }
 
-    fn find_inline_layout_embedded_boxes_recursive(
-        nodes: &mut crate::NodeTree,
-        parent_id: NodeId,
-        node_id: NodeId,
-        layout_children: &mut ThinVec<NodeId>,
-    ) {
-        let node = &mut nodes[node_id];
+            let display = node.display_style().unwrap_or(Display::inline());
 
-        // Set layout_parent for node.
-        node.layout_parent.set(Some(parent_id));
-
-        match &node.data {
-            NodeData::Element(element_data) | NodeData::AnonymousBlock(element_data) => {
-                // if the input type is hidden, hide it
-                if *element_data.name.local == *"input" {
-                    if element_data.input_type().as_deref() == Some("hidden") {
-                        return;
-                    }
+            match (display.outside(), display.inside()) {
+                (DisplayOutside::None, DisplayInside::None) => {
+                    node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
                 }
+                (DisplayOutside::None, DisplayInside::Contents) => {
+                    node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+                    *node.layout_children.get_mut() = None;
+                    iter_children!(nodes[node_id], |child_id| {
+                        find_inline_layout_embedded_boxes_recursive(
+                            nodes,
+                            parent_id,
+                            child_id,
+                            layout_children,
+                        );
+                    });
+                }
+                (DisplayOutside::Inline, DisplayInside::Flow) => {
+                    let tag_name = &element_data.name.local;
 
-                let display = node.display_style().unwrap_or(Display::inline());
-
-                match (display.outside(), display.inside()) {
-                    (DisplayOutside::None, DisplayInside::None) => {
+                    if is_inline_box_element(tag_name) || node.is_ruby_box() {
+                        layout_children.push(node_id);
+                    } else if *tag_name == local_name!("br") {
                         node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-                    }
-                    (DisplayOutside::None, DisplayInside::Contents) => {
+                    } else {
                         node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
                         *node.layout_children.get_mut() = None;
-                        iter_children!(nodes[node_id], |child_id| {
+                        node.flags.reset_construction_flags();
+                        iter_children_and_pseudos!(nodes[node_id], |child_id| {
                             find_inline_layout_embedded_boxes_recursive(
                                 nodes,
-                                parent_id,
+                                node_id,
                                 child_id,
                                 layout_children,
                             );
                         });
                     }
-                    (DisplayOutside::Inline, DisplayInside::Flow) => {
-                        let tag_name = &element_data.name.local;
-
-                        if is_inline_box_element(tag_name) || node.is_ruby_box() {
-                            layout_children.push(node_id);
-                        } else if *tag_name == local_name!("br") {
-                            node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-                        } else {
-                            node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-                            *node.layout_children.get_mut() = None;
-                            node.flags.reset_construction_flags();
-                            iter_children_and_pseudos!(nodes[node_id], |child_id| {
-                                find_inline_layout_embedded_boxes_recursive(
-                                    nodes,
-                                    node_id,
-                                    child_id,
-                                    layout_children,
-                                );
-                            });
-                        }
-                    }
-                    // Inline box
-                    (_, _) => {
-                        layout_children.push(node_id);
-                    }
-                };
+                }
+                // Inline box
+                (_, _) => {
+                    layout_children.push(node_id);
+                }
             }
-            NodeData::Comment { .. } | NodeData::Text(_) => {
-                node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-            }
-            NodeData::Document(_) => unreachable!(),
         }
+        NodeData::Comment { .. } | NodeData::Text(_) => {
+            node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+        }
+        NodeData::Document(_) => unreachable!(),
     }
 }

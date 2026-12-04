@@ -50,8 +50,7 @@ impl BaseDocument {
                     .is_some_and(|el| *el.name.local == *"body")
             })
             .filter(|body| !body.has_containment())
-            .map(|body| body.writing_mode())
-            .unwrap_or(wm)
+            .map_or(wm, Node::writing_mode)
     }
 }
 
@@ -147,8 +146,7 @@ impl LayoutPassState<'_> {
             && node
                 .layout_parent
                 .get()
-                .map(|parent| self.nodes[parent].taffy_display() == taffy::Display::Block)
-                .unwrap_or(true);
+                .is_none_or(|parent| self.nodes[parent].taffy_display() == taffy::Display::Block);
         if placed_by_block_container
             && taffy::CoreStyle::size(&node.layout_style())
                 .height
@@ -178,8 +176,7 @@ impl LayoutPassState<'_> {
                 // block size if definite, else the initial containing block (nearest fixed-size
                 // scroll container not implemented).
                 let available = match (inputs.available_space.width, inputs.parent_size.width) {
-                    (AvailableSpace::Definite(size), _) => size,
-                    (_, Some(size)) => size,
+                    (AvailableSpace::Definite(size), _) | (_, Some(size)) => size,
                     _ => {
                         let viewport = self.stylist.device().au_viewport_size();
                         if parent_wm.is_vertical() {
@@ -298,15 +295,18 @@ fn transpose_static_positions(
     let mirror_block = !vertical_wm.is_vertical_lr();
     let size = output.size;
     for candidate in output.oof_candidates.as_mut_slice() {
-        let Point { mut x, mut y } = candidate.static_position;
+        let Point {
+            x: mut pos_x,
+            y: mut pos_y,
+        } = candidate.static_position;
         if mirror_block {
             if child_wm.is_vertical() {
-                y = mirror_static_position(y, size.height);
+                pos_y = mirror_static_position(pos_y, size.height);
             } else {
-                x = mirror_static_position(x, size.width);
+                pos_x = mirror_static_position(pos_x, size.width);
             }
         }
-        candidate.static_position = Point { x: y, y: x };
+        candidate.static_position = Point { x: pos_y, y: pos_x };
     }
 }
 
@@ -599,10 +599,19 @@ impl BaseDocument {
         } else {
             (logical.location, logical.size)
         };
-        pos.x += location.x - placer.scroll_offset().x as f32;
-        pos.y += location.y - placer.scroll_offset().y as f32;
+        pos.x += location.x - scroll_offset_to_f32(placer.scroll_offset().x);
+        pos.y += location.y - scroll_offset_to_f32(placer.scroll_offset().y);
         (pos, placer.layout_data().writing_mode, size)
     }
+}
+
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "scroll offsets are f64 while layout coordinates are f32"
+)]
+fn scroll_offset_to_f32(value: f64) -> f32 {
+    value as f32
 }
 
 #[cfg(test)]

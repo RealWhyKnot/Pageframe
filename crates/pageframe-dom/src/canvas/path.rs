@@ -19,42 +19,42 @@ pub(crate) struct Path {
 }
 
 impl Path {
-    fn move_to(&mut self, p: Point) {
-        self.bez.move_to(p);
-        self.start = p;
-        self.current = Some(p);
+    fn move_to(&mut self, point: Point) {
+        self.bez.move_to(point);
+        self.start = point;
+        self.current = Some(point);
         self.reopen = false;
     }
 
-    fn segment_start(&mut self, p: Point) {
+    fn segment_start(&mut self, point: Point) {
         if self.current.is_none() {
-            self.move_to(p);
+            self.move_to(point);
         } else if self.reopen {
             self.bez.move_to(self.start);
             self.reopen = false;
         }
     }
 
-    fn line_to(&mut self, p: Point) {
+    fn line_to(&mut self, point: Point) {
         if self.current.is_none() {
-            self.move_to(p);
+            self.move_to(point);
             return;
         }
-        self.segment_start(p);
-        self.bez.line_to(p);
-        self.current = Some(p);
+        self.segment_start(point);
+        self.bez.line_to(point);
+        self.current = Some(point);
     }
 
-    fn quad_to(&mut self, c: Point, p: Point) {
-        self.segment_start(c);
-        self.bez.quad_to(c, p);
-        self.current = Some(p);
+    fn quad_to(&mut self, ctrl: Point, point: Point) {
+        self.segment_start(ctrl);
+        self.bez.quad_to(ctrl, point);
+        self.current = Some(point);
     }
 
-    fn curve_to(&mut self, c0: Point, c1: Point, p: Point) {
+    fn curve_to(&mut self, c0: Point, c1: Point, point: Point) {
         self.segment_start(c0);
-        self.bez.curve_to(c0, c1, p);
-        self.current = Some(p);
+        self.bez.curve_to(c0, c1, point);
+        self.current = Some(point);
     }
 
     fn close(&mut self) {
@@ -68,11 +68,11 @@ impl Path {
     fn append(&mut self, elements: impl IntoIterator<Item = PathEl>, transform: Affine) {
         for el in elements {
             match el {
-                PathEl::MoveTo(p) => self.move_to(transform * p),
-                PathEl::LineTo(p) => self.line_to(transform * p),
-                PathEl::QuadTo(c, p) => self.quad_to(transform * c, transform * p),
-                PathEl::CurveTo(c0, c1, p) => {
-                    self.curve_to(transform * c0, transform * c1, transform * p);
+                PathEl::MoveTo(point) => self.move_to(transform * point),
+                PathEl::LineTo(point) => self.line_to(transform * point),
+                PathEl::QuadTo(ctrl, point) => self.quad_to(transform * ctrl, transform * point),
+                PathEl::CurveTo(c0, c1, point) => {
+                    self.curve_to(transform * c0, transform * c1, transform * point);
                 }
                 PathEl::ClosePath => self.close(),
             }
@@ -81,7 +81,7 @@ impl Path {
 }
 
 fn finite(values: &[f64]) -> bool {
-    values.iter().all(|v| v.is_finite())
+    values.iter().all(|val| val.is_finite())
 }
 
 fn sweep(start: f64, end: f64, anticlockwise: bool) -> f64 {
@@ -99,6 +99,7 @@ fn sweep(start: f64, end: f64, anticlockwise: bool) -> f64 {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[expect(clippy::min_ident_chars, reason = "public Radii axis fields")]
 pub struct Radii {
     pub x: f64,
     pub y: f64,
@@ -113,61 +114,64 @@ impl Canvas2D {
         self.path.close();
     }
 
-    pub fn move_to(&mut self, x: f64, y: f64) {
-        if finite(&[x, y]) {
-            self.path.move_to(self.state.transform * Point::new(x, y));
+    pub fn move_to(&mut self, px: f64, py: f64) {
+        if finite(&[px, py]) {
+            self.path.move_to(self.state.transform * Point::new(px, py));
         }
     }
 
-    pub fn line_to(&mut self, x: f64, y: f64) {
-        if finite(&[x, y]) {
-            self.path.line_to(self.state.transform * Point::new(x, y));
+    pub fn line_to(&mut self, px: f64, py: f64) {
+        if finite(&[px, py]) {
+            self.path.line_to(self.state.transform * Point::new(px, py));
         }
     }
 
-    pub fn quadratic_curve_to(&mut self, cx: f64, cy: f64, x: f64, y: f64) {
-        if finite(&[cx, cy, x, y]) {
-            let t = self.state.transform;
-            self.path
-                .quad_to(t * Point::new(cx, cy), t * Point::new(x, y));
-        }
-    }
-
-    pub fn bezier_curve_to(&mut self, c0x: f64, c0y: f64, c1x: f64, c1y: f64, x: f64, y: f64) {
-        if finite(&[c0x, c0y, c1x, c1y, x, y]) {
-            let t = self.state.transform;
-            self.path.curve_to(
-                t * Point::new(c0x, c0y),
-                t * Point::new(c1x, c1y),
-                t * Point::new(x, y),
+    pub fn quadratic_curve_to(&mut self, cx: f64, cy: f64, px: f64, py: f64) {
+        if finite(&[cx, cy, px, py]) {
+            let transform = self.state.transform;
+            self.path.quad_to(
+                transform * Point::new(cx, cy),
+                transform * Point::new(px, py),
             );
         }
     }
 
-    pub fn rect(&mut self, x: f64, y: f64, w: f64, h: f64) {
-        if !finite(&[x, y, w, h]) {
+    pub fn bezier_curve_to(&mut self, c0x: f64, c0y: f64, c1x: f64, c1y: f64, px: f64, py: f64) {
+        if finite(&[c0x, c0y, c1x, c1y, px, py]) {
+            let transform = self.state.transform;
+            self.path.curve_to(
+                transform * Point::new(c0x, c0y),
+                transform * Point::new(c1x, c1y),
+                transform * Point::new(px, py),
+            );
+        }
+    }
+
+    pub fn rect(&mut self, px: f64, py: f64, width: f64, height: f64) {
+        if !finite(&[px, py, width, height]) {
             return;
         }
-        let t = self.state.transform;
-        self.path.move_to(t * Point::new(x, y));
-        self.path.line_to(t * Point::new(x + w, y));
-        self.path.line_to(t * Point::new(x + w, y + h));
-        self.path.line_to(t * Point::new(x, y + h));
+        let transform = self.state.transform;
+        self.path.move_to(transform * Point::new(px, py));
+        self.path.line_to(transform * Point::new(px + width, py));
+        self.path
+            .line_to(transform * Point::new(px + width, py + height));
+        self.path.line_to(transform * Point::new(px, py + height));
         self.path.close();
-        self.path.move_to(t * Point::new(x, y));
+        self.path.move_to(transform * Point::new(px, py));
     }
 
     pub fn arc(
         &mut self,
-        x: f64,
-        y: f64,
+        cx: f64,
+        cy: f64,
         radius: f64,
         start: f64,
         end: f64,
         anticlockwise: bool,
     ) -> bool {
         self.ellipse(
-            Point::new(x, y),
+            Point::new(cx, cy),
             Vec2::new(radius, radius),
             0.0,
             (start, end),
@@ -196,18 +200,18 @@ impl Canvas2D {
             sweep_angle: sweep(start, end, anticlockwise),
             x_rotation: rotation,
         };
-        let t = self.state.transform;
+        let transform = self.state.transform;
         let at = |angle: f64| {
             let offset = Vec2::new(radii.x * angle.cos(), radii.y * angle.sin());
             center + (Affine::rotate(rotation) * offset.to_point()).to_vec2()
         };
-        self.path.line_to(t * at(start));
+        self.path.line_to(transform * at(start));
         if radii.x == 0.0 || radii.y == 0.0 {
-            self.path.line_to(t * at(start + arc.sweep_angle));
+            self.path.line_to(transform * at(start + arc.sweep_angle));
             return true;
         }
         self.path
-            .append(arc.append_iter(arc_tolerance(arc.radii)), t);
+            .append(arc.append_iter(arc_tolerance(arc.radii)), transform);
         true
     }
 
@@ -218,22 +222,22 @@ impl Canvas2D {
         if radius < 0.0 {
             return false;
         }
-        let t = self.state.transform;
+        let transform = self.state.transform;
         let p1 = Point::new(x1, y1);
         let p2 = Point::new(x2, y2);
         let Some(current) = self.path.current else {
-            self.path.move_to(t * p1);
+            self.path.move_to(transform * p1);
             return true;
         };
-        if t.determinant().abs() < 1e-12 {
+        if transform.determinant().abs() < 1e-12 {
             return true;
         }
-        let p0 = t.inverse() * current;
+        let p0 = transform.inverse() * current;
         let v1 = p0 - p1;
         let v2 = p2 - p1;
         let cross = v1.x * v2.y - v1.y * v2.x;
         if p0 == p1 || p1 == p2 || radius == 0.0 || cross.abs() < 1e-9 {
-            self.path.line_to(t * p1);
+            self.path.line_to(transform * p1);
             return true;
         }
         let (n1, n2) = (v1.normalize(), v2.normalize());
@@ -251,7 +255,7 @@ impl Canvas2D {
         while delta < -PI {
             delta += TAU;
         }
-        self.path.line_to(t * t1);
+        self.path.line_to(transform * t1);
         let arc = Arc {
             center,
             radii: Vec2::new(radius, radius),
@@ -260,33 +264,41 @@ impl Canvas2D {
             x_rotation: 0.0,
         };
         self.path
-            .append(arc.append_iter(arc_tolerance(arc.radii)), t);
+            .append(arc.append_iter(arc_tolerance(arc.radii)), transform);
         true
     }
 
-    pub fn round_rect(&mut self, x: f64, y: f64, w: f64, h: f64, radii: &[Radii]) -> bool {
-        if !finite(&[x, y, w, h]) || radii.iter().any(|r| !finite(&[r.x, r.y])) {
+    pub fn round_rect(
+        &mut self,
+        px: f64,
+        py: f64,
+        width: f64,
+        height: f64,
+        radii: &[Radii],
+    ) -> bool {
+        if !finite(&[px, py, width, height]) || radii.iter().any(|rad| !finite(&[rad.x, rad.y])) {
             return true;
         }
-        if radii.is_empty() || radii.len() > 4 || radii.iter().any(|r| r.x < 0.0 || r.y < 0.0) {
+        if radii.is_empty() || radii.len() > 4 || radii.iter().any(|rad| rad.x < 0.0 || rad.y < 0.0)
+        {
             return false;
         }
-        let pick = |i: usize| radii[i];
+        let pick = |idx: usize| radii[idx];
         let [mut tl, mut tr, mut br, mut bl] = match radii.len() {
             1 => [pick(0); 4],
             2 => [pick(0), pick(1), pick(0), pick(1)],
             3 => [pick(0), pick(1), pick(2), pick(1)],
             _ => [pick(0), pick(1), pick(2), pick(3)],
         };
-        if w < 0.0 {
+        if width < 0.0 {
             std::mem::swap(&mut tl, &mut tr);
             std::mem::swap(&mut bl, &mut br);
         }
-        if h < 0.0 {
+        if height < 0.0 {
             std::mem::swap(&mut tl, &mut bl);
             std::mem::swap(&mut tr, &mut br);
         }
-        let (aw, ah) = (w.abs(), h.abs());
+        let (aw, ah) = (width.abs(), height.abs());
         let scale = [
             aw / (tl.x + tr.x),
             aw / (bl.x + br.x),
@@ -294,14 +306,14 @@ impl Canvas2D {
             ah / (tr.y + br.y),
         ]
         .into_iter()
-        .filter(|s| s.is_finite())
+        .filter(|factor| factor.is_finite())
         .fold(1.0f64, f64::min);
-        let s = |r: Radii| Radii {
-            x: r.x * scale,
-            y: r.y * scale,
+        let scaled = |rad: Radii| Radii {
+            x: rad.x * scale,
+            y: rad.y * scale,
         };
-        let (tl, tr, br, bl) = (s(tl), s(tr), s(br), s(bl));
-        let (left, top) = (x.min(x + w), y.min(y + h));
+        let (tl, tr, br, bl) = (scaled(tl), scaled(tr), scaled(br), scaled(bl));
+        let (left, top) = (px.min(px + width), py.min(py + height));
         let (right, bottom) = (left + aw, top + ah);
         let mut shape = BezPath::new();
         shape.move_to((left + tl.x, top));
@@ -324,9 +336,9 @@ impl Canvas2D {
         shape.line_to((left, top + tl.y));
         corner(&mut shape, Point::new(left + tl.x, top + tl.y), tl, PI);
         shape.close_path();
-        let t = self.state.transform;
-        self.path.append(shape, t);
-        self.path.move_to(t * Point::new(x, y));
+        let transform = self.state.transform;
+        self.path.append(shape, transform);
+        self.path.move_to(transform * Point::new(px, py));
         true
     }
 }

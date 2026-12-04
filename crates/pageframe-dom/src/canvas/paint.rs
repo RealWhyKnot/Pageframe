@@ -3,11 +3,41 @@ use std::f64::consts::TAU;
 use std::rc::Rc;
 
 use kurbo::{Affine, Point};
+use num_traits::ToPrimitive as _;
 
 use super::color::Rgba;
 use super::raster::Mask;
 
 const RAMP: usize = 1024;
+const RAMP_MAX_F32: f32 = 1023.0;
+const RAMP_MAX_F64: f64 = 1023.0;
+
+#[inline]
+fn usize_to_f64(value: usize) -> f64 {
+    f64::from(u32::try_from(value).unwrap_or(u32::MAX))
+}
+
+#[inline]
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "clamped normalized gradient position in 0..=1023 converts directly to LUT index"
+)]
+fn ramp_index(pos: f64) -> usize {
+    (pos.clamp(0.0, 1.0) * RAMP_MAX_F64).round() as usize
+}
+
+#[inline]
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "rounded channel value in 0..=255.5 converts to premultiplied u8"
+)]
+fn f32_to_u8(value: f32) -> u8 {
+    value as u8
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum GradientKind {
@@ -25,6 +55,10 @@ pub enum GradientKind {
         y1: f64,
         r1: f64,
     },
+    #[expect(
+        clippy::min_ident_chars,
+        reason = "public GradientKind::Conic coordinate fields"
+    )]
     Conic {
         angle: f64,
         x: f64,
@@ -39,6 +73,7 @@ pub struct Gradient {
 }
 
 impl Gradient {
+    #[must_use]
     pub fn new(kind: GradientKind) -> Self {
         Self {
             kind,
@@ -47,8 +82,10 @@ impl Gradient {
     }
 
     pub fn add_stop(&mut self, offset: f64, color: Rgba) {
-        let offset = offset.clamp(0.0, 1.0) as f32;
-        let index = self.stops.partition_point(|(o, _)| *o <= offset);
+        let offset = offset.clamp(0.0, 1.0).to_f32().unwrap_or(0.0);
+        let index = self
+            .stops
+            .partition_point(|(stop_offset, _)| *stop_offset <= offset);
         self.stops.insert(index, (offset, color));
     }
 
@@ -56,18 +93,20 @@ impl Gradient {
         let first = self.stops.first()?;
         let last = self.stops.last()?;
         let mut lut = vec![[0.0; 4]; RAMP].into_boxed_slice();
-        for (i, slot) in lut.iter_mut().enumerate() {
-            let t = i as f32 / (RAMP - 1) as f32;
-            let color = if t <= first.0 {
+        for (idx, slot) in lut.iter_mut().enumerate() {
+            let pos = f32::from(u16::try_from(idx).unwrap_or(u16::MAX)) / RAMP_MAX_F32;
+            let color = if pos <= first.0 {
                 first.1
-            } else if t >= last.0 {
+            } else if pos >= last.0 {
                 last.1
             } else {
-                let next = self.stops.partition_point(|(o, _)| *o <= t);
+                let next = self
+                    .stops
+                    .partition_point(|(stop_offset, _)| *stop_offset <= pos);
                 let (o0, c0) = self.stops[next - 1];
                 let (o1, c1) = self.stops[next];
-                let f = if o1 > o0 { (t - o0) / (o1 - o0) } else { 1.0 };
-                let mix = |a: f32, b: f32| a + (b - a) * f;
+                let factor = if o1 > o0 { (pos - o0) / (o1 - o0) } else { 1.0 };
+                let mix = |from: f32, to: f32| from + (to - from) * factor;
                 Rgba {
                     r: mix(c0.r, c1.r),
                     g: mix(c0.g, c1.g),
@@ -134,6 +173,7 @@ impl CompositeOp {
         "luminosity",
     ];
 
+    #[must_use]
     pub fn from_name(name: &str) -> Self {
         match name {
             "source-atop" => Self::SourceAtop,
@@ -145,15 +185,15 @@ impl CompositeOp {
         }
     }
 
-    fn blend(self, s: [f32; 4], d: [f32; 4]) -> [f32; 4] {
-        let (sa, da) = (s[3], d[3]);
-        let mix = |fs: f32, fd: f32| std::array::from_fn(|i| s[i] * fs + d[i] * fd);
+    fn blend(self, src: [f32; 4], dst: [f32; 4]) -> [f32; 4] {
+        let (sa, da) = (src[3], dst[3]);
+        let mix = |fs: f32, fd: f32| std::array::from_fn(|ch| src[ch] * fs + dst[ch] * fd);
         match self {
             Self::SourceOver => mix(1.0, 1.0 - sa),
             Self::SourceAtop => mix(da, 1.0 - sa),
             Self::DestinationOver => mix(1.0 - da, 1.0),
             Self::DestinationOut => mix(0.0, 1.0 - sa),
-            Self::Lighter => std::array::from_fn(|i| (s[i] + d[i]).min(1.0)),
+            Self::Lighter => std::array::from_fn(|ch| (src[ch] + dst[ch]).min(1.0)),
             Self::Xor => mix(1.0 - da, 1.0 - sa),
         }
     }
@@ -194,14 +234,14 @@ impl Source<'_> {
         }
     }
 
-    fn sample(&self, x: f64, y: f64) -> [f32; 4] {
+    fn sample(&self, px_x: f64, px_y: f64) -> [f32; 4] {
         match self {
             Source::Solid(color) => *color,
-            Source::Image(sample) => sample(Point::new(x, y)),
+            Source::Image(sample) => sample(Point::new(px_x, px_y)),
             Source::Ramp { lut, inverse, kind } => {
-                let p = *inverse * Point::new(x, y);
-                match ramp_position(*kind, p) {
-                    Some(t) => lut[(t.clamp(0.0, 1.0) * (RAMP - 1) as f64).round() as usize],
+                let point = *inverse * Point::new(px_x, px_y);
+                match ramp_position(*kind, point) {
+                    Some(pos) => lut[ramp_index(pos)],
                     None => [0.0; 4],
                 }
             }
@@ -209,7 +249,7 @@ impl Source<'_> {
     }
 }
 
-fn ramp_position(kind: GradientKind, p: Point) -> Option<f64> {
+fn ramp_position(kind: GradientKind, point: Point) -> Option<f64> {
     match kind {
         GradientKind::Linear { x0, y0, x1, y1 } => {
             let (dx, dy) = (x1 - x0, y1 - y0);
@@ -217,11 +257,15 @@ fn ramp_position(kind: GradientKind, p: Point) -> Option<f64> {
             if len == 0.0 {
                 return None;
             }
-            Some(((p.x - x0) * dx + (p.y - y0) * dy) / len)
+            Some(((point.x - x0) * dx + (point.y - y0) * dy) / len)
         }
-        GradientKind::Conic { angle, x, y } => {
-            let a = (p.y - y).atan2(p.x - x) - angle;
-            Some(a.rem_euclid(TAU) / TAU)
+        GradientKind::Conic {
+            angle,
+            x: cx,
+            y: cy,
+        } => {
+            let theta = (point.y - cy).atan2(point.x - cx) - angle;
+            Some(theta.rem_euclid(TAU) / TAU)
         }
         GradientKind::Radial {
             x0,
@@ -231,28 +275,31 @@ fn ramp_position(kind: GradientKind, p: Point) -> Option<f64> {
             y1,
             r1,
         } => {
-            if x0 == x1 && y0 == y1 && r0 == r1 {
+            if (x0 - x1).abs() < f64::EPSILON
+                && (y0 - y1).abs() < f64::EPSILON
+                && (r0 - r1).abs() < f64::EPSILON
+            {
                 return None;
             }
             let (cdx, cdy, dr) = (x1 - x0, y1 - y0, r1 - r0);
-            let (pdx, pdy) = (p.x - x0, p.y - y0);
-            let a = cdx * cdx + cdy * cdy - dr * dr;
-            let b = pdx * cdx + pdy * cdy + r0 * dr;
-            let c = pdx * pdx + pdy * pdy - r0 * r0;
-            let valid = |w: f64| r0 + w * dr >= 0.0;
-            if a.abs() < 1e-9 {
-                if b == 0.0 {
+            let (pdx, pdy) = (point.x - x0, point.y - y0);
+            let qa = cdx * cdx + cdy * cdy - dr * dr;
+            let qb = pdx * cdx + pdy * cdy + r0 * dr;
+            let qc = pdx * pdx + pdy * pdy - r0 * r0;
+            let valid = |param: f64| r0 + param * dr >= 0.0;
+            if qa.abs() < 1e-9 {
+                if qb == 0.0 {
                     return None;
                 }
-                let w = c / (2.0 * b);
-                return valid(w).then_some(w);
+                let param = qc / (2.0 * qb);
+                return valid(param).then_some(param);
             }
-            let disc = b * b - a * c;
+            let disc = qb * qb - qa * qc;
             if disc < 0.0 {
                 return None;
             }
             let root = disc.sqrt();
-            let (w1, w2) = ((b + root) / a, (b - root) / a);
+            let (w1, w2) = ((qb + root) / qa, (qb - root) / qa);
             let (hi, lo) = if w1 > w2 { (w1, w2) } else { (w2, w1) };
             if valid(hi) {
                 Some(hi)
@@ -307,24 +354,26 @@ impl Target<'_> {
     ) {
         let (row_start, row_end, col_start, col_end, clip_mask) = clip_bounds(self.clip, mask);
         for row in row_start..row_end {
-            let y = mask.y + row;
+            let py = mask.y + row;
             for col in col_start..col_end {
-                let x = mask.x + col;
+                let px_x = mask.x + col;
                 let mut cov = mask.cov[row * mask.w + col];
                 if let Some(clip) = clip_mask {
-                    cov *= clip[y * self.width + x];
+                    cov *= clip[py * self.width + px_x];
                 }
                 if cov <= 0.0 {
                     continue;
                 }
-                let k = cov * alpha;
-                let s = source.sample(x as f64 + 0.5, y as f64 + 0.5).map(|c| c * k);
-                let i = (y * self.width + x) * 4;
-                let px = &mut self.pixels[i..i + 4];
-                let d: [f32; 4] = std::array::from_fn(|c| f32::from(px[c]) / 255.0);
-                let out = op.blend(s, d);
+                let factor = cov * alpha;
+                let src = source
+                    .sample(usize_to_f64(px_x) + 0.5, usize_to_f64(py) + 0.5)
+                    .map(|ch| ch * factor);
+                let offset = (py * self.width + px_x) * 4;
+                let px = &mut self.pixels[offset..offset + 4];
+                let dst: [f32; 4] = std::array::from_fn(|ch| f32::from(px[ch]) / 255.0);
+                let out = op.blend(src, dst);
                 for (slot, value) in px.iter_mut().zip(out) {
-                    *slot = (value.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                    *slot = f32_to_u8(value.clamp(0.0, 1.0) * 255.0 + 0.5);
                 }
             }
         }
@@ -333,19 +382,19 @@ impl Target<'_> {
     pub(crate) fn erase(&mut self, mask: &Mask) {
         let (row_start, row_end, col_start, col_end, clip_mask) = clip_bounds(self.clip, mask);
         for row in row_start..row_end {
-            let y = mask.y + row;
+            let py = mask.y + row;
             for col in col_start..col_end {
-                let x = mask.x + col;
+                let px_x = mask.x + col;
                 let mut cov = mask.cov[row * mask.w + col];
                 if let Some(clip) = clip_mask {
-                    cov *= clip[y * self.width + x];
+                    cov *= clip[py * self.width + px_x];
                 }
                 if cov <= 0.0 {
                     continue;
                 }
-                let i = (y * self.width + x) * 4;
-                for slot in &mut self.pixels[i..i + 4] {
-                    *slot = (f32::from(*slot) * (1.0 - cov.min(1.0)) + 0.5) as u8;
+                let offset = (py * self.width + px_x) * 4;
+                for slot in &mut self.pixels[offset..offset + 4] {
+                    *slot = f32_to_u8(f32::from(*slot) * (1.0 - cov.min(1.0)) + 0.5);
                 }
             }
         }
@@ -382,7 +431,7 @@ mod tests {
             y1: 0.0,
             r1: 10.0,
         };
-        let t = ramp_position(kind, Point::new(5.0, 0.0)).unwrap();
-        assert!((t - 0.5).abs() < 1e-9);
+        let pos = ramp_position(kind, Point::new(5.0, 0.0)).unwrap();
+        assert!((pos - 0.5).abs() < 1e-9);
     }
 }

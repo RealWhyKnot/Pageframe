@@ -35,6 +35,7 @@ impl fmt::Debug for StyloData {
 impl Deref for StyloData {
     type Target = Option<ElementDataWrapper>;
     fn deref(&self) -> &Self::Target {
+        // SAFETY: Shared reference guarantees no concurrent mutation outside Stylo's exclusive-access phases.
         unsafe { &*self.inner.get() }
     }
 }
@@ -48,17 +49,18 @@ impl DerefMut for StyloData {
 impl StyloData {
     /// Whether element data has been initialized.
     pub fn has_data(&self) -> bool {
+        // SAFETY: Shared reference guarantees no concurrent mutation outside Stylo's exclusive-access phases.
         unsafe { &*self.inner.get() }.is_some()
     }
 
     /// Borrow the element data immutably, if present.
     pub fn get(&self) -> Option<ElementDataRef<'_>> {
-        self.as_ref().map(|w| w.borrow())
+        self.as_ref().map(|wrapper| wrapper.borrow())
     }
 
     /// Borrow the element data mutably, if present.
     pub fn get_mut(&mut self) -> Option<ElementDataMut<'_>> {
-        self.as_mut().map(|w| w.borrow_mut())
+        self.as_mut().map(|wrapper| wrapper.borrow_mut())
     }
 
     /// Initialize the element data ready for use (if it is not already initialized)
@@ -69,13 +71,9 @@ impl StyloData {
     }
 
     pub fn primary_styles(&self) -> Option<StyleDataRef<'_>> {
-        let stylo_element_data = self.get();
-        if stylo_element_data
-            .as_ref()
-            .and_then(|d| d.styles.get_primary())
-            .is_some()
-        {
-            Some(StyleDataRef(self.get().unwrap()))
+        let stylo_element_data = self.get()?;
+        if stylo_element_data.styles.get_primary().is_some() {
+            Some(StyleDataRef(stylo_element_data))
         } else {
             None
         }
@@ -88,8 +86,9 @@ impl StyloData {
 
     /// Get a mutable reference to the data
     pub unsafe fn unsafe_stylo_only_mut(&self) -> Option<ElementDataMut<'_>> {
+        // SAFETY: Caller guarantees exclusive access to this StyloData during Stylo traversal.
         let opt = unsafe { &mut *self.inner.get() };
-        opt.as_mut().map(|w| w.borrow_mut())
+        opt.as_mut().map(|wrapper| wrapper.borrow_mut())
     }
 
     /// Initialize the element data ready for use (if it is not already initialized)
@@ -98,13 +97,17 @@ impl StyloData {
     /// There must be no outstanding borrows to this container or anything contained within it
     /// when this method is called
     pub unsafe fn ensure_init(&self) -> ElementDataMut<'_> {
-        if !self.has_data() {
+        if self.has_data() {
+            // SAFETY: Caller guarantees no outstanding borrows to this container.
+            unsafe { self.unsafe_stylo_only_mut() }.expect("StyloData::has_data() was true")
+        } else {
+            // SAFETY: Caller guarantees no outstanding borrows to this container.
             unsafe { *self.inner.get() = Some(ElementDataWrapper::default()) };
-            let mut data_mut = unsafe { self.unsafe_stylo_only_mut() }.unwrap();
+            // SAFETY: Caller guarantees no outstanding borrows and `inner` was just initialized.
+            let mut data_mut =
+                unsafe { self.unsafe_stylo_only_mut() }.expect("StyloData was just initialized");
             data_mut.damage = ALL_DAMAGE;
             data_mut
-        } else {
-            unsafe { self.unsafe_stylo_only_mut() }.unwrap()
         }
     }
 
@@ -114,6 +117,7 @@ impl StyloData {
     /// There must be no outstanding borrows to this container or anything contained within it
     /// when this method is called
     pub unsafe fn clear(&self) {
+        // SAFETY: Caller guarantees no outstanding borrows to this container.
         unsafe { *self.inner.get() = None };
     }
 }
@@ -124,7 +128,10 @@ impl Deref for StyleDataRef<'_> {
     type Target = Arc<style::properties::ComputedValues>;
 
     fn deref(&self) -> &Self::Target {
-        self.0.styles.get_primary().unwrap()
+        self.0
+            .styles
+            .get_primary()
+            .expect("StyleDataRef is only constructed when primary styles exist")
     }
 }
 
@@ -137,6 +144,10 @@ impl Deref for ComputedStyleRef<'_> {
     type Target = style::properties::ComputedValues;
 
     fn deref(&self) -> &Self::Target {
-        self.0.0.styles.get_primary().unwrap()
+        self.0
+            .0
+            .styles
+            .get_primary()
+            .expect("ComputedStyleRef wraps StyleDataRef with primary styles")
     }
 }

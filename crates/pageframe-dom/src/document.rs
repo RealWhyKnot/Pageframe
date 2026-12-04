@@ -138,6 +138,7 @@ pub(crate) fn init_stylo_prefs() {
 const QUIRKS_CSS: &str = include_str!("../assets/quirks.css");
 
 impl UserAgentStylesheet {
+    #[must_use]
     pub fn parse(css: &str) -> Self {
         // Pref-gated UA declarations must be enabled before parsing.
         init_stylo_prefs();
@@ -170,6 +171,7 @@ impl UserAgentStylesheet {
         SHEET.clone()
     }
 
+    #[must_use]
     pub fn sheet(&self) -> &DocumentStyleSheet {
         &self.0
     }
@@ -184,7 +186,7 @@ pub enum DocGuard<'a> {
 
 impl Deref for DocGuard<'_> {
     type Target = BaseDocument;
-    #[inline(always)]
+    #[inline]
     fn deref(&self) -> &Self::Target {
         match self {
             Self::Ref(base_document) => base_document,
@@ -204,7 +206,7 @@ pub enum DocGuardMut<'a> {
 
 impl Deref for DocGuardMut<'_> {
     type Target = BaseDocument;
-    #[inline(always)]
+    #[inline]
     fn deref(&self) -> &Self::Target {
         match self {
             Self::Ref(base_document) => base_document,
@@ -216,7 +218,7 @@ impl Deref for DocGuardMut<'_> {
 }
 
 impl DerefMut for DocGuardMut<'_> {
-    #[inline(always)]
+    #[inline]
     fn deref_mut(&mut self) -> &mut Self::Target {
         match self {
             Self::Ref(base_document) => base_document,
@@ -236,8 +238,8 @@ pub trait Document: Any + 'static {
     /// Update the [`Document`] in response to a [`UiEvent`] (click, keypress, etc)
     fn handle_ui_event(&mut self, event: UiEvent) {
         let mut doc = self.inner_mut();
-        let mut driver = EventDriver::new(&mut *doc, NoopEventHandler);
-        driver.handle_ui_event(event);
+        EventDriver::new(&mut *doc, NoopEventHandler).handle_ui_event(event);
+        drop(doc);
     }
 
     /// Poll any pending async operations, and flush changes to the underlying [`BaseDocument`]
@@ -292,6 +294,10 @@ pub enum DocumentEvent {
     },
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "core document state flags accessed directly across pageframe-dom modules"
+)]
 pub struct BaseDocument {
     pub in_quirks_mode: bool,
     /// ID of the document
@@ -438,7 +444,7 @@ pub struct BaseDocument {
 
     /// Tracks in-flight image requests. When an image is being fetched, additional
     /// requests for the same URL are queued here instead of starting new fetches.
-    /// Value is a list of (node_id, image_type) pairs waiting for the image.
+    /// Value is a list of (`node_id`, `image_type`) pairs waiting for the image.
     pub(crate) pending_images: HashMap<String, Vec<(NodeId, ImageType)>>,
 
     /// Nodes whose `background-image`/`mask-image`/`border-image-source` layers need flushing to
@@ -489,71 +495,90 @@ pub(crate) struct DocumentScratch {
     pub(crate) keyed_children: Vec<((i32, i32), NodeId)>,
 }
 
+static NEXT_DOCUMENT_ID: AtomicUsize = AtomicUsize::new(1);
+
+fn resolve_font_context(font_ctx: Option<FontContext>) -> Arc<Mutex<FontContext>> {
+    let font_ctx = font_ctx.map_or_else(
+        || {
+            use parley::fontique::{Collection, CollectionOptions, SourceCache};
+            let mut font_ctx = FontContext {
+                source_cache: SourceCache::new_shared(),
+                collection: Collection::new(CollectionOptions {
+                    shared: false,
+                    system_fonts: cfg!(all(feature = "system-fonts", not(target_arch = "wasm32"))),
+                }),
+            };
+            crate::script_fallback::prefer_browser_script_fallbacks(&mut font_ctx.collection);
+            font_ctx
+        },
+        |mut font_ctx| {
+            font_ctx.source_cache.make_shared();
+            // font_ctx.collection.make_shared();
+            font_ctx
+        },
+    );
+    Arc::new(Mutex::new(font_ctx))
+}
+
+struct ResolvedProviders {
+    base_url: DocumentUrl,
+    local_files: Arc<AtomicBool>,
+    net: Arc<dyn NetProvider>,
+    navigation: Arc<dyn NavigationProvider>,
+    shell: Arc<dyn ShellProvider>,
+    html_parser: Arc<dyn HtmlParserProvider>,
+}
+
+fn resolve_providers(config: &mut DocumentConfig) -> ResolvedProviders {
+    let base_url = config
+        .base_url
+        .take()
+        .and_then(|url| DocumentUrl::from_str(&url).ok())
+        .unwrap_or_default();
+    let local_files = Arc::new(AtomicBool::new(may_read_local_files(&base_url)));
+    let net = LocalFileGate::wrap(
+        config
+            .net_provider
+            .take()
+            .unwrap_or_else(|| Arc::new(DummyNetProvider)),
+        &local_files,
+    );
+    let navigation = config
+        .navigation_provider
+        .take()
+        .unwrap_or_else(|| Arc::new(DummyNavigationProvider));
+    let shell = config
+        .shell_provider
+        .take()
+        .unwrap_or_else(|| Arc::new(DummyShellProvider));
+    let html_parser = config
+        .html_parser_provider
+        .take()
+        .unwrap_or_else(|| Arc::new(DummyHtmlParserProvider));
+    ResolvedProviders {
+        base_url,
+        local_files,
+        net,
+        navigation,
+        shell,
+        html_parser,
+    }
+}
+
 impl BaseDocument {
     /// Create a new (empty) [`BaseDocument`] with the specified configuration
-    pub fn new(config: DocumentConfig) -> Self {
+    pub fn new(mut config: DocumentConfig) -> Self {
         init_stylo_prefs();
 
-        static ID_GENERATOR: AtomicUsize = AtomicUsize::new(1);
-
-        let id = ID_GENERATOR.fetch_add(1, Ordering::SeqCst);
-
-        let font_ctx = config
-            .font_ctx
-            .map(|mut font_ctx| {
-                font_ctx.source_cache.make_shared();
-                // font_ctx.collection.make_shared();
-                font_ctx
-            })
-            .unwrap_or_else(|| {
-                use parley::fontique::{Collection, CollectionOptions, SourceCache};
-                let mut font_ctx = FontContext {
-                    source_cache: SourceCache::new_shared(),
-                    collection: Collection::new(CollectionOptions {
-                        shared: false,
-                        system_fonts: cfg!(all(
-                            feature = "system-fonts",
-                            not(target_arch = "wasm32")
-                        )),
-                    }),
-                };
-                crate::script_fallback::prefer_browser_script_fallbacks(&mut font_ctx.collection);
-                font_ctx
-            });
-        let font_ctx = Arc::new(Mutex::new(font_ctx));
-
-        let viewport = config.viewport.unwrap_or_default();
-        let media_type = config.media_type.unwrap_or_else(MediaType::screen);
-        let device = make_device(&viewport, media_type.clone(), font_ctx.clone());
+        let id = NEXT_DOCUMENT_ID.fetch_add(1, Ordering::SeqCst);
+        let font_ctx = resolve_font_context(config.font_ctx.take());
+        let viewport = config.viewport.take().unwrap_or_default();
+        let media_type = config.media_type.take().unwrap_or_else(MediaType::screen);
+        let device = make_device(&viewport, media_type.clone(), Arc::clone(&font_ctx));
         let stylist = Stylist::new(device, QuirksMode::NoQuirks);
-        let snapshots = SnapshotMap::new();
         let mut nodes = Box::new(NodeTree::new());
         nodes.set_device_scale(viewport.scale());
-        let guard = SharedRwLock::new();
-        let nodes_to_id = HashMap::new();
-
-        let base_url = config
-            .base_url
-            .and_then(|url| DocumentUrl::from_str(&url).ok())
-            .unwrap_or_default();
-
-        let local_files = Arc::new(AtomicBool::new(may_read_local_files(&base_url)));
-        let net_provider = LocalFileGate::wrap(
-            config
-                .net_provider
-                .unwrap_or_else(|| Arc::new(DummyNetProvider)),
-            &local_files,
-        );
-        let navigation_provider = config
-            .navigation_provider
-            .unwrap_or_else(|| Arc::new(DummyNavigationProvider));
-        let shell_provider = config
-            .shell_provider
-            .unwrap_or_else(|| Arc::new(DummyShellProvider));
-        let html_parser_provider = config
-            .html_parser_provider
-            .unwrap_or_else(|| Arc::new(DummyHtmlParserProvider));
-
+        let providers = resolve_providers(&mut config);
         let (tx, rx) = channel();
 
         let mut doc = Self {
@@ -561,14 +586,13 @@ impl BaseDocument {
             id,
             tx,
             rx: Some(rx),
-
-            guard,
+            guard: SharedRwLock::new(),
             nodes,
             root_node_id: NodeId::default(),
             stylist,
             animations: DocumentAnimationSet::default(),
-            snapshots,
-            nodes_to_id,
+            snapshots: SnapshotMap::new(),
+            nodes_to_id: HashMap::new(),
             generated_content: HashMap::new(),
             viewport,
             media_type,
@@ -577,14 +601,13 @@ impl BaseDocument {
             incremental_layout: config.incremental.unwrap_or(true),
             subdocument_depth: config.subdocument_depth,
             devtool_settings: DevtoolSettings::default(),
-            url: base_url,
+            url: providers.base_url,
             nodes_to_stylesheet: BTreeMap::new(),
             stylesheet_generation: 0,
             font_ctx,
             #[cfg(feature = "parallel-construct")]
             thread_font_contexts: ThreadLocal::new(),
             layout_ctx: parley::LayoutContext::new(),
-
             hover_node_id: None,
             hover_hit_node_id: None,
             hover_node_is_text: false,
@@ -600,12 +623,10 @@ impl BaseDocument {
             has_canvas: false,
             sub_document_nodes: HashSet::new(),
             iframe_loads: HashMap::new(),
-
             #[cfg(feature = "custom-widget")]
             custom_widget_nodes: HashSet::new(),
             #[cfg(feature = "custom-widget")]
             pending_resource_deallocations: Vec::new(),
-
             changed_nodes: HashSet::new(),
             deferred_construction_nodes: Vec::new(),
             image_cache: HashMap::new(),
@@ -614,12 +635,12 @@ impl BaseDocument {
             pending_placeholder_hosts: Vec::new(),
             pending_critical_resources: HashSet::new(),
             page_hidden: false,
-            local_files,
+            local_files: providers.local_files,
             controls_to_form: HashMap::new(),
-            net_provider,
-            navigation_provider,
-            shell_provider,
-            html_parser_provider,
+            net_provider: providers.net,
+            navigation_provider: providers.navigation,
+            shell_provider: providers.shell,
+            html_parser_provider: providers.html_parser,
             abort_signal: config.abort_signal,
             #[cfg(feature = "devtools")]
             devtools_provider: config.devtools_provider,
@@ -638,12 +659,17 @@ impl BaseDocument {
             scratch: DocumentScratch::default(),
         };
 
-        // Initialise document with root Document node
-        doc.root_node_id = doc.create_node(NodeData::Document(Box::default()));
-        doc.root_node_mut().flags.insert(NodeFlags::IS_IN_DOCUMENT);
+        doc.init_root_node(config.ua_stylesheets);
+        doc
+    }
 
-        for sheet in config.ua_stylesheets {
-            doc.add_user_agent_stylesheet(sheet);
+    fn init_root_node(&mut self, ua_stylesheets: Vec<UserAgentStylesheet>) {
+        // Initialise document with root Document node
+        self.root_node_id = self.create_node(NodeData::Document(Box::default()));
+        self.root_node_mut().flags.insert(NodeFlags::IS_IN_DOCUMENT);
+
+        for sheet in ua_stylesheets {
+            self.add_user_agent_stylesheet(sheet);
         }
 
         // Stylo data on the root node container is needed to render the node
@@ -656,10 +682,8 @@ impl BaseDocument {
             },
             ..Default::default()
         };
-        let stylo_data = doc.root_node_mut().stylo_element_data_mut();
+        let stylo_data = self.root_node_mut().stylo_element_data_mut();
         *stylo_data.ensure_init_mut() = stylo_element_data;
-
-        doc
     }
 
     /// Set the Document's networking provider
@@ -718,7 +742,7 @@ impl BaseDocument {
 
     /// Set base url for resolving linked resources (stylesheets, images, fonts, etc)
     pub fn set_base_url(&mut self, url: &str) {
-        self.url = DocumentUrl::from(Url::parse(url).unwrap());
+        self.url = DocumentUrl::from(Url::parse(url).expect("base URL must be valid"));
         self.local_files
             .store(may_read_local_files(&self.url), Ordering::Release);
     }
@@ -755,11 +779,11 @@ impl BaseDocument {
             let rel = data.attr(local_name!("rel"))?;
             if !rel
                 .split_ascii_whitespace()
-                .any(|v| v.eq_ignore_ascii_case("icon"))
+                .any(|token| token.eq_ignore_ascii_case("icon"))
             {
                 return None;
             }
-            data.attr(local_name!("href")).map(|s| s.to_string())
+            data.attr(local_name!("href")).map(str::to_string)
         })
     }
 
@@ -776,7 +800,7 @@ impl BaseDocument {
             .or(self.try_root_element().map(|el| el.id))
     }
 
-    pub fn mutate<'doc>(&'doc mut self) -> DocumentMutator<'doc> {
+    pub fn mutate(&mut self) -> DocumentMutator<'_> {
         DocumentMutator::new(self)
     }
 
@@ -785,7 +809,7 @@ impl BaseDocument {
         event: &mut DomEvent,
         dispatch_event: F,
     ) {
-        handle_dom_event(self, event, dispatch_event)
+        handle_dom_event(self, event, dispatch_event);
     }
 
     pub fn as_any_mut(&mut self) -> &mut dyn Any {
@@ -801,33 +825,29 @@ impl BaseDocument {
     pub fn label_bound_input_element(&self, label_node_id: NodeId) -> Option<&Node> {
         let label_element = self.nodes[label_node_id].element_data()?;
         if let Some(target_element_dom_id) = label_element.attr(local_name!("for")) {
-            TreeTraverser::new(self)
-                .filter_map(|id| {
-                    let node = self.get_node(id)?;
-                    let element_data = node.element_data()?;
-                    if element_data.name.local != local_name!("input") {
-                        return None;
-                    }
-                    let id = element_data.id.as_ref()?;
-                    if *id == *target_element_dom_id {
-                        Some(node)
-                    } else {
-                        None
-                    }
-                })
-                .next()
+            TreeTraverser::new(self).find_map(|id| {
+                let node = self.get_node(id)?;
+                let element_data = node.element_data()?;
+                if element_data.name.local != local_name!("input") {
+                    return None;
+                }
+                let id = element_data.id.as_ref()?;
+                if *id == *target_element_dom_id {
+                    Some(node)
+                } else {
+                    None
+                }
+            })
         } else {
-            TreeTraverser::new_with_root(self, label_node_id)
-                .filter_map(|child_id| {
-                    let node = self.get_node(child_id)?;
-                    let element_data = node.element_data()?;
-                    if element_data.name.local == local_name!("input") {
-                        Some(node)
-                    } else {
-                        None
-                    }
-                })
-                .next()
+            TreeTraverser::new_with_root(self, label_node_id).find_map(|child_id| {
+                let node = self.get_node(child_id)?;
+                let element_data = node.element_data()?;
+                if element_data.name.local == local_name!("input") {
+                    Some(node)
+                } else {
+                    None
+                }
+            })
         }
     }
 
@@ -841,21 +861,25 @@ impl BaseDocument {
         checked
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "preserving public BaseDocument::toggle_radio signature"
+    )]
     pub fn toggle_radio(&mut self, radio_set_name: String, target_radio_id: NodeId) {
         let radio_ids: Vec<NodeId> = self
             .nodes
             .iter()
-            .filter_map(|(i, node)| {
+            .filter_map(|(node_id, node)| {
                 let el = node.data.downcast_element()?;
                 (el.attr(local_name!("name")) == Some(&radio_set_name)
                     && el.checkbox_input_checked().is_some())
-                .then_some(i)
+                .then_some(node_id)
             })
             .collect();
 
-        for i in radio_ids {
-            let checked = i == target_radio_id;
-            self.snapshot_node_and(i, ElementState::CHECKED, |node| {
+        for node_id in radio_ids {
+            let checked = node_id == target_radio_id;
+            self.snapshot_node_and(node_id, ElementState::CHECKED, |node| {
                 if let Some(el) = node.element_data_mut() {
                     el.set_checkbox_input_checked(checked);
                 }
@@ -892,12 +916,10 @@ impl BaseDocument {
 
     pub fn set_style_property(&mut self, node_id: NodeId, name: &str, value: &str) {
         let node = &mut self.nodes[node_id];
-        let did_change = node.element_data_mut().unwrap().set_style_property(
-            name,
-            value,
-            &self.guard,
-            self.url.url_extra_data(),
-        );
+        let did_change = node
+            .element_data_mut()
+            .expect("node must be an element")
+            .set_style_property(name, value, &self.guard, self.url.url_extra_data());
         if did_change {
             node.set_restyle_hint(RestyleHint::RESTYLE_STYLE_ATTRIBUTE);
         }
@@ -905,11 +927,10 @@ impl BaseDocument {
 
     pub fn remove_style_property(&mut self, node_id: NodeId, name: &str) {
         let node = &mut self.nodes[node_id];
-        let did_change = node.element_data_mut().unwrap().remove_style_property(
-            name,
-            &self.guard,
-            self.url.url_extra_data(),
-        );
+        let did_change = node
+            .element_data_mut()
+            .expect("node must be an element")
+            .remove_style_property(name, &self.guard, self.url.url_extra_data());
         if did_change {
             node.set_restyle_hint(RestyleHint::RESTYLE_STYLE_ATTRIBUTE);
         }
@@ -922,7 +943,7 @@ impl BaseDocument {
     pub fn set_sub_document(&mut self, node_id: NodeId, sub_document: Box<dyn Document>) {
         self.nodes[node_id]
             .element_data_mut()
-            .unwrap()
+            .expect("node must be an element")
             .set_sub_document(sub_document);
         self.sub_document_nodes.insert(node_id);
     }
@@ -930,7 +951,7 @@ impl BaseDocument {
     pub fn remove_sub_document(&mut self, node_id: NodeId) {
         self.nodes[node_id]
             .element_data_mut()
-            .unwrap()
+            .expect("node must be an element")
             .remove_sub_document();
         self.sub_document_nodes.remove(&node_id);
         if let Some(load) = self.iframe_loads.remove(&node_id) {
@@ -977,7 +998,7 @@ impl BaseDocument {
     pub fn set_custom_widget(&mut self, node_id: NodeId, widget: Box<dyn crate::Widget>) {
         self.nodes[node_id]
             .element_data_mut()
-            .unwrap()
+            .expect("node must be an element")
             .set_custom_widget(widget);
         self.custom_widget_nodes.insert(node_id);
     }
@@ -986,7 +1007,7 @@ impl BaseDocument {
     pub fn remove_custom_widget(&mut self, node_id: NodeId) {
         let resources_to_deallocate = self.nodes[node_id]
             .element_data_mut()
-            .unwrap()
+            .expect("node must be an element")
             .remove_custom_widget();
         self.pending_resource_deallocations
             .extend_from_slice(&resources_to_deallocate);
@@ -1008,13 +1029,13 @@ impl BaseDocument {
     pub fn root_element(&self) -> &Node {
         TDocument::as_node(&self.root_node())
             .first_element_child()
-            .unwrap()
+            .expect("document must have a root element")
             .as_element()
-            .unwrap()
+            .expect("root child must be an element")
     }
 
     pub fn create_node(&mut self, node_data: NodeData) -> NodeId {
-        let tree_ptr = self.nodes.as_mut() as *mut NodeTree;
+        let tree_ptr = std::ptr::from_mut::<NodeTree>(self.nodes.as_mut());
         let guard = self.guard.clone();
 
         let id = self
@@ -1028,7 +1049,7 @@ impl BaseDocument {
 
     /// Remove a node from the node tree, clearing any interaction state
     /// (hover/active/focus/mousedown/selection/drag/scrollbar) that references
-    /// it so that stale NodeIds are never dereferenced after the slot is freed.
+    /// it so that stale `NodeIds` are never dereferenced after the slot is freed.
     pub(crate) fn remove_node_from_tree(&mut self, node_id: NodeId) -> Option<Node> {
         self.clear_interaction_state_for_removed_node(node_id);
         #[cfg(feature = "custom-widget")]
@@ -1036,7 +1057,7 @@ impl BaseDocument {
             let resources = self
                 .get_node_mut(node_id)
                 .and_then(|node| node.element_data_mut())
-                .map(|element| element.remove_custom_widget());
+                .map(ElementData::remove_custom_widget);
             if let Some(resources) = resources {
                 self.pending_resource_deallocations
                     .extend_from_slice(&resources);
@@ -1066,7 +1087,7 @@ impl BaseDocument {
     /// the document, running the usual teardown steps. `node_id` must still be
     /// present in the slab.
     ///
-    /// This matches browser semantics (WebKit `hoveredElementDidDetach` /
+    /// This matches browser semantics (`WebKit` `hoveredElementDidDetach` /
     /// `elementInActiveChainDidDetach`, Blink `HoveredElementDetached` /
     /// `ActiveChainNodeDetached`):
     /// - Hover and active retarget to the nearest surviving element ancestor
@@ -1075,7 +1096,7 @@ impl BaseDocument {
     ///   styling), and the subsequent hover diff can unset exactly the right
     ///   bits. Hover is then re-resolved against the pointer position by
     ///   [`Self::refresh_hover`] at the end of the next resolve pass (the
-    ///   analogue of WebKit's "fake mouse move"), which corrects the bridge
+    ///   analogue of `WebKit`'s "fake mouse move"), which corrects the bridge
     ///   value. That matters when the removed node overflowed its ancestor's
     ///   box and the pointer was outside the ancestor.
     /// - Focus resets to the body (encoded as `None`), running blur
@@ -1097,7 +1118,7 @@ impl BaseDocument {
             self.active_node_id = self.nearest_surviving_element_ancestor(node_id);
         }
         if self.focus_node_id == Some(node_id) {
-            let shell_provider = self.shell_provider.clone();
+            let shell_provider = Arc::clone(&self.shell_provider);
             self.nodes[node_id].blur(shell_provider);
             // Nothing on the chain contains the focus anymore. Only the surviving
             // ancestors need a snapshot for restyling: nodes in the removed subtree had
@@ -1108,7 +1129,7 @@ impl BaseDocument {
                 maybe_id = node.parent;
                 if node.flags.is_in_document() {
                     self.snapshot_node_and(id, ElementState::FOCUS_WITHIN, |node| {
-                        node.remove_focus_within()
+                        node.remove_focus_within();
                     });
                 } else {
                     self.nodes[id].remove_focus_within();
@@ -1288,30 +1309,27 @@ impl BaseDocument {
                 continue;
             };
 
-            if element.name.local == local_name!("link") {
-                if let Some(href) = element.attr(local_name!("href")) {
-                    // println!("Node {node_id} {href} {href_to_reload} {} {}", resolved_href.as_str(), resolved_href.as_str() == url_to_reload);
-                    if href == href_to_reload
-                        && let Some(resolved_href) = self.resolve_url(href)
-                    {
-                        self.net_provider.fetch(
-                            self.id(),
-                            self.build_request(resolved_href.clone()),
-                            ResourceHandler::boxed(
-                                self.tx.clone(),
-                                self.id,
-                                Some(node_id),
-                                self.shell_provider.clone(),
-                                StylesheetHandler {
-                                    source_url: resolved_href,
-                                    guard: self.guard.clone(),
-                                    net_provider: self.net_provider.clone(),
-                                    abort_signal: self.abort_signal.clone(),
-                                },
-                            ),
-                        );
-                    }
-                }
+            if element.name.local == local_name!("link")
+                && let Some(href) = element.attr(local_name!("href"))
+                && href == href_to_reload
+                && let Some(resolved_href) = self.resolve_url(href)
+            {
+                self.net_provider.fetch(
+                    self.id(),
+                    self.build_request(resolved_href.clone()),
+                    ResourceHandler::boxed(
+                        self.tx.clone(),
+                        self.id,
+                        Some(node_id),
+                        Arc::clone(&self.shell_provider),
+                        StylesheetHandler {
+                            source_url: resolved_href,
+                            guard: self.guard.clone(),
+                            net_provider: Arc::clone(&self.net_provider),
+                            abort_signal: self.abort_signal.clone(),
+                        },
+                    ),
+                );
             }
         }
     }
@@ -1348,7 +1366,10 @@ impl BaseDocument {
     }
 
     pub fn remove_user_agent_stylesheet(&mut self, sheet: &UserAgentStylesheet) {
-        if self.useragent_stylesheets().any(|s| *s == sheet.0) {
+        if self
+            .useragent_stylesheets()
+            .any(|existing| *existing == sheet.0)
+        {
             self.stylist
                 .remove_stylesheet(sheet.0.clone(), &self.guard.read());
         }
@@ -1368,12 +1389,15 @@ impl BaseDocument {
     /// Iterate over the user-agent stylesheets currently associated with this document
     pub fn useragent_stylesheets(&self) -> impl Iterator<Item = &DocumentStyleSheet> {
         (0..self.stylist.sheet_count(Origin::UserAgent))
-            .filter_map(|i| self.stylist.sheet_at(Origin::UserAgent, i))
+            .filter_map(|idx| self.stylist.sheet_at(Origin::UserAgent, idx))
     }
 
     /// Append a user-agent stylesheet. Adding a sheet that is already present is a no-op.
     pub fn add_user_agent_stylesheet(&mut self, sheet: UserAgentStylesheet) {
-        if self.useragent_stylesheets().any(|s| *s == sheet.0) {
+        if self
+            .useragent_stylesheets()
+            .any(|existing| *existing == sheet.0)
+        {
             return;
         }
         self.stylist.append_stylesheet(sheet.0, &self.guard.read());
@@ -1389,8 +1413,8 @@ impl BaseDocument {
             Some(&StylesheetLoader {
                 tx: self.tx.clone(),
                 doc_id: self.id,
-                net_provider: self.net_provider.clone(),
-                shell_provider: self.shell_provider.clone(),
+                net_provider: Arc::clone(&self.net_provider),
+                shell_provider: Arc::clone(&self.shell_provider),
                 abort_signal: self.abort_signal.clone(),
                 import_depth: 0,
             }),
@@ -1413,23 +1437,27 @@ impl BaseDocument {
         self.stylesheet_generation += 1;
 
         if let Some(old) = old {
-            self.stylist.remove_stylesheet(old, &self.guard.read())
+            self.stylist.remove_stylesheet(old, &self.guard.read());
         }
 
         // Fetch @font-face fonts
         crate::net::fetch_font_face(
-            self.tx.clone(),
-            self.id,
-            Some(node_id),
+            &crate::net::FontFaceFetchCtx {
+                tx: &self.tx,
+                doc_id: self.id,
+                node_id: Some(node_id),
+                network_provider: &self.net_provider,
+                shell_provider: &self.shell_provider,
+                abort_signal: self.abort_signal.as_ref(),
+            },
             &stylesheet.0,
-            &self.net_provider,
-            &self.shell_provider,
             &self.guard.read(),
-            self.abort_signal.as_ref(),
         );
 
         // Store data on element
-        let element = &mut self.nodes[node_id].element_data_mut().unwrap();
+        let element = self.nodes[node_id]
+            .element_data_mut()
+            .expect("stylesheet node must be an element");
         element.special_data = SpecialElementData::Stylesheet(stylesheet.clone());
 
         // TODO: Nodes could potentially get reused so ordering by node_id might be wrong.
@@ -1444,17 +1472,17 @@ impl BaseDocument {
                 stylesheet,
                 insertion_point.clone(),
                 &self.guard.read(),
-            )
+            );
         } else {
             self.stylist
-                .append_stylesheet(stylesheet, &self.guard.read())
+                .append_stylesheet(stylesheet, &self.guard.read());
         }
     }
 
     pub fn handle_messages(&mut self) {
         // Remove event Reciever from the Document so that we can process events
         // without holding a borrow to the Document
-        let rx = self.rx.take().unwrap();
+        let rx = self.rx.take().expect("document event receiver missing");
 
         while let Ok(msg) = rx.try_recv() {
             self.handle_message(msg);
@@ -1465,7 +1493,7 @@ impl BaseDocument {
     }
 
     pub(crate) fn handle_style_image_messages(&mut self) {
-        let rx = self.rx.take().unwrap();
+        let rx = self.rx.take().expect("document event receiver missing");
         let mut deferred = Vec::new();
         while let Ok(msg) = rx.try_recv() {
             if is_style_image(&msg) {
@@ -1533,7 +1561,7 @@ impl BaseDocument {
 
         match resource {
             Resource::Css(css) => {
-                let node_id = res.node_id.unwrap();
+                let node_id = res.node_id.expect("CSS resource must have a node_id");
                 self.add_stylesheet_for_node(css, node_id);
             }
             Resource::ImportedCss(import_rule, sheet) => {
@@ -1552,7 +1580,7 @@ impl BaseDocument {
                     return;
                 };
 
-                self.apply_loaded_image(url, image);
+                self.apply_loaded_image(url, &image);
             }
             #[cfg(feature = "svg")]
             Resource::Svg(_kind, svg) => {
@@ -1563,7 +1591,7 @@ impl BaseDocument {
                     return;
                 };
 
-                self.apply_loaded_image(url, image);
+                self.apply_loaded_image(url, &image);
             }
             Resource::DocumentSrc(html) => {
                 let Some(node_id) = res.node_id else {
@@ -1572,43 +1600,7 @@ impl BaseDocument {
                 self.apply_iframe_html(node_id, res.request_id, res.resolved_url, &html);
             }
             Resource::Font(bytes, overrides) => {
-                let font = Blob::new(Arc::new(bytes));
-
-                // Build a `FontInfoOverride` from the `@font-face` descriptors
-                // captured during stylesheet parsing. Without this, parley
-                // reads the family name from the TTF's own metadata, which
-                // means CSS `font-family: 'Avenir Book'` won't match a font
-                // file that internally identifies as `Avenir 45 Book`.
-                let weight_override = overrides.weight.map(parley::fontique::FontWeight::new);
-                let info_override = parley::fontique::FontInfoOverride {
-                    family_name: overrides.family_name.as_deref(),
-                    weight: weight_override,
-                    style: overrides.style,
-                    ..Default::default()
-                };
-
-                // TODO: Investigate eliminating double-box
-                let mut global_font_ctx = self.font_ctx.lock().unwrap();
-                global_font_ctx
-                    .collection
-                    .register_fonts(font.clone(), Some(info_override));
-
-                #[cfg(feature = "parallel-construct")]
-                {
-                    rayon::broadcast(|_ctx| {
-                        let mut font_ctx = self
-                            .thread_font_contexts
-                            .get_or(|| RefCell::new(Box::new(global_font_ctx.clone())))
-                            .borrow_mut();
-                        font_ctx
-                            .collection
-                            .register_fonts(font.clone(), Some(info_override));
-                    });
-                }
-                drop(global_font_ctx);
-
-                // TODO: see if we can only invalidate if resolved fonts may have changed
-                self.invalidate_inline_contexts();
+                self.register_loaded_font(bytes, &overrides);
             }
             Resource::None => {
                 // Do nothing
@@ -1616,9 +1608,58 @@ impl BaseDocument {
         }
     }
 
+    fn register_loaded_font(
+        &mut self,
+        bytes: pageframe_traits::net::Bytes,
+        overrides: &crate::net::FontFaceOverrides,
+    ) {
+        let font = Blob::new(Arc::new(bytes));
+
+        // Build a `FontInfoOverride` from the `@font-face` descriptors
+        // captured during stylesheet parsing. Without this, parley
+        // reads the family name from the TTF's own metadata, which
+        // means CSS `font-family: 'Avenir Book'` won't match a font
+        // file that internally identifies as `Avenir 45 Book`.
+        let weight_override = overrides.weight.map(parley::fontique::FontWeight::new);
+        let info_override = parley::fontique::FontInfoOverride {
+            family_name: overrides.family_name.as_deref(),
+            weight: weight_override,
+            style: overrides.style,
+            ..Default::default()
+        };
+
+        // TODO: Investigate eliminating double-box
+        let mut global_font_ctx = self.font_ctx.lock().expect("font_ctx mutex poisoned");
+        #[cfg(feature = "parallel-construct")]
+        {
+            global_font_ctx
+                .collection
+                .register_fonts(font.clone(), Some(info_override));
+            rayon::broadcast(|_ctx| {
+                let mut font_ctx = self
+                    .thread_font_contexts
+                    .get_or(|| RefCell::new(Box::new(global_font_ctx.clone())))
+                    .borrow_mut();
+                font_ctx
+                    .collection
+                    .register_fonts(font.clone(), Some(info_override));
+            });
+        }
+        #[cfg(not(feature = "parallel-construct"))]
+        {
+            global_font_ctx
+                .collection
+                .register_fonts(font, Some(info_override));
+        }
+        drop(global_font_ctx);
+
+        // TODO: see if we can only invalidate if resolved fonts may have changed
+        self.invalidate_inline_contexts();
+    }
+
     /// Cache a loaded image and apply it to all nodes waiting on it
     /// (`<img>` elements, `background-image` layers and `mask-image` layers).
-    fn apply_loaded_image(&mut self, url: &str, image: ImageData) {
+    fn apply_loaded_image(&mut self, url: &str, image: &ImageData) {
         // Get all nodes waiting for this image
         let waiting_nodes = self.pending_images.remove(url).unwrap_or_default();
 
@@ -1639,7 +1680,9 @@ impl BaseDocument {
 
             match image_type {
                 ImageType::Image => {
-                    let element = node.element_data_mut().unwrap();
+                    let element = node
+                        .element_data_mut()
+                        .expect("image node must be an element");
                     #[cfg(feature = "custom-widget")]
                     if element.custom_widget_data().is_some() {
                         continue;
@@ -1674,14 +1717,14 @@ impl BaseDocument {
     /// then-vs-now and invalidate the affected elements. `attr` is the attribute about to
     /// change; it is recorded as changed even if the element does not have it yet.
     pub fn snapshot_node(&mut self, node_id: NodeId, attr: &LocalName) {
-        self.snapshot_node_impl(node_id, Some(attr))
+        self.snapshot_node_impl(node_id, Some(attr));
     }
 
     /// Snapshot only the node's pre-change [`ElementState`] ahead of a state change
     /// (hover/focus/active/etc). Cheaper than [`Self::snapshot_node`] as it does not
     /// copy attributes or trigger attribute/class/id invalidation work.
     pub fn snapshot_node_state_only(&mut self, node_id: NodeId) {
-        self.snapshot_node_impl(node_id, None)
+        self.snapshot_node_impl(node_id, None);
     }
 
     fn snapshot_node_impl(&mut self, node_id: NodeId, changed_attr: Option<&LocalName>) {
@@ -1745,12 +1788,11 @@ impl BaseDocument {
 
             let mut changed_attrs: Vec<_> = attrs
                 .as_ref()
-                .map(|attrs| attrs.iter().map(|attr| attr.0.name.clone()).collect())
-                .unwrap_or_default();
-            if let Some(attr) = changed_attr {
-                if !changed_attrs.iter().any(|name| name.0 == *attr) {
-                    changed_attrs.push(GenericAtomIdent(attr.clone()));
-                }
+                .map_or_default(|attrs| attrs.iter().map(|attr| attr.0.name.clone()).collect());
+            if let Some(attr) = changed_attr
+                && !changed_attrs.iter().any(|name| name.0 == *attr)
+            {
+                changed_attrs.push(GenericAtomIdent(attr.clone()));
             }
 
             (attrs, changed_attrs)
@@ -1767,10 +1809,10 @@ impl BaseDocument {
                 snapshot.class_changed = true;
                 snapshot.id_changed = true;
                 snapshot.other_attributes_changed = true;
-            } else if let Some(attr) = changed_attr {
-                if !snapshot.changed_attrs.iter().any(|name| name.0 == *attr) {
-                    snapshot.changed_attrs.push(GenericAtomIdent(attr.clone()));
-                }
+            } else if let Some(attr) = changed_attr
+                && !snapshot.changed_attrs.iter().any(|name| name.0 == *attr)
+            {
+                snapshot.changed_attrs.push(GenericAtomIdent(attr.clone()));
             }
         } else {
             self.snapshots.insert(
@@ -1812,9 +1854,9 @@ impl BaseDocument {
     }
 
     // Takes (x, y) co-ordinates (relative to the )
-    pub fn hit(&self, x: f32, y: f32) -> Option<HitResult> {
-        self.select_popup_hit(x, y)
-            .or_else(|| self.hit_with_control(x, y).0)
+    pub fn hit(&self, pos_x: f32, pos_y: f32) -> Option<HitResult> {
+        self.select_popup_hit(pos_x, pos_y)
+            .or_else(|| self.hit_with_control(pos_x, pos_y).0)
     }
 
     /// The topmost element at viewport coordinates (x, y), or `None` if the point
@@ -1824,18 +1866,22 @@ impl BaseDocument {
     /// This implements the hit-testing semantics of `document.elementFromPoint()`.
     /// Hit testing consults layout, so [`resolve`](Self::resolve) should be called
     /// before this method to ensure layout is up to date.
-    pub fn element_from_point(&self, x: f32, y: f32) -> Option<NodeId> {
+    pub fn element_from_point(&self, pos_x: f32, pos_y: f32) -> Option<NodeId> {
         let viewport = self.viewport();
-        let scale = viewport.scale();
+        let scale = f64::from(viewport.scale());
         let (viewport_width, viewport_height) = (
-            viewport.window_size.0 as f32 / scale,
-            viewport.window_size.1 as f32 / scale,
+            f64::from(viewport.window_size.0) / scale,
+            f64::from(viewport.window_size.1) / scale,
         );
-        if x < 0.0 || y < 0.0 || x > viewport_width || y > viewport_height {
+        if pos_x < 0.0
+            || pos_y < 0.0
+            || f64::from(pos_x) > viewport_width
+            || f64::from(pos_y) > viewport_height
+        {
             return None;
         }
 
-        let Some(hit) = self.hit_with_control(x, y).0 else {
+        let Some(hit) = self.hit_with_control(pos_x, pos_y).0 else {
             // The point is within the viewport but over no box: the root element
             // (which covers the viewport in an HTML document) is the hit target
             return self.try_root_element().map(|root| root.id);
@@ -1859,18 +1905,15 @@ impl BaseDocument {
     /// by its ancestor elements (which is correct for non-overlapping content).
     /// As with [`element_from_point`](Self::element_from_point), layout should be
     /// resolved before calling this method.
-    pub fn elements_from_point(&self, x: f32, y: f32) -> Vec<NodeId> {
+    pub fn elements_from_point(&self, pos_x: f32, pos_y: f32) -> Vec<NodeId> {
         let mut element_ids = Vec::new();
-        let mut current = self.element_from_point(x, y);
+        let mut current = self.element_from_point(pos_x, pos_y);
         while let Some(node_id) = current {
             element_ids.push(node_id);
             current = self
                 .get_node(node_id)
                 .and_then(|node| node.parent)
-                .filter(|parent_id| {
-                    self.get_node(*parent_id)
-                        .is_some_and(|node| node.is_element())
-                });
+                .filter(|parent_id| self.get_node(*parent_id).is_some_and(Node::is_element));
         }
         element_ids
     }
@@ -1926,13 +1969,13 @@ impl BaseDocument {
     /// Clear the focussed node
     pub fn clear_focus(&mut self) {
         if let Some(id) = self.focus_node_id {
-            let shell_provider = self.shell_provider.clone();
+            let shell_provider = Arc::clone(&self.shell_provider);
             self.snapshot_node_and(id, ElementState::FOCUS | ElementState::FOCUSRING, |node| {
-                node.blur(shell_provider)
+                node.blur(shell_provider);
             });
-            for &ancestor in self.node_element_ancestors(id).iter() {
+            for &ancestor in &self.node_element_ancestors(id) {
                 self.snapshot_node_and(ancestor, ElementState::FOCUS_WITHIN, |node| {
-                    node.remove_focus_within()
+                    node.remove_focus_within();
                 });
             }
             self.focus_node_id = None;
@@ -1959,12 +2002,12 @@ impl BaseDocument {
         #[cfg(feature = "tracing")]
         tracing::info!("Focussed node {focus_node_id}");
 
-        let shell_provider = self.shell_provider.clone();
+        let shell_provider = Arc::clone(&self.shell_provider);
 
         // Remove focus from the old node
         if let Some(id) = self.focus_node_id {
             self.snapshot_node_and(id, ElementState::FOCUS | ElementState::FOCUSRING, |node| {
-                node.blur(shell_provider.clone())
+                node.blur(Arc::clone(&shell_provider));
             });
         }
 
@@ -1981,16 +2024,16 @@ impl BaseDocument {
         let same_count = old_node_path
             .iter()
             .zip(&new_node_path)
-            .take_while(|(o, n)| o == n)
+            .take_while(|(old, new)| old == new)
             .count();
         for &id in old_node_path.iter().skip(same_count) {
             self.snapshot_node_and(id, ElementState::FOCUS_WITHIN, |node| {
-                node.remove_focus_within()
+                node.remove_focus_within();
             });
         }
         for &id in new_node_path.iter().skip(same_count) {
             self.snapshot_node_and(id, ElementState::FOCUS_WITHIN, |node| {
-                node.add_focus_within()
+                node.add_focus_within();
             });
         }
 
@@ -2028,8 +2071,8 @@ impl BaseDocument {
         let active_node_id = Some(hover_node_id);
 
         let node_path = self.maybe_node_element_ancestors(active_node_id);
-        for &id in node_path.iter() {
-            self.snapshot_node_and(id, ElementState::ACTIVE, |node| node.active());
+        for &id in &node_path {
+            self.snapshot_node_and(id, ElementState::ACTIVE, Node::active);
         }
 
         self.active_node_id = active_node_id;
@@ -2043,8 +2086,8 @@ impl BaseDocument {
         };
 
         let node_path = self.maybe_node_element_ancestors(Some(active_node_id));
-        for &id in node_path.iter() {
-            self.snapshot_node_and(id, ElementState::ACTIVE, |node| node.unactive());
+        for &id in &node_path {
+            self.snapshot_node_and(id, ElementState::ACTIVE, Node::unactive);
         }
 
         true
@@ -2101,8 +2144,8 @@ impl BaseDocument {
 
     pub(crate) fn hit_with_control(
         &self,
-        x: f32,
-        y: f32,
+        pos_x: f32,
+        pos_y: f32,
     ) -> (Option<HitResult>, Option<crate::node::OverflowControl>) {
         if TDocument::as_node(&self.root_node())
             .first_element_child()
@@ -2114,27 +2157,28 @@ impl BaseDocument {
         }
         let mut control = None;
         if self.active_modal().is_some() {
-            let hit = self.hit_active_modal(x, y, &mut control);
+            let hit = self.hit_active_modal(pos_x, pos_y, &mut control);
             return (hit, control);
         }
-        let hit = self
-            .root_element()
-            .hit_inner(x, y, self.viewport().scale_f64(), &mut control);
+        let hit =
+            self.root_element()
+                .hit_inner(pos_x, pos_y, self.viewport().scale_f64(), &mut control);
         (hit, control)
     }
 
-    pub fn set_hover_to(&mut self, x: f32, y: f32) -> bool {
+    pub fn set_hover_to(&mut self, pos_x: f32, pos_y: f32) -> bool {
         // Record the pointer position in client (unscrolled) coordinates so
         // that `refresh_hover` can re-resolve hover state after layout or
         // scroll changes.
+        let scroll = self.viewport_scroll();
         self.last_client_pointer_position = Some(taffy::Point {
-            x: x - self.viewport_scroll().x as f32,
-            y: y - self.viewport_scroll().y as f32,
+            x: pos_x - scroll.x.to_f32().unwrap_or(0.0),
+            y: pos_y - scroll.y.to_f32().unwrap_or(0.0),
         });
 
-        let (hit, control) = match self.select_popup_hit(x, y) {
+        let (hit, control) = match self.select_popup_hit(pos_x, pos_y) {
             Some(hit) => (Some(hit), None),
-            None => self.hit_with_control(x, y),
+            None => self.hit_with_control(pos_x, pos_y),
         };
         self.hovered_resizer = control.and_then(crate::node::OverflowControl::resizer);
         let hovered_scrollbar = control.and_then(crate::node::OverflowControl::scrollbar);
@@ -2164,7 +2208,7 @@ impl BaseDocument {
         // reconstruction).
         let hit_node_id = hit.map(|hit| hit.node_id);
         let hover_node_id = hit_node_id.and_then(|id| self.nearest_non_anonymous_ancestor(id));
-        let new_is_text = hit.map(|hit| hit.is_text).unwrap_or(false);
+        let new_is_text = hit.is_some_and(|hit| hit.is_text);
 
         self.hover_hit_node_id = hit_node_id;
         self.hover_node_is_text = new_is_text;
@@ -2179,13 +2223,13 @@ impl BaseDocument {
         let same_count = old_node_path
             .iter()
             .zip(&new_node_path)
-            .take_while(|(o, n)| o == n)
+            .take_while(|(old, new)| old == new)
             .count();
         for &id in old_node_path.iter().skip(same_count) {
-            self.snapshot_node_and(id, ElementState::HOVER, |node| node.unhover());
+            self.snapshot_node_and(id, ElementState::HOVER, Node::unhover);
         }
         for &id in new_node_path.iter().skip(same_count) {
-            self.snapshot_node_and(id, ElementState::HOVER, |node| node.hover());
+            self.snapshot_node_and(id, ElementState::HOVER, Node::hover);
         }
 
         self.hover_node_id = hover_node_id;
@@ -2207,8 +2251,8 @@ impl BaseDocument {
         };
 
         let old_node_path = self.maybe_node_element_ancestors(Some(hover_node_id));
-        for &id in old_node_path.iter() {
-            self.snapshot_node_and(id, ElementState::HOVER, |node| node.unhover());
+        for &id in &old_node_path {
+            self.snapshot_node_and(id, ElementState::HOVER, Node::unhover);
         }
 
         self.hover_node_id = None;
@@ -2229,10 +2273,11 @@ impl BaseDocument {
         let Some(pos) = self.last_client_pointer_position else {
             return false;
         };
-        let x = pos.x + self.viewport_scroll().x as f32;
-        let y = pos.y + self.viewport_scroll().y as f32;
+        let scroll = self.viewport_scroll();
+        let doc_x = pos.x + scroll.x.to_f32().unwrap_or(0.0);
+        let doc_y = pos.y + scroll.y.to_f32().unwrap_or(0.0);
         let prev_hover = self.hover_state();
-        let changed = self.set_hover_to(x, y);
+        let changed = self.set_hover_to(doc_x, doc_y);
         if self.hover_state() != prev_hover {
             self.update_cursor();
         }
@@ -2368,11 +2413,11 @@ impl BaseDocument {
         let custom_widget_is_animating = false;
 
         self.has_canvas
-            | self.has_active_animations
-            | self.subdoc_is_animating
-            | custom_widget_is_animating
-            | (self.scroll_animation != ScrollAnimationState::None)
-            | self.scrollbars_animating()
+            || self.has_active_animations
+            || self.subdoc_is_animating
+            || custom_widget_is_animating
+            || (self.scroll_animation != ScrollAnimationState::None)
+            || self.scrollbars_animating()
     }
 
     /// Record pending [`DeviceChanges`] and request a redraw so that they are
@@ -2396,7 +2441,7 @@ impl BaseDocument {
         self.set_stylist_device(make_device(
             &self.viewport,
             self.media_type.clone(),
-            self.font_ctx.clone(),
+            Arc::clone(&self.font_ctx),
         ));
         self.clamp_viewport_scroll();
         self.nodes.set_device_scale(self.viewport.scale());
@@ -2415,10 +2460,10 @@ impl BaseDocument {
         // Color-scheme changes affect values that are resolved at cascade time
         // (`light-dark()`, system colors) without necessarily flipping any
         // media query result, so conservatively recascade the whole tree.
-        if changes.intersects(DeviceChanges::COLOR_SCHEME | DeviceChanges::SCALE) {
-            if let Some(root_id) = self.try_root_element().map(|el| el.id) {
-                self.nodes[root_id].set_restyle_hint(RestyleHint::recascade_subtree());
-            }
+        if changes.intersects(DeviceChanges::COLOR_SCHEME | DeviceChanges::SCALE)
+            && let Some(root_id) = self.try_root_element().map(|el| el.id)
+        {
+            self.nodes[root_id].set_restyle_hint(RestyleHint::recascade_subtree());
         }
     }
 
@@ -2530,7 +2575,7 @@ impl BaseDocument {
         // Return text cursor for text inputs
         if node
             .element_data()
-            .is_some_and(|e| e.text_input_data().is_some())
+            .is_some_and(|el| el.text_input_data().is_some())
         {
             return Some(CursorIcon::Text);
         }
@@ -2696,9 +2741,9 @@ impl BaseDocument {
         let (top, height) = self.inline_ruby_extent(node).unwrap_or((0.0, size.height));
 
         Some(BoundingRect {
-            x: snap_to_layout_unit(pos.x as f64 - self.viewport_scroll().x, scale),
+            x: snap_to_layout_unit(f64::from(pos.x) - self.viewport_scroll().x, scale),
             y: snap_to_layout_unit(f64::from(pos.y + top) - self.viewport_scroll().y, scale),
-            width: snap_to_layout_unit(size.width as f64, scale),
+            width: snap_to_layout_unit(f64::from(size.width), scale),
             height: snap_to_layout_unit(f64::from(height), scale),
         })
     }
@@ -2735,9 +2780,9 @@ impl BaseDocument {
             };
             let (top, height) = self.inline_ruby_extent(node).unwrap_or((0.0, size.height));
             return Some(BoundingRect {
-                x: pos.x as f64,
+                x: f64::from(pos.x),
                 y: f64::from(pos.y + top),
-                width: size.width as f64,
+                width: f64::from(size.width),
                 height: f64::from(height),
             });
         };
@@ -2752,21 +2797,21 @@ impl BaseDocument {
             .collect();
         let first = *rects.first()?;
         let bounds = rects.into_iter().reduce(BoundingRect::union)?;
-        let mut x = first.x;
-        let mut y = first.y;
+        let mut left = first.x;
+        let mut top = first.y;
 
         if let Some(parent) = node
             .offset_parent()
             .filter(|parent| !parent.is_static_body())
         {
             let origin = self.offset_parent_padding_origin(parent);
-            x -= f64::from(origin.x);
-            y -= f64::from(origin.y);
+            left -= f64::from(origin.x);
+            top -= f64::from(origin.y);
         }
 
         Some(BoundingRect {
-            x,
-            y,
+            x: left,
+            y: top,
             width: bounds.width,
             height: bounds.height,
         })
@@ -2776,22 +2821,21 @@ impl BaseDocument {
         let first = self
             .inline_fragment_boxes_mapped(parent.id, ScrollOffsets::Ignored)
             .and_then(|mut fragments| fragments.next());
-        let (origin, border) = match first {
-            Some((pos, _)) => (
+        let (origin, border) = if let Some((pos, _)) = first {
+            (
                 crate::util::Point { x: pos.x, y: pos.y },
                 taffy::Point { x: 0.0, y: 0.0 },
-            ),
-            None => {
-                let border = self.physical_unrounded_layout(parent.id).border;
-                let origin = self.first_fragment_origin(parent.id, ScrollOffsets::Ignored);
-                (
-                    origin,
-                    taffy::Point {
-                        x: border.left,
-                        y: border.top,
-                    },
-                )
-            }
+            )
+        } else {
+            let border = self.physical_unrounded_layout(parent.id).border;
+            let origin = self.first_fragment_origin(parent.id, ScrollOffsets::Ignored);
+            (
+                origin,
+                taffy::Point {
+                    x: border.left,
+                    y: border.top,
+                },
+            )
         };
         crate::util::Point {
             x: origin.x + border.x,
@@ -2802,22 +2846,22 @@ impl BaseDocument {
     fn column_offset_rect(&self, node: &Node, node_id: NodeId) -> BoundingRect {
         let (_, layout) = self.physical_unrounded_geometry(node_id, ScrollOffsets::Ignored);
         let origin = self.first_fragment_origin(node_id, ScrollOffsets::Ignored);
-        let mut x = f64::from(origin.x);
-        let mut y = f64::from(origin.y);
+        let mut left = f64::from(origin.x);
+        let mut top = f64::from(origin.y);
         if let Some(parent) = node
             .offset_parent()
             .filter(|parent| !parent.is_static_body())
         {
             let base = self.offset_parent_padding_origin(parent);
-            x -= f64::from(base.x);
-            y -= f64::from(base.y);
+            left -= f64::from(base.x);
+            top -= f64::from(base.y);
         }
-        let (top, height) = self
+        let (ruby_top, height) = self
             .inline_ruby_extent(node)
             .unwrap_or((0.0, layout.size.height));
         BoundingRect {
-            x,
-            y: y + f64::from(top),
+            x: left,
+            y: top + f64::from(ruby_top),
             width: f64::from(layout.size.width),
             height: f64::from(height),
         }
@@ -2856,13 +2900,15 @@ impl BaseDocument {
     pub(crate) fn primary_font_extent(&self, node: &Node) -> Option<crate::node::FontExtent> {
         let style = node.primary_styles()?;
         let font = style.get_font();
-        let mut font_ctx = self.font_ctx.lock().ok()?;
-        let metrics = crate::font_metrics::form_control_metrics(
-            &mut font_ctx,
-            font,
-            font.font_size.used_size.0.px(),
-            self.viewport().scale(),
-        )?;
+        let metrics = {
+            let mut font_ctx = self.font_ctx.lock().ok()?;
+            crate::font_metrics::form_control_metrics(
+                &mut font_ctx,
+                font,
+                font.font_size.used_size.0.px(),
+                self.viewport().scale(),
+            )?
+        };
         Some(crate::node::FontExtent {
             ascent: metrics.ascent,
             descent: metrics.descent,
@@ -2977,10 +3023,10 @@ impl BaseDocument {
             .element_data_mut()
             .and_then(|el| el.text_input_data_mut())
         {
-            let mut font_ctx = self.font_ctx.lock().unwrap();
-            let layout_ctx = &mut self.layout_ctx;
-            let driver = text_input.editor.driver(&mut font_ctx, layout_ctx);
-            cb(driver)
+            cb(text_input.editor.driver(
+                &mut self.font_ctx.lock().expect("font_ctx mutex poisoned"),
+                &mut self.layout_ctx,
+            ));
         }
     }
 
@@ -3014,62 +3060,73 @@ impl BaseDocument {
 
     // Text selection methods
 
-    /// Find the text position (inline_root_id, byte_offset) at a given point.
-    /// Uses hit() for proper coordinate transformation, then finds the inline root
+    /// Find the text position (`inline_root_id`, `byte_offset`) at a given point.
+    /// Uses `hit()` for proper coordinate transformation, then finds the inline root
     /// and byte offset.
-    pub fn find_text_position(&self, x: f32, y: f32) -> Option<(NodeId, usize)> {
-        let Some(hit) = self.hit(x, y) else {
+    pub fn find_text_position(&self, pos_x: f32, pos_y: f32) -> Option<(NodeId, usize)> {
+        let Some(hit) = self.hit(pos_x, pos_y) else {
             let root = self.try_root_element()?;
             let location = root.final_layout().location;
-            return self.nearest_text_position(root, x - location.x, y - location.y);
+            return self.nearest_text_position(root, pos_x - location.x, pos_y - location.y);
         };
         let hit_node = self.get_node(hit.node_id)?;
         let Some(inline_root) = hit_node.inline_root_ancestor() else {
             let scroll = hit_node.scroll_offset();
-            let x = hit.x - scroll.x.to_f32()?;
-            let y = hit.y - scroll.y.to_f32()?;
-            return self.nearest_text_position(hit_node, x, y);
+            let local_x = hit.x - scroll.x.to_f32()?;
+            let local_y = hit.y - scroll.y.to_f32()?;
+            return self.nearest_text_position(hit_node, local_x, local_y);
         };
         let display = hit_node.display_constructed_as();
         let is_inline_span =
             display.outside() == DisplayOutside::Inline && display.inside() == DisplayInside::Flow;
-        let (x, y) = if hit.is_text || hit_node.id == inline_root.id || is_inline_span {
+        let (local_x, local_y) = if hit.is_text || hit_node.id == inline_root.id || is_inline_span {
             (hit.x, hit.y)
         } else {
             self.point_in_inline_root(hit_node, inline_root, hit.x, hit.y)?
         };
-        let byte_offset = inline_root.text_offset_at_point(x, y)?;
+        let byte_offset = inline_root.text_offset_at_point(local_x, local_y)?;
         Some((inline_root.id, byte_offset))
     }
 
-    fn point_in_inline_root(&self, from: &Node, root: &Node, x: f32, y: f32) -> Option<(f32, f32)> {
-        let (mut x, mut y) = (x, y);
+    fn point_in_inline_root(
+        &self,
+        from: &Node,
+        root: &Node,
+        pos_x: f32,
+        pos_y: f32,
+    ) -> Option<(f32, f32)> {
+        let (mut local_x, mut local_y) = (pos_x, pos_y);
         let mut node = from;
         while node.id != root.id {
             let scroll = node.scroll_offset();
             let location = node.final_layout().location;
-            x += location.x - scroll.x.to_f32()?;
-            y += location.y - scroll.y.to_f32()?;
+            local_x += location.x - scroll.x.to_f32()?;
+            local_y += location.y - scroll.y.to_f32()?;
             node = self.get_node(node.layout_parent.get()?)?;
         }
         let layout = root.final_layout();
         Some((
-            x - layout.padding.left - layout.border.left,
-            y - layout.padding.top - layout.border.top,
+            local_x - layout.padding.left - layout.border.left,
+            local_y - layout.padding.top - layout.border.top,
         ))
     }
 
-    fn nearest_text_position(&self, node: &Node, x: f32, y: f32) -> Option<(NodeId, usize)> {
+    fn nearest_text_position(
+        &self,
+        node: &Node,
+        pos_x: f32,
+        pos_y: f32,
+    ) -> Option<(NodeId, usize)> {
         let scroll = node.scroll_offset();
-        let x = x + scroll.x.to_f32()?;
-        let y = y + scroll.y.to_f32()?;
+        let local_x = pos_x + scroll.x.to_f32()?;
+        let local_y = pos_y + scroll.y.to_f32()?;
         if node.flags.is_inline_root() {
             let layout = node.final_layout();
             let inset_x = layout.padding.left + layout.border.left;
             let inset_y = layout.padding.top + layout.border.top;
             return Some((
                 node.id,
-                node.text_offset_at_point(x - inset_x, y - inset_y)?,
+                node.text_offset_at_point(local_x - inset_x, local_y - inset_y)?,
             ));
         }
         let writing_mode = node.primary_styles().map(|style| style.writing_mode);
@@ -3090,9 +3147,9 @@ impl BaseDocument {
             }
         };
         let point = match (is_vertical, is_flipped) {
-            (false, _) => y,
-            (true, false) => x,
-            (true, true) => width - x,
+            (false, _) => local_y,
+            (true, false) => local_x,
+            (true, true) => width - local_x,
         };
         let candidates: Vec<&Node> = {
             let children = node.layout_children.borrow();
@@ -3113,7 +3170,8 @@ impl BaseDocument {
                 .iter()
                 .copied()
                 .min_by(|first, second| {
-                    distance_to(first, x, y).total_cmp(&distance_to(second, x, y))
+                    distance_to(first, local_x, local_y)
+                        .total_cmp(&distance_to(second, local_x, local_y))
                 })
                 .unwrap_or(last)
         } else if point >= block_span(last).0 {
@@ -3126,7 +3184,7 @@ impl BaseDocument {
                 .unwrap_or(last)
         };
         let location = chosen.final_layout().location;
-        self.nearest_text_position(chosen, x - location.x, y - location.y)
+        self.nearest_text_position(chosen, local_x - location.x, local_y - location.y)
     }
 
     /// Set the text selection range (creates a new selection from anchor to focus)
@@ -3179,11 +3237,11 @@ impl BaseDocument {
 
         // Find the index of this anonymous block among siblings
         let mut anon_index = 0;
-        for &child_id in children.iter() {
+        for &child_id in children {
             if child_id == node_id {
                 return (Some(parent_id), Some(anon_index));
             }
-            if self.get_node(child_id).is_some_and(|n| n.is_anonymous()) {
+            if self.get_node(child_id).is_some_and(Node::is_anonymous) {
                 anon_index += 1;
             }
         }
@@ -3209,13 +3267,13 @@ impl BaseDocument {
     }
 
     /// Extend text selection to the given point. Returns true if selection was updated.
-    /// This is a convenience method that combines find_text_position and update_selection_focus.
-    pub fn extend_text_selection_to_point(&mut self, x: f32, y: f32) -> bool {
+    /// This is a convenience method that combines `find_text_position` and `update_selection_focus`.
+    pub fn extend_text_selection_to_point(&mut self, pos_x: f32, pos_y: f32) -> bool {
         if !self.text_selection.anchor.is_some() {
             return false;
         }
 
-        if let Some((node, offset)) = self.find_text_position(x, y) {
+        if let Some((node, offset)) = self.find_text_position(pos_x, pos_y) {
             self.update_selection_focus(node, offset);
             self.shell_provider.request_redraw();
             true
@@ -3236,7 +3294,7 @@ impl BaseDocument {
 
         children
             .iter()
-            .filter(|&&child_id| self.get_node(child_id).is_some_and(|n| n.is_anonymous()))
+            .filter(|&&child_id| self.get_node(child_id).is_some_and(Node::is_anonymous))
             .nth(target_index)
             .copied()
     }
@@ -3281,7 +3339,7 @@ impl BaseDocument {
         }
     }
 
-    /// Get all selection ranges as Vec<(node_id, start_offset, end_offset)>.
+    /// Get all selection ranges as `Vec<(node_id, start_offset, end_offset)>`.
     /// Returns empty vec if no selection.
     pub fn get_text_selection_ranges(&self) -> Vec<(NodeId, usize, usize)> {
         self.with_atomic_contents(self.inline_root_selection_ranges())
@@ -3290,13 +3348,11 @@ impl BaseDocument {
     fn inline_root_selection_ranges(&self) -> Vec<(NodeId, usize, usize)> {
         let lookup = |parent_id, idx| self.find_anonymous_block_by_index(parent_id, idx);
 
-        let anchor_node = match self.text_selection.anchor.resolve_node_id(lookup) {
-            Some(id) => id,
-            None => return Vec::new(),
+        let Some(anchor_node) = self.text_selection.anchor.resolve_node_id(lookup) else {
+            return Vec::new();
         };
-        let focus_node = match self.text_selection.focus.resolve_node_id(lookup) {
-            Some(id) => id,
-            None => return Vec::new(),
+        let Some(focus_node) = self.text_selection.focus.resolve_node_id(lookup) else {
+            return Vec::new();
         };
 
         // Guard against stale selection endpoints: nodes may have been removed from
@@ -3398,7 +3454,15 @@ impl BaseDocument {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BoundingRect {
+    #[expect(
+        clippy::min_ident_chars,
+        reason = "public DOMRect/BoundingRect coordinate field"
+    )]
     pub x: f64,
+    #[expect(
+        clippy::min_ident_chars,
+        reason = "public DOMRect/BoundingRect coordinate field"
+    )]
     pub y: f64,
     pub width: f64,
     pub height: f64,
@@ -3406,14 +3470,15 @@ pub struct BoundingRect {
 
 impl BoundingRect {
     /// The smallest rect containing both `self` and `other`.
+    #[must_use]
     pub fn union(self, other: BoundingRect) -> BoundingRect {
-        let x = self.x.min(other.x);
-        let y = self.y.min(other.y);
+        let left = self.x.min(other.x);
+        let top = self.y.min(other.y);
         BoundingRect {
-            x,
-            y,
-            width: (self.x + self.width).max(other.x + other.width) - x,
-            height: (self.y + self.height).max(other.y + other.height) - y,
+            x: left,
+            y: top,
+            width: (self.x + self.width).max(other.x + other.width) - left,
+            height: (self.y + self.height).max(other.y + other.height) - top,
         }
     }
 }
@@ -3503,12 +3568,14 @@ fn snap_to_layout_unit(value: f64, scale: f64) -> f64 {
     (value * steps).round() / steps
 }
 
-fn distance_to(node: &Node, x: f32, y: f32) -> f32 {
+fn distance_to(node: &Node, pos_x: f32, pos_y: f32) -> f32 {
     let layout = node.final_layout();
     let left = layout.location.x;
     let top = layout.location.y;
-    let across = (left - x).max(x - left - layout.size.width).max(0.0);
-    let down = (top - y).max(y - top - layout.size.height).max(0.0);
+    let across = (left - pos_x)
+        .max(pos_x - left - layout.size.width)
+        .max(0.0);
+    let down = (top - pos_y).max(pos_y - top - layout.size.height).max(0.0);
     across * across + down * down
 }
 
@@ -3526,11 +3593,13 @@ fn is_style_image(msg: &DocumentEvent) -> bool {
     let DocumentEvent::ResourceLoad(res) = msg else {
         return false;
     };
-    let kind = match &res.result {
-        Ok(Resource::Image(kind, ..)) => kind,
-        #[cfg(feature = "svg")]
-        Ok(Resource::Svg(kind, _)) => kind,
-        _ => return false,
+    #[cfg(feature = "svg")]
+    let Ok(Resource::Image(kind, ..) | Resource::Svg(kind, _)) = &res.result else {
+        return false;
+    };
+    #[cfg(not(feature = "svg"))]
+    let Ok(Resource::Image(kind, ..)) = &res.result else {
+        return false;
     };
     matches!(
         kind,
@@ -3578,9 +3647,10 @@ mod zoom_tests {
     #[test]
     fn zoom_requests_redraw() {
         let shell_provider = Arc::new(CountingShellProvider::default());
+        let shell: Arc<dyn ShellProvider> = Arc::<CountingShellProvider>::clone(&shell_provider);
         let mut doc = BaseDocument::new(DocumentConfig {
             viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
-            shell_provider: Some(shell_provider.clone() as _),
+            shell_provider: Some(shell),
             ..Default::default()
         });
         doc.resolve(0.0);
@@ -3600,13 +3670,14 @@ mod hover_state_tests {
     use super::*;
     use crate::{Attribute, qual_name};
     use pageframe_traits::shell::ColorScheme;
+    use std::io::Write as _;
 
-    /// Build `<html><body style="margin:0"><div style="width:300px">some text
-    /// <div style="height:50px"></div></div></body></html>` manually (the HTML
-    /// parser lives in pageframe-html, which would be a circular dev-dependency).
-    /// The bare text next to a block sibling gets wrapped in an anonymous
-    /// block, which becomes the inline root: text hits report the anonymous
-    /// block as the hit node.
+    // Build `<html><body style="margin:0"><div style="width:300px">some text
+    // <div style="height:50px"></div></div></body></html>` manually (the HTML
+    // parser lives in pageframe-html, which would be a circular dev-dependency).
+    // The bare text next to a block sibling gets wrapped in an anonymous
+    // block, which becomes the inline root: text hits report the anonymous
+    // block as the hit node.
     fn make_doc() -> (BaseDocument, NodeId) {
         let mut doc = BaseDocument::new(DocumentConfig {
             viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
@@ -3650,7 +3721,10 @@ mod hover_state_tests {
     fn hovering_text_in_anonymous_block_reports_text_cursor() {
         let (mut doc, container) = make_doc();
         if !text_has_size(&doc, container) {
-            eprintln!("skipping: no usable font (text measures 0x0)");
+            let _ = writeln!(
+                std::io::stderr(),
+                "skipping: no usable font (text measures 0x0)"
+            );
             return;
         }
 
@@ -3675,7 +3749,10 @@ mod hover_state_tests {
     fn hovering_anonymous_block_whitespace_reports_default_cursor() {
         let (mut doc, container) = make_doc();
         if !text_has_size(&doc, container) {
-            eprintln!("skipping: no usable font (text measures 0x0)");
+            let _ = writeln!(
+                std::io::stderr(),
+                "skipping: no usable font (text measures 0x0)"
+            );
             return;
         }
 
@@ -3813,7 +3890,7 @@ mod hover_invalidation_tests {
             qual_name!("body"),
             vec![attr(qual_name!("style"), "margin:0")],
         );
-        let a = mutator.create_element(
+        let anchor = mutator.create_element(
             qual_name!("a"),
             vec![
                 attr(qual_name!("href"), "https://example.com"),
@@ -3824,16 +3901,16 @@ mod hover_invalidation_tests {
                 ),
             ],
         );
-        let p = mutator.create_element(qual_name!("p"), vec![]);
+        let paragraph = mutator.create_element(qual_name!("p"), vec![]);
         let span = mutator.create_element(
             qual_name!("span"),
             vec![attr(qual_name!("class"), "headline")],
         );
         let text = mutator.create_text_node("Headline text");
         mutator.append_children(span, &[text]);
-        mutator.append_children(p, &[span]);
-        mutator.append_children(a, &[p]);
-        mutator.append_children(body, &[a]);
+        mutator.append_children(paragraph, &[span]);
+        mutator.append_children(anchor, &[paragraph]);
+        mutator.append_children(body, &[anchor]);
         mutator.append_children(html, &[body]);
         mutator.append_children(root_id, &[html]);
         drop(mutator);
@@ -3842,7 +3919,7 @@ mod hover_invalidation_tests {
         let initial_color = text_color(&doc, span);
 
         doc.set_hover_to(10.0, 10.0);
-        assert!(doc.nodes[a].is_hovered());
+        assert!(doc.nodes[anchor].is_hovered());
         doc.resolve(0.0);
         let hovered_color = text_color(&doc, span);
         assert_ne!(
@@ -3851,7 +3928,7 @@ mod hover_invalidation_tests {
         );
 
         doc.set_hover_to(10.0, 200.0);
-        assert!(!doc.nodes[a].is_hovered());
+        assert!(!doc.nodes[anchor].is_hovered());
         doc.resolve(0.0);
         assert_eq!(
             text_color(&doc, span),
@@ -4327,13 +4404,16 @@ mod font_face_override_tests {
         let mut document = BaseDocument::new(DocumentConfig::default());
 
         // Sanity: the alias name is not registered before we feed the font.
-        {
-            let mut ctx = document.font_ctx.lock().unwrap();
-            assert!(
-                ctx.collection.family_id(ALIAS).is_none(),
-                "alias must not exist before registration",
-            );
-        }
+        assert!(
+            document
+                .font_ctx
+                .lock()
+                .expect("font_ctx mutex poisoned")
+                .collection
+                .family_id(ALIAS)
+                .is_none(),
+            "alias must not exist before registration",
+        );
 
         let font_bytes = {
             let mut ctx = parley::FontContext::new();
@@ -4366,15 +4446,17 @@ mod font_face_override_tests {
 
         // The override must have taken effect: parley's `Collection` now
         // resolves the CSS-declared alias to a registered family.
-        let mut ctx = document.font_ctx.lock().unwrap();
-        let family_id = ctx
-            .collection
-            .family_id(ALIAS)
-            .expect("CSS-declared family name should be registered as a family alias");
-        let resolved_name = ctx
-            .collection
-            .family_name(family_id)
-            .expect("family id should resolve back to a name");
+        let resolved_name = {
+            let mut ctx = document.font_ctx.lock().expect("font_ctx mutex poisoned");
+            let family_id = ctx
+                .collection
+                .family_id(ALIAS)
+                .expect("CSS-declared family name should be registered as a family alias");
+            ctx.collection
+                .family_name(family_id)
+                .expect("family id should resolve back to a name")
+                .to_owned()
+        };
         assert_eq!(
             resolved_name, ALIAS,
             "registered family should report the CSS-declared name, \

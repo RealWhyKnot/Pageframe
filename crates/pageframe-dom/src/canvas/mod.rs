@@ -123,6 +123,7 @@ pub struct Canvas2D {
 }
 
 impl Canvas2D {
+    #[must_use]
     pub fn new(width: u32, height: u32) -> Self {
         let mut canvas = Self {
             width: 0,
@@ -140,10 +141,12 @@ impl Canvas2D {
         canvas
     }
 
+    #[must_use]
     pub fn width(&self) -> u32 {
         self.width
     }
 
+    #[must_use]
     pub fn height(&self) -> u32 {
         self.height
     }
@@ -152,18 +155,19 @@ impl Canvas2D {
         let usable = width <= MAX_SIDE
             && height <= MAX_SIDE
             && u64::from(width) * u64::from(height) <= MAX_AREA;
-        let (mut width, mut height) = if usable { (width, height) } else { (0, 0) };
+        let (mut width, mut height, mut byte_len) =
+            if usable && let Ok(len) = usize::try_from(u64::from(width) * u64::from(height) * 4) {
+                (width, height, len)
+            } else {
+                (0, 0, 0)
+            };
         self.pixels = Vec::new();
-        if self
-            .pixels
-            .try_reserve_exact(width as usize * height as usize * 4)
-            .is_err()
-        {
-            (width, height) = (0, 0);
+        if self.pixels.try_reserve_exact(byte_len).is_err() {
+            (width, height, byte_len) = (0, 0, 0);
         }
         self.width = width;
         self.height = height;
-        self.pixels.resize(width as usize * height as usize * 4, 0);
+        self.pixels.resize(byte_len, 0);
         self.state = DrawState::default();
         self.stack.clear();
         self.overflow = 0;
@@ -177,6 +181,7 @@ impl Canvas2D {
         self.resize(self.width, self.height);
     }
 
+    #[must_use]
     pub fn state(&self) -> &DrawState {
         &self.state
     }
@@ -202,7 +207,10 @@ impl Canvas2D {
     }
 
     pub fn set_composite(&mut self, name: &str) -> bool {
-        let Some(name) = CompositeOp::NAMES.iter().find(|n| **n == name) else {
+        let Some(name) = CompositeOp::NAMES
+            .iter()
+            .find(|candidate| **candidate == name)
+        else {
             return false;
         };
         self.state.composite_name = name;
@@ -211,7 +219,7 @@ impl Canvas2D {
     }
 
     pub fn set_transform(&mut self, transform: Affine) {
-        if transform.as_coeffs().iter().all(|c| c.is_finite()) {
+        if transform.as_coeffs().iter().all(|coeff| coeff.is_finite()) {
             self.state.transform = transform;
         }
     }
@@ -220,30 +228,38 @@ impl Canvas2D {
         self.set_transform(self.state.transform * transform);
     }
 
+    #[must_use]
     pub fn premultiplied_pixels(&self) -> &[u8] {
         &self.pixels
     }
 
+    #[must_use]
     pub fn is_known_opaque(&self) -> bool {
         self.known_opaque
     }
 
+    #[must_use]
     pub fn to_straight_rgba(&self) -> Vec<u8> {
         let mut out = self.pixels.clone();
         if self.known_opaque {
             return out;
         }
         for px in out.as_chunks_mut::<4>().0 {
-            let a = px[3];
-            if a != 0 && a != 255 {
-                for c in &mut px[..3] {
-                    *c = ((u32::from(*c) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8;
+            let alpha = px[3];
+            if alpha != 0 && alpha != 255 {
+                for channel in &mut px[..3] {
+                    *channel = u8::try_from(
+                        ((u32::from(*channel) * 255 + u32::from(alpha) / 2) / u32::from(alpha))
+                            .min(255),
+                    )
+                    .unwrap_or(255);
                 }
             }
         }
         out
     }
 
+    #[must_use]
     pub fn is_dirty(&self) -> bool {
         self.dirty
     }
@@ -262,9 +278,9 @@ impl Canvas2D {
     }
 }
 
-pub fn with_fonts<R>(doc: &BaseDocument, f: impl FnOnce(&mut FontContext) -> R) -> Option<R> {
+pub fn with_fonts<R>(doc: &BaseDocument, func: impl FnOnce(&mut FontContext) -> R) -> Option<R> {
     let mut fonts = doc.font_ctx.lock().ok()?;
-    Some(f(&mut fonts))
+    Some(func(&mut fonts))
 }
 
 pub fn present(doc: &mut BaseDocument, node_id: NodeId, canvas: &Canvas2D) {
@@ -301,37 +317,37 @@ mod tests {
 
     #[test]
     fn to_straight_rgba_opaque_and_translucent_and_composite_flags() {
-        let mut c = Canvas2D::new(4, 4);
-        assert!(!c.is_known_opaque());
-        assert!(c.all_transparent);
+        let mut canvas = Canvas2D::new(4, 4);
+        assert!(!canvas.is_known_opaque());
+        assert!(canvas.all_transparent);
 
-        c.state_mut().fill = Paint::Color(Rgba {
+        canvas.state_mut().fill = Paint::Color(Rgba {
             r: 0.4,
             g: 0.6,
             b: 0.8,
             a: 1.0,
         });
-        c.fill_rect(0.0, 0.0, 4.0, 4.0);
-        assert!(c.is_known_opaque());
-        assert!(!c.all_transparent);
-        assert_eq!(c.to_straight_rgba(), c.premultiplied_pixels());
+        canvas.fill_rect(0.0, 0.0, 4.0, 4.0);
+        assert!(canvas.is_known_opaque());
+        assert!(!canvas.all_transparent);
+        assert_eq!(canvas.to_straight_rgba(), canvas.premultiplied_pixels());
 
-        c.set_composite("destination-out");
-        c.state_mut().fill = Paint::Color(Rgba {
+        canvas.set_composite("destination-out");
+        canvas.state_mut().fill = Paint::Color(Rgba {
             r: 0.0,
             g: 0.0,
             b: 0.0,
             a: 0.5,
         });
-        c.fill_rect(0.0, 0.0, 2.0, 2.0);
-        assert!(!c.is_known_opaque());
-        let straight = c.to_straight_rgba();
+        canvas.fill_rect(0.0, 0.0, 2.0, 2.0);
+        assert!(!canvas.is_known_opaque());
+        let straight = canvas.to_straight_rgba();
         assert_eq!(straight[3], 128);
         assert!(straight[0].abs_diff(102) <= 2);
 
-        c.resize(4, 4);
-        assert!(!c.is_known_opaque());
-        assert!(c.all_transparent);
+        canvas.resize(4, 4);
+        assert!(!canvas.is_known_opaque());
+        assert!(canvas.all_transparent);
     }
 
     #[test]

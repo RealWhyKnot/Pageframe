@@ -13,14 +13,14 @@ use std::collections::HashSet;
 /// For anonymous blocks, `node_or_parent` contains the parent ID and
 /// `sibling_index` contains the index among anonymous siblings.
 #[derive(Clone, Debug, Default)]
-pub struct SelectionEndpoint {
+pub(crate) struct SelectionEndpoint {
     /// For regular nodes: the node ID directly.
-    /// For anonymous blocks: the parent ID (requires lookup via sibling_index).
+    /// For anonymous blocks: the parent ID (requires lookup via `sibling_index`).
     pub(crate) node_or_parent: Option<NodeId>,
     /// Byte offset within the inline root's text
-    pub offset: usize,
+    pub(crate) offset: usize,
     /// For anonymous blocks only: index among anonymous siblings.
-    /// When Some, node_or_parent is a parent ID requiring lookup.
+    /// When Some, `node_or_parent` is a parent ID requiring lookup.
     pub(crate) sibling_index: Option<usize>,
 }
 
@@ -35,19 +35,19 @@ impl SelectionEndpoint {
     }
 
     /// Check if this endpoint is set
-    pub fn is_some(&self) -> bool {
+    pub(crate) fn is_some(&self) -> bool {
         self.node_or_parent.is_some()
     }
 
     /// Clear this endpoint
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.node_or_parent = None;
         self.offset = 0;
         self.sibling_index = None;
     }
 
     /// Resolve the node ID, using a lookup function for anonymous blocks.
-    pub fn resolve_node_id(
+    pub(crate) fn resolve_node_id(
         &self,
         lookup_fn: impl FnOnce(NodeId, usize) -> Option<NodeId>,
     ) -> Option<NodeId> {
@@ -59,14 +59,14 @@ impl SelectionEndpoint {
     }
 
     /// Set as a direct node reference (for regular nodes)
-    pub fn set_node(&mut self, node: NodeId, offset: usize) {
+    pub(crate) fn set_node(&mut self, node: NodeId, offset: usize) {
         self.node_or_parent = Some(node);
         self.offset = offset;
         self.sibling_index = None;
     }
 
     /// Set as an anonymous block reference
-    pub fn set_anonymous(&mut self, parent: NodeId, sibling_index: usize, offset: usize) {
+    pub(crate) fn set_anonymous(&mut self, parent: NodeId, sibling_index: usize, offset: usize) {
         self.node_or_parent = Some(parent);
         self.offset = offset;
         self.sibling_index = Some(sibling_index);
@@ -79,16 +79,16 @@ impl SelectionEndpoint {
 /// For anonymous blocks, we store stable parent references since anonymous block IDs
 /// can change during layout reconstruction.
 #[derive(Clone, Debug, Default)]
-pub struct TextSelection {
+pub(crate) struct TextSelection {
     /// The anchor point (where selection started via mousedown)
-    pub anchor: SelectionEndpoint,
+    pub(crate) anchor: SelectionEndpoint,
     /// The focus point (where selection currently ends, updated during drag)
-    pub focus: SelectionEndpoint,
+    pub(crate) focus: SelectionEndpoint,
 }
 
 impl TextSelection {
     /// Create a selection spanning from anchor to focus
-    pub fn new(
+    pub(crate) fn new(
         anchor_node: NodeId,
         anchor_offset: usize,
         focus_node: NodeId,
@@ -101,8 +101,8 @@ impl TextSelection {
     }
 
     /// Check if there is an active (non-empty) selection.
-    /// Note: For anonymous blocks this compares parent+sibling_index, not resolved node IDs.
-    pub fn is_active(&self) -> bool {
+    /// Note: For anonymous blocks this compares `parent+sibling_index`, not resolved node IDs.
+    pub(crate) fn is_active(&self) -> bool {
         self.anchor.is_some()
             && self.focus.is_some()
             && (self.anchor.node_or_parent != self.focus.node_or_parent
@@ -111,13 +111,13 @@ impl TextSelection {
     }
 
     /// Clear the selection
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.anchor.clear();
         self.focus.clear();
     }
 
     /// Update the focus endpoint (for non-anonymous nodes)
-    pub fn set_focus(&mut self, node: NodeId, offset: usize) {
+    pub(crate) fn set_focus(&mut self, node: NodeId, offset: usize) {
         self.focus.set_node(node, offset);
     }
 }

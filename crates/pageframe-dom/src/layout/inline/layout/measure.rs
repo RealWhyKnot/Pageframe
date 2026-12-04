@@ -19,6 +19,21 @@ enum LastBaseline {
     Unknown,
 }
 
+enum BaselinePolicy {
+    Suppressed,
+    First,
+    Last,
+}
+
+struct InlineBoxMeasureProps {
+    margin: taffy::Rect<f32>,
+    is_flow: bool,
+    is_block_level: bool,
+    clamp_baseline_to_scrollport: bool,
+    baseline_policy: BaselinePolicy,
+    box_inputs: LayoutInput,
+}
+
 fn subtract_margins(mut child_inputs: LayoutInput, margin: taffy::Rect<f32>) -> LayoutInput {
     child_inputs.available_space = child_inputs
         .available_space
@@ -41,7 +56,7 @@ pub(super) fn inline_box_inputs(
         CompactLength::MIN_CONTENT_TAG => inputs.available_space.width = AvailableSpace::MinContent,
         CompactLength::MAX_CONTENT_TAG => inputs.available_space.width = AvailableSpace::MaxContent,
         CompactLength::FIT_CONTENT_PX_TAG => {
-            inputs.available_space.width = AvailableSpace::Definite(width_style.value())
+            inputs.available_space.width = AvailableSpace::Definite(width_style.value());
         }
         CompactLength::FIT_CONTENT_PERCENT_TAG => {
             if let Some(basis) = percent_basis {
@@ -148,14 +163,13 @@ impl LayoutPassState<'_> {
             (is_scroll_container, styled_based_known_dimensions)
         };
 
-        if run_mode == RunMode::ComputeSize {
-            if let Size {
+        if run_mode == RunMode::ComputeSize
+            && let Size {
                 width: Some(width),
                 height: Some(height),
             } = styled_based_known_dimensions
-            {
-                return LayoutOutput::from_outer_size(Size { width, height });
-            }
+        {
+            return LayoutOutput::from_outer_size(Size { width, height });
         }
 
         match block_ctx {
@@ -240,124 +254,140 @@ impl LayoutPassState<'_> {
             if ibox.kind == parley::InlineBoxKind::EmptySpan {
                 continue;
             }
-            let (
-                margin,
-                is_floated,
-                is_out_of_flow,
-                is_flow,
-                uses_last_baseline,
-                exports_baseline,
-                is_block_level,
-                box_inputs,
-                is_scroll_container,
-            ) = {
-                let style = self.child_layout_style(&self.nodes[NodeId::from_u64(ibox.id)]);
-                let margin = style
-                    .margin()
-                    .resolve_or_zero(parent_size, resolve_calc_value);
-
-                #[cfg(feature = "floats")]
-                let is_floated = style.float().is_floated();
-                #[cfg(not(feature = "floats"))]
-                let is_floated = false;
-
-                let is_out_of_flow = style.position().is_out_of_flow();
-                let overflow = style.overflow();
-                let box_style = style.style.get_box();
-                let is_flow = matches!(
-                    style.effective_display().inside(),
-                    DisplayInside::Flow | DisplayInside::FlowRoot
-                );
-                let baseline_source = box_style.slow_clone_baseline_source();
-                let uses_last_baseline = match baseline_source {
-                    BaselineSource::Auto => is_flow,
-                    BaselineSource::First => false,
-                    BaselineSource::Last => true,
-                };
-                let is_scroll_container = !matches!(overflow.y, Overflow::Visible | Overflow::Clip);
-                let is_block_axis_scroll_container = is_flow
-                    && is_scroll_container
-                    && !style
-                        .flags
-                        .intersects(StyleFlags::IS_BUTTON | StyleFlags::IS_BUTTON_INPUT);
-                let contain_layout = box_style.slow_clone_contain().contains(Contain::LAYOUT);
-                let exports_baseline = !(contain_layout
-                    || (baseline_source == BaselineSource::Auto && is_block_axis_scroll_container));
-                let is_block_level = style.effective_display().outside() == DisplayOutside::Block;
-                let box_inputs =
-                    inline_box_inputs(style.size().width, margin, child_inputs, is_block_level);
-                (
-                    margin,
-                    is_floated,
-                    is_out_of_flow,
-                    is_flow,
-                    uses_last_baseline,
-                    exports_baseline,
-                    is_block_level,
-                    box_inputs,
-                    is_scroll_container,
-                )
-            };
-            let box_id = NodeId::from_u64(ibox.id);
-            let margin = self.ruby_line_margin(box_id, margin, parent_size);
-            let walks_blocks = is_flow
-                && uses_last_baseline
-                && exports_baseline
-                && !self.nodes[box_id].flags.is_inline_root()
-                && !self.nodes[box_id].is_ruby_box()
-                && self.nodes[box_id]
-                    .layout_children
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|children| !children.is_empty());
-
-            if is_out_of_flow || is_floated {
-                ibox.width = 0.0;
-                ibox.height = 0.0;
-                ibox.baseline = None;
-            } else {
-                let output = self.compute_child_layout(taffy::NodeId::from(ibox.id), box_inputs);
-                let margin_box_width = margin.left + margin.right + output.size.width;
-                ibox.width = match child_inputs.available_space.width {
-                    AvailableSpace::Definite(width) if is_block_level => {
-                        width.max(margin_box_width) * scale
-                    }
-                    _ => margin_box_width * scale,
-                };
-                let last_baseline = match walks_blocks {
-                    true => self.last_line_baseline(box_id),
-                    false => LastBaseline::Unknown,
-                };
-                ibox.baseline = if exports_baseline {
-                    let baseline = match last_baseline {
-                        LastBaseline::At(baseline) => {
-                            Some(baseline - self.nodes[box_id].unrounded_layout().location.y)
-                        }
-                        LastBaseline::Missing => None,
-                        LastBaseline::Unknown if uses_last_baseline => {
-                            output.baselines.last.or(output.baselines.first)
-                        }
-                        LastBaseline::Unknown => output.baselines.first.or(output.baselines.last),
-                    };
-                    baseline.map(|baseline| {
-                        let baseline = if is_scroll_container {
-                            baseline.clamp(0.0, output.size.height)
-                        } else {
-                            baseline
-                        };
-                        (margin.top + baseline) * scale
-                    })
-                } else {
-                    None
-                };
-                let margin_box_height = margin.top + margin.bottom + output.size.height;
-                ibox.height = if ibox.baseline.is_some() {
-                    (margin_box_height * scale).min(f32::MAX)
-                } else {
-                    (margin_box_height.max(0.0) * scale).min(f32::MAX)
-                };
-            }
+            self.measure_single_inline_box(ibox, child_inputs, parent_size, scale);
         }
+    }
+
+    fn measure_single_inline_box(
+        &mut self,
+        ibox: &mut parley::InlineBox,
+        child_inputs: LayoutInput,
+        parent_size: Size<Option<f32>>,
+        scale: f32,
+    ) {
+        let box_id = NodeId::from_u64(ibox.id);
+        let Some(props) = self.inline_box_measure_props(box_id, child_inputs, parent_size) else {
+            ibox.width = 0.0;
+            ibox.height = 0.0;
+            ibox.baseline = None;
+            return;
+        };
+        let margin = self.ruby_line_margin(box_id, props.margin, parent_size);
+
+        let walks_blocks = props.is_flow
+            && matches!(props.baseline_policy, BaselinePolicy::Last)
+            && !self.nodes[box_id].flags.is_inline_root()
+            && !self.nodes[box_id].is_ruby_box()
+            && self.nodes[box_id]
+                .layout_children
+                .borrow()
+                .as_ref()
+                .is_some_and(|children| !children.is_empty());
+
+        let output = self.compute_child_layout(taffy::NodeId::from(ibox.id), props.box_inputs);
+        let margin_box_width = margin.left + margin.right + output.size.width;
+        ibox.width = match child_inputs.available_space.width {
+            AvailableSpace::Definite(width) if props.is_block_level => {
+                width.max(margin_box_width) * scale
+            }
+            _ => margin_box_width * scale,
+        };
+        let last_baseline = if walks_blocks {
+            self.last_line_baseline(box_id)
+        } else {
+            LastBaseline::Unknown
+        };
+        ibox.baseline = match props.baseline_policy {
+            BaselinePolicy::Suppressed => None,
+            BaselinePolicy::First | BaselinePolicy::Last => {
+                let uses_last = matches!(props.baseline_policy, BaselinePolicy::Last);
+                let baseline = match last_baseline {
+                    LastBaseline::At(baseline) => {
+                        Some(baseline - self.nodes[box_id].unrounded_layout().location.y)
+                    }
+                    LastBaseline::Missing => None,
+                    LastBaseline::Unknown if uses_last => {
+                        output.baselines.last.or(output.baselines.first)
+                    }
+                    LastBaseline::Unknown => output.baselines.first.or(output.baselines.last),
+                };
+                baseline.map(|baseline| {
+                    let baseline = if props.clamp_baseline_to_scrollport {
+                        baseline.clamp(0.0, output.size.height)
+                    } else {
+                        baseline
+                    };
+                    (margin.top + baseline) * scale
+                })
+            }
+        };
+        let margin_box_height = margin.top + margin.bottom + output.size.height;
+        ibox.height = if ibox.baseline.is_some() {
+            (margin_box_height * scale).min(f32::MAX)
+        } else {
+            (margin_box_height.max(0.0) * scale).min(f32::MAX)
+        };
+    }
+
+    fn inline_box_measure_props(
+        &self,
+        box_id: NodeId,
+        child_inputs: LayoutInput,
+        parent_size: Size<Option<f32>>,
+    ) -> Option<InlineBoxMeasureProps> {
+        let style = self.child_layout_style(&self.nodes[box_id]);
+
+        #[cfg(feature = "floats")]
+        let is_floated = style.float().is_floated();
+        #[cfg(not(feature = "floats"))]
+        let is_floated = false;
+
+        if style.position().is_out_of_flow() || is_floated {
+            return None;
+        }
+
+        let margin = style
+            .margin()
+            .resolve_or_zero(parent_size, resolve_calc_value);
+        let overflow = style.overflow();
+        let box_style = style.style.get_box();
+        let is_flow = matches!(
+            style.effective_display().inside(),
+            DisplayInside::Flow | DisplayInside::FlowRoot
+        );
+        let baseline_source = box_style.slow_clone_baseline_source();
+        let uses_last_baseline = match baseline_source {
+            BaselineSource::Auto => is_flow,
+            BaselineSource::First => false,
+            BaselineSource::Last => true,
+        };
+        let is_scroll_container = !matches!(overflow.y, Overflow::Visible | Overflow::Clip);
+        let is_block_axis_scroll_container = is_flow
+            && is_scroll_container
+            && !style
+                .flags
+                .intersects(StyleFlags::IS_BUTTON | StyleFlags::IS_BUTTON_INPUT);
+        let contain_layout = box_style.slow_clone_contain().contains(Contain::LAYOUT);
+        let exports_baseline = !(contain_layout
+            || (baseline_source == BaselineSource::Auto && is_block_axis_scroll_container));
+        let baseline_policy = if !exports_baseline {
+            BaselinePolicy::Suppressed
+        } else if uses_last_baseline {
+            BaselinePolicy::Last
+        } else {
+            BaselinePolicy::First
+        };
+        let is_block_level = style.effective_display().outside() == DisplayOutside::Block;
+        let box_inputs =
+            inline_box_inputs(style.size().width, margin, child_inputs, is_block_level);
+        Some(InlineBoxMeasureProps {
+            margin,
+            is_flow,
+            is_block_level,
+            clamp_baseline_to_scrollport: is_scroll_container,
+            baseline_policy,
+            box_inputs,
+        })
     }
 
     #[cfg(feature = "floats")]

@@ -197,16 +197,16 @@ impl BaseDocument {
 
     pub(crate) fn hit_active_modal(
         &self,
-        x: f32,
-        y: f32,
+        x_pos: f32,
+        y_pos: f32,
         control: &mut Option<OverflowControl>,
     ) -> Option<HitResult> {
         let modal = self.active_modal()?;
         let node = self.nodes.get(modal)?;
         let scroll = self.viewport_scroll();
         let origin = self.top_layer_origin(modal);
-        let local_x = x - scroll.x.to_f32().unwrap_or(0.0) - origin.x;
-        let local_y = y - scroll.y.to_f32().unwrap_or(0.0) - origin.y;
+        let local_x = x_pos - scroll.x.to_f32().unwrap_or(0.0) - origin.x;
+        let local_y = y_pos - scroll.y.to_f32().unwrap_or(0.0) - origin.y;
         node.hit_inner(local_x, local_y, self.viewport().scale_f64(), control)
             .or_else(|| {
                 let location = node.final_layout().location;
@@ -288,14 +288,14 @@ pub(crate) fn place_top_layer_in_viewport(
     let icb = available_space.into_options();
     let inset_width = layout.border.left + layout.border.right + layout.scrollbar_size.width;
     let inset_height = layout.border.top + layout.border.bottom + layout.scrollbar_size.height;
-    let (width, x) = match icb.width {
+    let (width, offset_x) = match icb.width {
         Some(width) => (
             (width - layout.scrollbar_size.width).max(0.0),
             -layout.location.x,
         ),
         None => (layout.size.width - inset_width, layout.border.left),
     };
-    let (height, y) = match icb.height {
+    let (height, offset_y) = match icb.height {
         Some(height) => (
             (height - layout.scrollbar_size.height).max(0.0),
             -layout.location.y,
@@ -304,7 +304,10 @@ pub(crate) fn place_top_layer_in_viewport(
     };
     let area = OofPositioningArea {
         size: taffy::Size { width, height },
-        offset: taffy::Point { x, y },
+        offset: taffy::Point {
+            x: offset_x,
+            y: offset_y,
+        },
     };
 
     for id in pending {

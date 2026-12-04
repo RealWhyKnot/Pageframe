@@ -115,6 +115,88 @@ impl Node {
     }
 
     fn write_outer_html_in_style(&self, writer: &mut String, opts: SerializeOpts, nesting: usize) {
+        match &self.data {
+            NodeData::Document(_) | NodeData::Comment { .. } | NodeData::AnonymousBlock(_) => {}
+            // NodeData::Doctype { name, .. } => write!(s, "DOCTYPE {name}"),
+            NodeData::Text(data) => self.write_text_html(data, writer, opts.style, nesting),
+            NodeData::Element(data) => self.write_element_html(data, writer, opts, nesting),
+        }
+    }
+
+    fn write_text_html(
+        &self,
+        data: &super::TextNodeData,
+        writer: &mut String,
+        style: OutputStyle,
+        nesting: usize,
+    ) {
+        const INDENT: &str = "  ";
+        if matches!(style, OutputStyle::Pretty) {
+            for _ in 0..nesting {
+                writer.push_str(INDENT);
+            }
+        }
+        let in_raw_text_element = self
+            .parent
+            .and_then(|id| self.tree()[id].data.downcast_element())
+            .is_some_and(|el| {
+                // Documents are parsed with scripting disabled, so `<noscript>` is not raw text
+                el.name.ns == ns!(html)
+                    && matches!(
+                        el.name.local.as_ref(),
+                        "style"
+                            | "script"
+                            | "xmp"
+                            | "iframe"
+                            | "noembed"
+                            | "noframes"
+                            | "plaintext"
+                    )
+            });
+        if in_raw_text_element {
+            writer.push_str(data.content.as_str());
+        } else {
+            encode_text_to_string(data.content.as_str(), writer);
+        }
+        if matches!(style, OutputStyle::Pretty) {
+            writer.push('\n');
+        }
+    }
+
+    fn resolve_svg_paint(
+        &self,
+        data: &super::ElementData,
+        resolve_current_color: bool,
+    ) -> Option<String> {
+        (resolve_current_color && data.name.ns == ns!(svg))
+            .then(|| self.primary_styles())
+            .flatten()
+            .map(|style| {
+                let parent_style = self
+                    .parent
+                    .map(|parent_id| &self.tree()[parent_id])
+                    .filter(|parent| {
+                        parent
+                            .element_data()
+                            .is_some_and(|parent| parent.name.ns == ns!(svg))
+                    })
+                    .and_then(|parent| parent.primary_styles());
+                let guard = self.guard().read();
+                svg_paint_css(
+                    &style,
+                    parent_style.as_ref().map(|style| &***style),
+                    |name| is_declared_on_element(&style, &guard, name),
+                )
+            })
+    }
+
+    fn write_element_html(
+        &self,
+        data: &super::ElementData,
+        writer: &mut String,
+        opts: SerializeOpts,
+        nesting: usize,
+    ) {
         const INDENT: &str = "  ";
         let style = opts.style;
         let has_children = !self.children.is_empty();
@@ -125,138 +207,76 @@ impl Node {
             .map(|style| style.clone_color())
             .map(|color| color.to_css_string());
 
-        match &self.data {
-            NodeData::Document(_) => {}
-            NodeData::Comment { .. } => {}
-            NodeData::AnonymousBlock(_) => {}
-            // NodeData::Doctype { name, .. } => write!(s, "DOCTYPE {name}"),
-            NodeData::Text(data) => {
-                if matches!(style, OutputStyle::Pretty) {
-                    for _ in 0..nesting {
-                        writer.push_str(INDENT);
-                    }
-                }
-                let in_raw_text_element = self
-                    .parent
-                    .and_then(|id| self.tree()[id].data.downcast_element())
-                    .is_some_and(|el| {
-                        // Documents are parsed with scripting disabled, so `<noscript>` is not raw text
-                        el.name.ns == ns!(html)
-                            && matches!(
-                                el.name.local.as_ref(),
-                                "style"
-                                    | "script"
-                                    | "xmp"
-                                    | "iframe"
-                                    | "noembed"
-                                    | "noframes"
-                                    | "plaintext"
-                            )
-                    });
-                if in_raw_text_element {
-                    writer.push_str(data.content.as_str());
-                } else {
-                    encode_text_to_string(data.content.as_str(), writer);
-                }
-                if matches!(style, OutputStyle::Pretty) {
-                    writer.push('\n');
+        if matches!(style, OutputStyle::Pretty) {
+            for _ in 0..nesting {
+                writer.push_str(INDENT);
+            }
+        }
+        writer.push('<');
+        writer.push_str(&data.name.local);
+
+        if opts.declare_xlink_ns
+            && nesting == 0
+            && !data.attrs().iter().any(|attr| is_xlink_ns_decl(&attr.name))
+        {
+            writer.push_str(" xmlns:xlink=\"");
+            writer.push_str(XLINK_NS);
+            writer.push('"');
+        }
+
+        let svg_paint = self.resolve_svg_paint(data, opts.resolve_current_color);
+
+        for attr in data.attrs() {
+            if svg_paint.is_some() && attr.name.ns == ns!() && &*attr.name.local == "style" {
+                continue;
+            }
+            writer.push(' ');
+            write_attr_name(&attr.name, writer);
+            writer.push_str("=\"");
+            if let Some(color) = current_color.as_deref()
+                && attr.value.contains("currentColor")
+            {
+                let value = attr.value.replace("currentColor", color);
+                encode_quoted_attribute_to_string(&value, writer);
+            } else {
+                encode_quoted_attribute_to_string(&attr.value, writer);
+            }
+            writer.push('"');
+        }
+        if let Some(paint) = &svg_paint {
+            let mut style = data
+                .attrs()
+                .iter()
+                .find(|attr| attr.name.ns == ns!() && &*attr.name.local == "style")
+                .map_or_default(|attr| format!("{};", attr.value));
+            style.push_str(paint);
+            writer.push_str(" style=\"");
+            encode_quoted_attribute_to_string(&style, writer);
+            writer.push('"');
+        }
+        if !has_children {
+            writer.push_str(" /");
+        }
+        writer.push('>');
+        if matches!(style, OutputStyle::Pretty) {
+            writer.push('\n');
+        }
+
+        if has_children {
+            for &child_id in &self.children {
+                self.tree()[child_id].write_outer_html_in_style(writer, opts, nesting + 1);
+            }
+
+            if matches!(style, OutputStyle::Pretty) {
+                for _ in 0..nesting {
+                    writer.push_str(INDENT);
                 }
             }
-            NodeData::Element(data) => {
-                if matches!(style, OutputStyle::Pretty) {
-                    for _ in 0..nesting {
-                        writer.push_str(INDENT);
-                    }
-                }
-                writer.push('<');
-                writer.push_str(&data.name.local);
-
-                if opts.declare_xlink_ns
-                    && nesting == 0
-                    && !data.attrs().iter().any(|attr| is_xlink_ns_decl(&attr.name))
-                {
-                    writer.push_str(" xmlns:xlink=\"");
-                    writer.push_str(XLINK_NS);
-                    writer.push('"');
-                }
-
-                let svg_paint = (opts.resolve_current_color && data.name.ns == ns!(svg))
-                    .then(|| self.primary_styles())
-                    .flatten()
-                    .map(|style| {
-                        let parent_style = self
-                            .parent
-                            .map(|parent_id| &self.tree()[parent_id])
-                            .filter(|parent| {
-                                parent
-                                    .element_data()
-                                    .is_some_and(|parent| parent.name.ns == ns!(svg))
-                            })
-                            .and_then(|parent| parent.primary_styles());
-                        let guard = self.guard().read();
-                        svg_paint_css(
-                            &style,
-                            parent_style.as_ref().map(|style| &***style),
-                            |name| is_declared_on_element(&style, &guard, name),
-                        )
-                    });
-
-                for attr in data.attrs() {
-                    if svg_paint.is_some() && attr.name.ns == ns!() && &*attr.name.local == "style"
-                    {
-                        continue;
-                    }
-                    writer.push(' ');
-                    write_attr_name(&attr.name, writer);
-                    writer.push_str("=\"");
-                    #[allow(clippy::unnecessary_unwrap)] // Convert to if-let chain once stabilised
-                    if current_color.is_some() && attr.value.contains("currentColor") {
-                        let value = attr
-                            .value
-                            .replace("currentColor", current_color.as_ref().unwrap());
-                        encode_quoted_attribute_to_string(&value, writer);
-                    } else {
-                        encode_quoted_attribute_to_string(&attr.value, writer);
-                    }
-                    writer.push('"');
-                }
-                if let Some(paint) = &svg_paint {
-                    let mut style = data
-                        .attrs()
-                        .iter()
-                        .find(|attr| attr.name.ns == ns!() && &*attr.name.local == "style")
-                        .map(|attr| format!("{};", attr.value))
-                        .unwrap_or_default();
-                    style.push_str(paint);
-                    writer.push_str(" style=\"");
-                    encode_quoted_attribute_to_string(&style, writer);
-                    writer.push('"');
-                }
-                if !has_children {
-                    writer.push_str(" /");
-                }
-                writer.push('>');
-                if matches!(style, OutputStyle::Pretty) {
-                    writer.push('\n');
-                }
-
-                if has_children {
-                    for &child_id in &self.children {
-                        self.tree()[child_id].write_outer_html_in_style(writer, opts, nesting + 1);
-                    }
-
-                    if matches!(style, OutputStyle::Pretty) {
-                        for _ in 0..nesting {
-                            writer.push_str(INDENT);
-                        }
-                    }
-                    writer.push_str("</");
-                    writer.push_str(&data.name.local);
-                    writer.push('>');
-                    if matches!(style, OutputStyle::Pretty) {
-                        writer.push('\n');
-                    }
-                }
+            writer.push_str("</");
+            writer.push_str(&data.name.local);
+            writer.push('>');
+            if matches!(style, OutputStyle::Pretty) {
+                writer.push('\n');
             }
         }
     }

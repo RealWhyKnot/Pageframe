@@ -52,10 +52,12 @@ impl RangeBounds {
         self.maximum / 2.0 - self.minimum / 2.0
     }
 
+    #[must_use]
     pub fn default_value(&self) -> f64 {
         self.sanitize(self.minimum + self.half_span())
     }
 
+    #[must_use]
     pub fn sanitize(&self, value: f64) -> f64 {
         if self.half_span() <= 0.0 {
             return self.minimum;
@@ -82,6 +84,7 @@ impl RangeBounds {
         }
     }
 
+    #[must_use]
     pub fn fraction(&self, value: f64) -> f64 {
         let half_span = self.half_span();
         if half_span <= 0.0 {
@@ -90,6 +93,7 @@ impl RangeBounds {
         ((value / 2.0 - self.minimum / 2.0) / half_span).clamp(0.0, 1.0)
     }
 
+    #[must_use]
     pub fn value_at_fraction(&self, fraction: f64) -> f64 {
         let fraction = if fraction.is_nan() {
             0.0
@@ -107,6 +111,7 @@ impl RangeBounds {
         (self.half_span() / 5.0).max(self.key_delta())
     }
 
+    #[must_use]
     pub fn value_for_key(&self, value: f64, key: &Key) -> Option<f64> {
         let next = match key {
             Key::Named(NamedKey::ArrowRight | NamedKey::ArrowUp) => value + self.key_delta(),
@@ -148,6 +153,7 @@ impl ElementData {
     }
 }
 
+#[must_use]
 pub fn format_input_number(value: f64) -> String {
     if value == 0.0 {
         return String::from("0");
@@ -170,13 +176,13 @@ impl BaseDocument {
         let Some(element) = self
             .nodes
             .get_mut(node_id)
-            .and_then(|n| n.element_data_mut())
+            .and_then(crate::Node::element_data_mut)
         else {
             return false;
         };
         let before = element.range_value();
         element.set_range_value(value);
-        let changed = element.range_value() != before;
+        let changed = (element.range_value() - before).abs() > f64::EPSILON;
         self.nodes[node_id].mark_ancestors_dirty();
         self.shell_provider.request_redraw();
         changed
@@ -187,7 +193,7 @@ impl BaseDocument {
         self.set_range_input_value(node_id, value)
     }
 
-    fn range_track_value(&self, node_id: NodeId, x: f32) -> Option<f64> {
+    fn range_track_value(&self, node_id: NodeId, pos_x: f32) -> Option<f64> {
         let node = self.nodes.get(node_id)?;
         let element = node.element_data()?;
         let layout = node.final_layout();
@@ -196,7 +202,7 @@ impl BaseDocument {
             f64::from(origin.x) + f64::from(layout.border.left) + f64::from(layout.padding.left);
         let width = f64::from(layout.content_box_width());
         let travel = (width - RANGE_THUMB_SIZE).max(0.0);
-        let offset = f64::from(x) - left - RANGE_THUMB_SIZE.min(width) / 2.0;
+        let offset = f64::from(pos_x) - left - RANGE_THUMB_SIZE.min(width) / 2.0;
         let fraction = if travel > 0.0 { offset / travel } else { 0.0 };
         Some(element.range_bounds().value_at_fraction(fraction))
     }
@@ -204,7 +210,7 @@ impl BaseDocument {
     fn range_value_of(&self, node_id: NodeId) -> f64 {
         self.nodes
             .get(node_id)
-            .and_then(|n| n.element_data())
+            .and_then(crate::Node::element_data)
             .map_or(0.0, ElementData::range_value)
     }
 
@@ -225,7 +231,7 @@ impl BaseDocument {
     pub(crate) fn start_range_drag(
         &mut self,
         node_id: NodeId,
-        x: f32,
+        pos_x: f32,
         dispatch_event: &mut dyn FnMut(DomEvent),
     ) {
         let start_value = self.range_value_of(node_id);
@@ -234,7 +240,7 @@ impl BaseDocument {
             start_value,
         });
         focus_node(self, node_id, dispatch_event);
-        if let Some(value) = self.range_track_value(node_id, x) {
+        if let Some(value) = self.range_track_value(node_id, pos_x) {
             self.move_range_to(node_id, value, dispatch_event);
         }
     }
@@ -242,10 +248,10 @@ impl BaseDocument {
     pub(crate) fn drag_range(
         &mut self,
         state: RangeDragState,
-        x: f32,
+        pos_x: f32,
         dispatch_event: &mut dyn FnMut(DomEvent),
     ) -> bool {
-        match self.range_track_value(state.node_id, x) {
+        match self.range_track_value(state.node_id, pos_x) {
             Some(value) => self.move_range_to(state.node_id, value, dispatch_event),
             None => false,
         }
@@ -257,7 +263,7 @@ impl BaseDocument {
         dispatch_event: &mut dyn FnMut(DomEvent),
     ) {
         let value = self.range_value_of(state.node_id);
-        if value != state.start_value {
+        if (value - state.start_value).abs() > f64::EPSILON {
             dispatch_change(state.node_id, format_input_number(value), dispatch_event);
         }
     }
@@ -268,7 +274,7 @@ impl BaseDocument {
         key: &Key,
         dispatch_event: &mut dyn FnMut(DomEvent),
     ) -> bool {
-        let Some(element) = self.nodes.get(node_id).and_then(|n| n.element_data()) else {
+        let Some(element) = self.nodes.get(node_id).and_then(crate::Node::element_data) else {
             return false;
         };
         let Some(next) = element
@@ -300,12 +306,12 @@ mod tests {
 
     #[test]
     fn sanitize_clamps_and_snaps() {
-        let b = bounds(0.0, 100.0, Some(1.0));
-        assert_eq!(b.default_value(), 50.0);
-        assert_eq!(b.sanitize(150.0), 100.0);
-        assert_eq!(b.sanitize(-3.0), 0.0);
-        assert_eq!(b.sanitize(33.4), 33.0);
-        assert_eq!(b.sanitize(33.5), 34.0);
+        let range = bounds(0.0, 100.0, Some(1.0));
+        assert_eq!(range.default_value(), 50.0);
+        assert_eq!(range.sanitize(150.0), 100.0);
+        assert_eq!(range.sanitize(-3.0), 0.0);
+        assert_eq!(range.sanitize(33.4), 33.0);
+        assert_eq!(range.sanitize(33.5), 34.0);
         let tens = bounds(0.0, 95.0, Some(10.0));
         assert_eq!(tens.sanitize(95.0), 90.0);
         assert_eq!(bounds(0.0, 1.0, None).sanitize(0.333), 0.333);
@@ -314,30 +320,39 @@ mod tests {
 
     #[test]
     fn fractions_map_both_ways() {
-        let b = bounds(-50.0, 50.0, Some(5.0));
-        assert_eq!(b.fraction(0.0), 0.5);
-        assert_eq!(b.value_at_fraction(0.26), -25.0);
-        assert_eq!(b.value_at_fraction(-1.0), -50.0);
-        assert_eq!(b.value_at_fraction(f64::NAN), -50.0);
-        assert_eq!(b.value_at_fraction(2.0), 50.0);
+        let range = bounds(-50.0, 50.0, Some(5.0));
+        assert_eq!(range.fraction(0.0), 0.5);
+        assert_eq!(range.value_at_fraction(0.26), -25.0);
+        assert_eq!(range.value_at_fraction(-1.0), -50.0);
+        assert_eq!(range.value_at_fraction(f64::NAN), -50.0);
+        assert_eq!(range.value_at_fraction(2.0), 50.0);
         let huge = bounds(-1e308, 1e308, None);
         assert_eq!(huge.value_at_fraction(1.0), 1e308);
     }
 
     #[test]
     fn keys_step_page_and_jump() {
-        let b = bounds(0.0, 100.0, Some(1.0));
+        let range = bounds(0.0, 100.0, Some(1.0));
         let key = |named| Key::Named(named);
         assert_eq!(
-            b.value_for_key(50.0, &key(NamedKey::ArrowRight)),
+            range.value_for_key(50.0, &key(NamedKey::ArrowRight)),
             Some(51.0)
         );
-        assert_eq!(b.value_for_key(50.0, &key(NamedKey::ArrowDown)), Some(49.0));
-        assert_eq!(b.value_for_key(50.0, &key(NamedKey::PageUp)), Some(60.0));
-        assert_eq!(b.value_for_key(5.0, &key(NamedKey::PageDown)), Some(0.0));
-        assert_eq!(b.value_for_key(50.0, &key(NamedKey::Home)), Some(0.0));
-        assert_eq!(b.value_for_key(50.0, &key(NamedKey::End)), Some(100.0));
-        assert_eq!(b.value_for_key(50.0, &key(NamedKey::Enter)), None);
+        assert_eq!(
+            range.value_for_key(50.0, &key(NamedKey::ArrowDown)),
+            Some(49.0)
+        );
+        assert_eq!(
+            range.value_for_key(50.0, &key(NamedKey::PageUp)),
+            Some(60.0)
+        );
+        assert_eq!(
+            range.value_for_key(5.0, &key(NamedKey::PageDown)),
+            Some(0.0)
+        );
+        assert_eq!(range.value_for_key(50.0, &key(NamedKey::Home)), Some(0.0));
+        assert_eq!(range.value_for_key(50.0, &key(NamedKey::End)), Some(100.0));
+        assert_eq!(range.value_for_key(50.0, &key(NamedKey::Enter)), None);
         let any = bounds(0.0, 1.0, None);
         assert_eq!(any.value_for_key(0.5, &key(NamedKey::ArrowUp)), Some(0.51));
     }
@@ -349,6 +364,6 @@ mod tests {
         assert_eq!(format_input_number(33.3), "33.3");
         assert_eq!(format_input_number(1e308), "1e+308");
         assert_eq!(format_input_number(1e-7), "1e-7");
-        assert_eq!(format_input_number(0.000001), "0.000001");
+        assert_eq!(format_input_number(0.000_001), "0.000001");
     }
 }

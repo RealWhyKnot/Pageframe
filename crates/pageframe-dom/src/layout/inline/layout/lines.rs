@@ -39,6 +39,15 @@ const CLONE_EDGE_PASSES: usize = 16;
 
 const CLONE_FIT_SLACK: f32 = 0.01;
 
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "Parley line Y coordinates are f64 while Taffy layout coordinates are f32"
+)]
+fn f64_to_f32(value: f64) -> f32 {
+    value as f32
+}
+
 #[derive(Clone, Copy, Default)]
 struct CloneEdge {
     start: f32,
@@ -116,10 +125,9 @@ fn clone_line_edges(
         }
         breaker.finish();
         let next = continued_clone_edges(nodes, layout, root, basis, scale);
-        let is_settled = next
-            .iter()
-            .enumerate()
-            .all(|(line, edge)| edge.opening == edges.get(line).map_or(0.0, |old| old.opening));
+        let is_settled = next.iter().enumerate().all(|(line, edge)| {
+            (edge.opening - edges.get(line).map_or(0.0, |old| old.opening)).abs() < f32::EPSILON
+        });
         edges = next;
         if is_settled {
             break;
@@ -206,7 +214,7 @@ fn set_line_slot(state: &mut BreakerState, slot: &ContentSlot, scale: f32, slack
     let max_advance = (slot.width * scale + slack).min(state.layout_max_advance());
     state.set_line_max_advance(max_advance);
     state.set_line_x(slot.x * scale);
-    state.set_line_y((slot.y * scale) as f64);
+    state.set_line_y(f64::from(slot.y * scale));
 }
 
 fn retry_line_slot(
@@ -217,8 +225,8 @@ fn retry_line_slot(
     scale: f32,
 ) -> Option<ContentSlot> {
     let segment_id = slot.segment_id?;
-    let line_y = (line.line_y_start / scale as f64) as f32;
-    let line_height = ((line.line_y_end - line.line_y_start) / scale as f64) as f32;
+    let line_y = f64_to_f32(line.line_y_start / f64::from(scale));
+    let line_height = f64_to_f32((line.line_y_end - line.line_y_start) / f64::from(scale));
     let advance = (line.metrics.advance - line.metrics.hanging_advance) / scale;
 
     if wraps && advance > 0.0 && advance > slot.width + FIT_TOLERANCE + LINE_FIT_EPSILON / scale {
@@ -237,6 +245,19 @@ fn retry_line_slot(
     let narrowed = narrowed_slot.x > slot.x + FIT_TOLERANCE
         || narrowed_slot.width < slot.width - FIT_TOLERANCE;
     narrowed.then_some(narrowed_slot)
+}
+
+struct LineBreakLoop<'a> {
+    line_bottoms: [f64; 2],
+    line_count_so_far: usize,
+    wraps: bool,
+    balanced_advances: Option<&'a [f32]>,
+    clone_edges: Vec<CloneEdge>,
+    end_share: f32,
+    line_slot: ContentSlot,
+    has_active_floats: bool,
+    pending_floats: Vec<PendingFloat>,
+    line_start_state: Option<BreakerState>,
 }
 
 impl LayoutPassState<'_> {
@@ -279,33 +300,182 @@ impl LayoutPassState<'_> {
             oof_candidates.append(&mut output.oof_candidates);
         }
     }
+
     pub(super) fn break_inline_lines(
         &mut self,
         inline_layout: &mut TextLayout,
         block_ctx: &mut BlockContext<'_>,
         oof_candidates: &mut OofCandidates,
-        options: LineLayoutOptions,
+        options: &LineLayoutOptions,
     ) -> ([f64; 2], usize) {
-        let LineLayoutOptions {
-            node_id,
-            parent_size,
-            float_child_inputs,
-            container_pb,
-            max_advance,
-            slack,
-            alignment,
-        } = options;
         let scale = self.viewport.scale();
-        let mut line_bottoms = [0.0; 2];
-        let mut line_count_so_far = 0;
-        let wraps = self.nodes[node_id]
+        let wraps = self.nodes[options.node_id]
             .primary_styles()
-            .is_none_or(|s| s.clone_text_wrap_mode() == stylo_to_parley::stylo::TextWrapMode::Wrap);
+            .is_none_or(|style| {
+                style.clone_text_wrap_mode() == stylo_to_parley::stylo::TextWrapMode::Wrap
+            });
+        let balance = self.compute_line_balance(inline_layout, block_ctx, options, wraps);
+        let balanced_advances = balance.as_ref().map(|(advances, _)| advances.as_slice());
+        let clone_edges = clone_line_edges(
+            &self.nodes,
+            inline_layout,
+            options.node_id,
+            options.max_advance,
+            scale,
+        );
+        let is_rtl = balance.as_ref().is_some_and(|(_, is_rtl)| *is_rtl);
+        let end_share = alignment_end_share(options.alignment, is_rtl);
+        let mut breaker = inline_layout.layout.break_lines();
+        let line_slot = block_ctx.find_content_slot(0.0, 0.0, Clear::None, None);
+        let has_active_floats = line_slot.segment_id.is_some();
+        let state = breaker.state_mut();
+        state.set_layout_max_advance(options.max_advance);
+        set_line_slot(state, &line_slot, scale, options.slack);
+        if let Some((line_x, advance)) =
+            balanced_line_box(balanced_advances, 0, options.max_advance, end_share)
+        {
+            state.set_line_x(line_x);
+            state.set_line_max_advance(advance);
+        }
+        reserve_clone_edges(state, &clone_edges, 0);
+
+        let mut loop_state = LineBreakLoop {
+            line_bottoms: [0.0; 2],
+            line_count_so_far: 0,
+            wraps,
+            balanced_advances,
+            clone_edges,
+            end_share,
+            line_slot,
+            has_active_floats,
+            pending_floats: Vec::new(),
+            line_start_state: has_active_floats.then(|| breaker.state().clone()),
+        };
+
+        while let Some(yield_data) = breaker.break_next() {
+            match yield_data {
+                YieldData::LineBreak(line_break_data) => {
+                    self.handle_line_break(
+                        &mut breaker,
+                        block_ctx,
+                        oof_candidates,
+                        options,
+                        &mut loop_state,
+                        &line_break_data,
+                    );
+                }
+                YieldData::MaxHeightExceeded(_data) => {}
+                YieldData::InlineBoxBreak(box_break_data) => {
+                    self.handle_inline_box_break(
+                        &mut breaker,
+                        block_ctx,
+                        oof_candidates,
+                        options,
+                        &mut loop_state,
+                        &box_break_data,
+                    );
+                }
+            }
+        }
+        breaker.finish();
+        (loop_state.line_bottoms, loop_state.line_count_so_far)
+    }
+
+    fn handle_line_break(
+        &mut self,
+        breaker: &mut parley::BreakLines<'_, crate::node::TextBrush>,
+        block_ctx: &mut BlockContext<'_>,
+        oof_candidates: &mut OofCandidates,
+        options: &LineLayoutOptions,
+        loop_state: &mut LineBreakLoop<'_>,
+        line_break_data: &LineBreakData,
+    ) {
+        let scale = self.viewport.scale();
+        if let Some(saved_state) = loop_state.line_start_state.take()
+            && let Some(retry_slot) = retry_line_slot(
+                block_ctx,
+                &loop_state.line_slot,
+                line_break_data,
+                loop_state.wraps,
+                scale,
+            )
+        {
+            loop_state.pending_floats.clear();
+            loop_state.line_slot = retry_slot;
+            loop_state.has_active_floats = loop_state.line_slot.segment_id.is_some();
+            breaker.revert_to(saved_state);
+            set_line_slot(
+                breaker.state_mut(),
+                &loop_state.line_slot,
+                scale,
+                options.slack,
+            );
+            reserve_clone_edges(
+                breaker.state_mut(),
+                &loop_state.clone_edges,
+                loop_state.line_count_so_far,
+            );
+            loop_state.line_start_state = loop_state
+                .has_active_floats
+                .then(|| breaker.state().clone());
+            return;
+        }
+        loop_state.line_bottoms[loop_state.line_count_so_far % 2] = line_break_data.line_y_end;
+        loop_state.line_count_so_far += 1;
+        if line_break_data.reason == BreakReason::Explicit {
+            loop_state.balanced_advances = None;
+        }
+
+        let state = breaker.state_mut();
+        if !loop_state.pending_floats.is_empty() {
+            let min_y = f64_to_f32(state.line_y()) / scale;
+            for float in loop_state.pending_floats.drain(..) {
+                self.place_inline_float(
+                    block_ctx,
+                    float,
+                    min_y,
+                    options.container_pb,
+                    oof_candidates,
+                );
+            }
+            loop_state.has_active_floats = true;
+        }
+
+        if loop_state.has_active_floats {
+            let min_y = state.line_y() / f64::from(scale);
+            loop_state.line_slot =
+                block_ctx.find_content_slot(f64_to_f32(min_y), 0.0, Clear::None, None);
+            loop_state.has_active_floats = loop_state.line_slot.segment_id.is_some();
+            set_line_slot(state, &loop_state.line_slot, scale, options.slack);
+        } else {
+            let (line_x, advance) = balanced_line_box(
+                loop_state.balanced_advances,
+                loop_state.line_count_so_far,
+                options.max_advance,
+                loop_state.end_share,
+            )
+            .unwrap_or((0.0, options.max_advance));
+            state.set_line_x(line_x);
+            state.set_line_max_advance(advance);
+        }
+        reserve_clone_edges(state, &loop_state.clone_edges, loop_state.line_count_so_far);
+        loop_state.line_start_state = loop_state
+            .has_active_floats
+            .then(|| breaker.state().clone());
+    }
+
+    fn compute_line_balance(
+        &self,
+        inline_layout: &mut TextLayout,
+        block_ctx: &BlockContext<'_>,
+        options: &LineLayoutOptions,
+        wraps: bool,
+    ) -> Option<(Vec<f32>, bool)> {
         let balances = wraps
             && !inline_layout.has_clone_spans
-            && self.nodes[node_id]
+            && self.nodes[options.node_id]
                 .primary_styles()
-                .is_some_and(|s| s.slow_clone_text_wrap_style() == TextWrapStyle::Balance)
+                .is_some_and(|style| style.slow_clone_text_wrap_style() == TextWrapStyle::Balance)
             && !inline_layout
                 .layout
                 .inline_boxes()
@@ -314,171 +484,110 @@ impl LayoutPassState<'_> {
                 .find_content_slot(0.0, 0.0, Clear::None, None)
                 .segment_id
                 .is_none();
-        let balance = balances
-            .then(|| balanced_line_advances(&mut inline_layout.layout, max_advance))
-            .flatten();
-        let mut balanced_advances = balance.as_ref().map(|(advances, _)| advances.as_slice());
-        let clone_edges = clone_line_edges(&self.nodes, inline_layout, node_id, max_advance, scale);
-        let is_rtl = balance.as_ref().is_some_and(|(_, is_rtl)| *is_rtl);
-        let end_share = match alignment {
-            parley::layout::Alignment::Center => 0.5,
-            parley::layout::Alignment::Right => 1.0,
-            parley::layout::Alignment::Left => 0.0,
-            parley::layout::Alignment::End if is_rtl => 0.0,
-            parley::layout::Alignment::End => 1.0,
-            parley::layout::Alignment::Start | parley::layout::Alignment::Justify if is_rtl => 1.0,
-            parley::layout::Alignment::Start | parley::layout::Alignment::Justify => 0.0,
-        };
-        let mut breaker = inline_layout.layout.break_lines();
-        let mut line_slot = block_ctx.find_content_slot(0.0, 0.0, Clear::None, None);
-        let mut has_active_floats = line_slot.segment_id.is_some();
-        let mut pending_floats: Vec<PendingFloat> = Vec::new();
+        balances
+            .then(|| balanced_line_advances(&mut inline_layout.layout, options.max_advance))
+            .flatten()
+    }
+
+    fn handle_inline_box_break(
+        &mut self,
+        breaker: &mut parley::BreakLines<'_, crate::node::TextBrush>,
+        block_ctx: &mut BlockContext<'_>,
+        oof_candidates: &mut OofCandidates,
+        options: &LineLayoutOptions,
+        loop_state: &mut LineBreakLoop<'_>,
+        box_break_data: &parley::BoxBreakData,
+    ) {
+        let scale = self.viewport.scale();
         let state = breaker.state_mut();
-        state.set_layout_max_advance(max_advance);
-        set_line_slot(state, &line_slot, scale, slack);
-        if let Some((x, advance)) = balanced_line_box(balanced_advances, 0, max_advance, end_share)
-        {
-            state.set_line_x(x);
-            state.set_line_max_advance(advance);
+        let node_id = NodeId::from_u64(box_break_data.inline_box_id);
+
+        let (direction, clear, margin) = {
+            let style = self.child_layout_style(&self.nodes[node_id]);
+            let direction = match style.float() {
+                Float::Left => taffy::FloatDirection::Left,
+                Float::Right => taffy::FloatDirection::Right,
+                Float::None => unreachable!(),
+            };
+            (
+                direction,
+                style.clear(),
+                style
+                    .margin()
+                    .resolve_or_zero(options.parent_size, resolve_calc_value),
+            )
+        };
+
+        let output =
+            self.compute_child_layout(crate::taffy_node_id(node_id), options.float_child_inputs);
+        let float_width = (output.size.width + margin.left + margin.right) * scale;
+        let float = PendingFloat {
+            node_id,
+            output,
+            margin,
+            direction,
+            clear,
+        };
+
+        let opens_line = loop_state.pending_floats.is_empty() && box_break_data.advance <= 0.0;
+        let fits_on_line = opens_line
+            || (loop_state.pending_floats.is_empty()
+                && box_break_data.advance + float_width
+                    <= state.line_max_advance() + 0.001 * scale);
+        if fits_on_line {
+            let min_y = f64_to_f32(state.line_y()) / scale;
+            self.place_inline_float(
+                block_ctx,
+                float,
+                min_y,
+                options.container_pb,
+                oof_candidates,
+            );
+
+            let min_y = state.line_y() / f64::from(scale);
+            loop_state.line_slot =
+                block_ctx.find_content_slot(f64_to_f32(min_y), 0.0, Clear::None, None);
+            loop_state.has_active_floats = loop_state.line_slot.segment_id.is_some();
+            set_line_slot(state, &loop_state.line_slot, scale, options.slack);
+
+            if !opens_line {
+                loop_state.line_start_state = None;
+            }
+        } else {
+            loop_state.pending_floats.push(float);
         }
-        reserve_clone_edges(state, &clone_edges, 0);
 
-        let mut line_start_state = has_active_floats.then(|| breaker.state().clone());
+        state.append_inline_box_to_line(
+            box_break_data.advance,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        );
+        if opens_line {
+            loop_state.line_start_state = loop_state
+                .has_active_floats
+                .then(|| breaker.state().clone());
+        }
+    }
+}
 
-        while let Some(yield_data) = breaker.break_next() {
-            match yield_data {
-                YieldData::LineBreak(line_break_data) => {
-                    if let Some(saved_state) = line_start_state.take()
-                        && let Some(retry_slot) =
-                            retry_line_slot(block_ctx, &line_slot, &line_break_data, wraps, scale)
-                    {
-                        pending_floats.clear();
-                        line_slot = retry_slot;
-                        has_active_floats = line_slot.segment_id.is_some();
-                        breaker.revert_to(saved_state);
-                        set_line_slot(breaker.state_mut(), &line_slot, scale, slack);
-                        reserve_clone_edges(breaker.state_mut(), &clone_edges, line_count_so_far);
-                        line_start_state = has_active_floats.then(|| breaker.state().clone());
-                        continue;
-                    }
-                    line_bottoms[line_count_so_far % 2] = line_break_data.line_y_end;
-                    line_count_so_far += 1;
-                    if line_break_data.reason == BreakReason::Explicit {
-                        balanced_advances = None;
-                    }
-
-                    let state = breaker.state_mut();
-
-                    if !pending_floats.is_empty() {
-                        let min_y = state.line_y() as f32 / scale;
-                        for float in pending_floats.drain(..) {
-                            self.place_inline_float(
-                                block_ctx,
-                                float,
-                                min_y,
-                                container_pb,
-                                oof_candidates,
-                            );
-                        }
-                        has_active_floats = true;
-                    }
-
-                    if has_active_floats {
-                        let min_y = state.line_y() / scale as f64;
-                        line_slot =
-                            block_ctx.find_content_slot(min_y as f32, 0.0, Clear::None, None);
-                        has_active_floats = line_slot.segment_id.is_some();
-                        set_line_slot(state, &line_slot, scale, slack);
-                    } else {
-                        let (x, advance) = balanced_line_box(
-                            balanced_advances,
-                            line_count_so_far,
-                            max_advance,
-                            end_share,
-                        )
-                        .unwrap_or((0.0, max_advance));
-                        state.set_line_x(x);
-                        state.set_line_max_advance(advance);
-                    }
-                    reserve_clone_edges(state, &clone_edges, line_count_so_far);
-
-                    line_start_state = has_active_floats.then(|| breaker.state().clone());
-                    continue;
-                }
-                YieldData::MaxHeightExceeded(_data) => {
-                    continue;
-                }
-                YieldData::InlineBoxBreak(box_break_data) => {
-                    let state = breaker.state_mut();
-                    let node_id = NodeId::from_u64(box_break_data.inline_box_id);
-
-                    let (direction, clear, margin) = {
-                        let style = self.child_layout_style(&self.nodes[node_id]);
-                        let direction = match style.float() {
-                            Float::Left => taffy::FloatDirection::Left,
-                            Float::Right => taffy::FloatDirection::Right,
-                            Float::None => unreachable!(),
-                        };
-                        (
-                            direction,
-                            style.clear(),
-                            style
-                                .margin()
-                                .resolve_or_zero(parent_size, resolve_calc_value),
-                        )
-                    };
-
-                    let output = self
-                        .compute_child_layout(crate::taffy_node_id(node_id), float_child_inputs);
-                    let float_width = (output.size.width + margin.left + margin.right) * scale;
-                    let float = PendingFloat {
-                        node_id,
-                        output,
-                        margin,
-                        direction,
-                        clear,
-                    };
-
-                    let opens_line = pending_floats.is_empty() && box_break_data.advance <= 0.0;
-                    let fits_on_line = opens_line
-                        || (pending_floats.is_empty()
-                            && box_break_data.advance + float_width
-                                <= state.line_max_advance() + 0.001 * scale);
-                    if !fits_on_line {
-                        pending_floats.push(float);
-                    } else {
-                        let min_y = state.line_y() as f32 / scale;
-                        self.place_inline_float(
-                            block_ctx,
-                            float,
-                            min_y,
-                            container_pb,
-                            oof_candidates,
-                        );
-
-                        let min_y = state.line_y() / scale as f64;
-                        line_slot =
-                            block_ctx.find_content_slot(min_y as f32, 0.0, Clear::None, None);
-                        has_active_floats = line_slot.segment_id.is_some();
-                        set_line_slot(state, &line_slot, scale, slack);
-
-                        if !opens_line {
-                            line_start_state = None;
-                        }
-                    }
-
-                    state.append_inline_box_to_line(
-                        box_break_data.advance,
-                        f32::NEG_INFINITY,
-                        f32::NEG_INFINITY,
-                    );
-                    if opens_line {
-                        line_start_state = has_active_floats.then(|| breaker.state().clone());
-                    }
-                }
+fn alignment_end_share(alignment: parley::layout::Alignment, is_rtl: bool) -> f32 {
+    match alignment {
+        parley::layout::Alignment::Center => 0.5,
+        parley::layout::Alignment::Right => 1.0,
+        parley::layout::Alignment::Left => 0.0,
+        parley::layout::Alignment::End => {
+            if is_rtl {
+                0.0
+            } else {
+                1.0
             }
         }
-        breaker.finish();
-        (line_bottoms, line_count_so_far)
+        parley::layout::Alignment::Start | parley::layout::Alignment::Justify => {
+            if is_rtl {
+                1.0
+            } else {
+                0.0
+            }
+        }
     }
 }

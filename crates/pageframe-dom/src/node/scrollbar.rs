@@ -52,8 +52,7 @@ impl Node {
     /// The node's computed `scrollbar-width`.
     pub fn scrollbar_width(&self) -> ScrollbarWidth {
         self.primary_styles()
-            .map(|style| style.clone_scrollbar_width())
-            .unwrap_or(ScrollbarWidth::Auto)
+            .map_or(ScrollbarWidth::Auto, |style| style.clone_scrollbar_width())
     }
 
     /// The node's computed `scrollbar-color`, with colors resolved against
@@ -89,11 +88,11 @@ impl Node {
         let (overflow, scroll_extent) = match axis {
             AbsoluteAxis::Horizontal => (
                 overflow_x,
-                (self.scroll_width() - self.client_width()) as f64,
+                f64::from(self.scroll_width() - self.client_width()),
             ),
             AbsoluteAxis::Vertical => (
                 overflow_y,
-                (self.scroll_height() - self.client_height()) as f64,
+                f64::from(self.scroll_height() - self.client_height()),
             ),
         };
         match overflow {
@@ -109,10 +108,10 @@ impl Node {
     fn scrollport(&self) -> KurboRect {
         let layout = self.final_layout();
         KurboRect::new(
-            layout.border.left as f64,
-            layout.border.top as f64,
-            layout.size.width as f64 - layout.border.right as f64,
-            layout.size.height as f64 - layout.border.bottom as f64,
+            f64::from(layout.border.left),
+            f64::from(layout.border.top),
+            f64::from(layout.size.width) - f64::from(layout.border.right),
+            f64::from(layout.size.height) - f64::from(layout.border.bottom),
         )
     }
 
@@ -180,12 +179,12 @@ impl Node {
         let port = self.scrollport();
         let (scroll_extent, viewport_len, thumb_len) = match axis {
             AbsoluteAxis::Horizontal => (
-                (self.scroll_width() - self.client_width()) as f64,
+                f64::from(self.scroll_width() - self.client_width()),
                 port.width(),
                 thumb.width(),
             ),
             AbsoluteAxis::Vertical => (
-                (self.scroll_height() - self.client_height()) as f64,
+                f64::from(self.scroll_height() - self.client_height()),
                 port.height(),
                 thumb.height(),
             ),
@@ -201,7 +200,7 @@ impl Node {
     /// border-box coordinates), if any. The `scrollbars` feature's single
     /// behavioral gate: returning `None` keeps unpainted thumbs from ever
     /// claiming pointer events.
-    pub(crate) fn scrollbar_at_local(&self, x: f64, y: f64) -> Option<ScrollbarRef> {
+    pub(crate) fn scrollbar_at_local(&self, x_pos: f64, y_pos: f64) -> Option<ScrollbarRef> {
         if !cfg!(feature = "scrollbars") {
             return None;
         }
@@ -210,7 +209,7 @@ impl Node {
                 continue;
             }
             if let Some(thumb) = self.scrollbar_thumb(axis)
-                && thumb.contains(kurbo::Point::new(x, y))
+                && thumb.contains(kurbo::Point::new(x_pos, y_pos))
             {
                 return Some(ScrollbarRef {
                     node_id: self.id,
@@ -228,11 +227,11 @@ mod tests {
 
     #[test]
     fn opacity_holds_through_the_fade_delay_then_fades_out() {
-        assert_eq!(opacity_at(Duration::ZERO), 1.0);
-        assert_eq!(opacity_at(FADE_DELAY), 1.0);
+        assert!((opacity_at(Duration::ZERO) - 1.0).abs() < f32::EPSILON);
+        assert!((opacity_at(FADE_DELAY) - 1.0).abs() < f32::EPSILON);
         let mid_fade = opacity_at(FADE_DELAY + FADE_DURATION / 2);
         assert!((mid_fade - 0.5).abs() < 0.01, "got {mid_fade}");
-        assert_eq!(opacity_at(FADE_DELAY + FADE_DURATION), 0.0);
-        assert_eq!(opacity_at(Duration::from_secs(3600)), 0.0);
+        assert!(opacity_at(FADE_DELAY + FADE_DURATION).abs() < f32::EPSILON);
+        assert!(opacity_at(Duration::from_secs(3600)).abs() < f32::EPSILON);
     }
 }

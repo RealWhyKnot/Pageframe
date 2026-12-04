@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use num_traits::ToPrimitive;
 use usvg::roxmltree;
 
 /// Dimensions declared on the root `<svg>` element, before any resolution.
@@ -30,6 +31,7 @@ impl SvgIntrinsicDimensions {
     /// `None` and percentages unresolved. [`usvg::Tree`] does not preserve
     /// these (it always resolves to a concrete size), so they are read from
     /// the XML document here.
+    #[must_use]
     pub fn from_xmltree(doc: &roxmltree::Document) -> Self {
         let root = doc.root_element();
 
@@ -39,21 +41,27 @@ impl SvgIntrinsicDimensions {
         // Parsed manually rather than via `svgtypes::ViewBox`, which rejects
         // zero sizes: a zero `viewBox` width/height is distinguished from an
         // invalid `viewBox` as it disables rendering of the element.
-        let view_box_dims = root.attribute("viewBox").and_then(|s| {
-            let mut numbers = svgtypes::NumberListParser::from(s);
-            let x = numbers.next()?.ok()? as f32;
-            let y = numbers.next()?.ok()? as f32;
-            let w = numbers.next()?.ok()? as f32;
-            let h = numbers.next()?.ok()? as f32;
-            (numbers.next().is_none() && w.is_finite() && h.is_finite() && w >= 0.0 && h >= 0.0)
-                .then_some((x, y, w, h))
+        let view_box_dims = root.attribute("viewBox").and_then(|attr| {
+            let mut numbers = svgtypes::NumberListParser::from(attr);
+            let min_x = numbers.next()?.ok()?.to_f32()?;
+            let min_y = numbers.next()?.ok()?.to_f32()?;
+            let width = numbers.next()?.ok()?.to_f32()?;
+            let height = numbers.next()?.ok()?.to_f32()?;
+            (numbers.next().is_none()
+                && width.is_finite()
+                && height.is_finite()
+                && width >= 0.0
+                && height >= 0.0)
+                .then_some((min_x, min_y, width, height))
         });
-        let view_box =
-            view_box_dims.and_then(|(x, y, w, h)| usvg::NonZeroRect::from_xywh(x, y, w, h));
-        let degenerate_view_box = view_box_dims.is_some_and(|(_, _, w, h)| w == 0.0 || h == 0.0);
+        let view_box = view_box_dims.and_then(|(min_x, min_y, width, height)| {
+            usvg::NonZeroRect::from_xywh(min_x, min_y, width, height)
+        });
+        let degenerate_view_box =
+            view_box_dims.is_some_and(|(_, _, width, height)| width == 0.0 || height == 0.0);
         let preserve_aspect_ratio = root
             .attribute("preserveAspectRatio")
-            .and_then(|s| s.parse().ok())
+            .and_then(|attr| attr.parse().ok())
             .unwrap_or_default();
 
         Self {
@@ -99,7 +107,7 @@ impl SvgImageData {
             data
         };
 
-        let text = std::str::from_utf8(data).map_err(|_| usvg::Error::NotAnUtf8Str)?;
+        let text = std::str::from_utf8(data).map_err(|_utf8_err| usvg::Error::NotAnUtf8Str)?;
         let xml_options = roxmltree::ParsingOptions {
             allow_dtd: true,
             ..Default::default()
@@ -115,6 +123,7 @@ impl SvgImageData {
 
     /// The intrinsic width in CSS px, present only when the root `<svg>`
     /// declared an absolute (non-percentage) `width`.
+    #[must_use]
     pub fn intrinsic_width(&self) -> Option<f32> {
         use svgtypes::LengthUnit;
         let declared = self
@@ -126,6 +135,7 @@ impl SvgImageData {
 
     /// The intrinsic height in CSS px, present only when the root `<svg>`
     /// declared an absolute (non-percentage) `height`.
+    #[must_use]
     pub fn intrinsic_height(&self) -> Option<f32> {
         use svgtypes::LengthUnit;
         let declared = self
@@ -136,6 +146,7 @@ impl SvgImageData {
     }
 
     /// The aspect ratio of the root `<svg>`'s `viewBox`, if it declares one.
+    #[must_use]
     pub fn viewbox_aspect_ratio(&self) -> Option<f32> {
         self.intrinsic_dimensions
             .view_box
@@ -145,6 +156,7 @@ impl SvgImageData {
     /// The transform from the rendered tree (in [`usvg::Tree::size`] units) to a
     /// viewport of the given size, applying the root `viewBox` and
     /// `preserveAspectRatio`. Without a `viewBox` the tree is stretched to fill it.
+    #[must_use]
     pub fn viewport_transform(&self, width: f32, height: f32) -> usvg::Transform {
         let size = self.tree.size();
         let stretch = usvg::Transform::from_scale(width / size.width(), height / size.height());
@@ -170,22 +182,24 @@ impl SvgImageData {
     /// attributes behave as presentation attributes. SVG used as an image
     /// (e.g. `<img src>` or a background) must use [`Self::intrinsic_width`],
     /// as its intrinsic dimensions are context-free per CSS.
+    #[must_use]
     pub fn resolved_width(&self, container_width: Option<f32>) -> Option<f32> {
         use svgtypes::LengthUnit;
         match self.intrinsic_dimensions.width {
             Some(len) if len.unit != LengthUnit::Percent => Some(self.tree.size().width()),
-            Some(len) => container_width.map(|cw| cw * (len.number as f32) / 100.0),
+            Some(len) => container_width.map(|cw| cw * len.number.to_f32().unwrap_or(0.0) / 100.0),
             None => None,
         }
     }
 
     /// The root `height` attribute resolved against a containing block height.
     /// See [`Self::resolved_width`].
+    #[must_use]
     pub fn resolved_height(&self, container_height: Option<f32>) -> Option<f32> {
         use svgtypes::LengthUnit;
         match self.intrinsic_dimensions.height {
             Some(len) if len.unit != LengthUnit::Percent => Some(self.tree.size().height()),
-            Some(len) => container_height.map(|ch| ch * (len.number as f32) / 100.0),
+            Some(len) => container_height.map(|ch| ch * len.number.to_f32().unwrap_or(0.0) / 100.0),
             None => None,
         }
     }
@@ -194,9 +208,10 @@ impl SvgImageData {
     /// `width`/`height` when both are absolute lengths, otherwise the
     /// `viewBox` ratio, otherwise the ratio of the resolved
     /// [`usvg::Tree::size`] (which is always non-zero).
+    #[must_use]
     pub fn aspect_ratio(&self) -> f32 {
         match (self.intrinsic_width(), self.intrinsic_height()) {
-            (Some(w), Some(h)) => w / h,
+            (Some(width), Some(height)) => width / height,
             _ => self.viewbox_aspect_ratio().unwrap_or_else(|| {
                 let size = self.tree.size();
                 size.width() / size.height()
@@ -208,12 +223,13 @@ impl SvgImageData {
     /// sizing: a missing dimension is computed from the declared one and the
     /// intrinsic aspect ratio; if neither is declared, the resolved
     /// [`usvg::Tree::size`] is used as a fallback.
+    #[must_use]
     pub fn intrinsic_size(&self) -> (f32, f32) {
         let aspect_ratio = self.aspect_ratio();
         match (self.intrinsic_width(), self.intrinsic_height()) {
-            (Some(w), Some(h)) => (w, h),
-            (Some(w), None) => (w, w / aspect_ratio),
-            (None, Some(h)) => (h * aspect_ratio, h),
+            (Some(width), Some(height)) => (width, height),
+            (Some(width), None) => (width, width / aspect_ratio),
+            (None, Some(height)) => (height * aspect_ratio, height),
             (None, None) => {
                 // No intrinsic dimensions. If there is an intrinsic aspect ratio, apply
                 // the CSS default sizing algorithm: contain within the default object

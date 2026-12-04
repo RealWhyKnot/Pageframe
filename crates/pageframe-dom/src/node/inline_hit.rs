@@ -2,7 +2,7 @@ use super::TextBrush;
 use super::node::{FontExtent, LineAxes, Node};
 use crate::inline_trim::{LineSpan, LineTrim, is_reordered_preserved_space, settle_line_spans};
 use pageframe_traits::node_id::NodeId;
-use parley::{LineMetrics, PositionedLayoutItem};
+use parley::{Line, LineMetrics, PositionedLayoutItem};
 use smallvec::SmallVec;
 use style::computed_values::pointer_events::T as PointerEvents;
 use style::computed_values::visibility::T as Visibility;
@@ -110,10 +110,10 @@ const LINE_REACH: f32 = 1.0e9;
 impl Node {
     pub(crate) fn inline_hit_reach(&self) -> f32 {
         self.span_geometry()
-            .map_or(0.0, |geometry| self.hit_reach(geometry.basis))
+            .map_or(0.0, |geometry| self.inline_span_reach(geometry.basis))
     }
 
-    fn hit_reach(&self, span_basis: f32) -> f32 {
+    fn inline_span_reach(&self, span_basis: f32) -> f32 {
         let basis = self.inset_basis();
         let tree = self.tree();
         let kids = |node: &Node| {
@@ -222,20 +222,19 @@ impl Node {
                     .iter()
                     .rposition(|span| span.node_id == node_id)
                     .filter(|&slot| found.spans[slot].continues(start, is_reordered_space));
-                let slot = match existing {
-                    Some(slot) => slot,
-                    None => {
-                        found.spans.push(LineSpan {
-                            node_id,
-                            left: start,
-                            right: end,
-                            is_start: false,
-                            is_end: false,
-                            has_reordered_space: false,
-                        });
-                        found.first.push(index);
-                        found.spans.len() - 1
-                    }
+                let slot = if let Some(slot) = existing {
+                    slot
+                } else {
+                    found.spans.push(LineSpan {
+                        node_id,
+                        left: start,
+                        right: end,
+                        is_start: false,
+                        is_end: false,
+                        has_reordered_space: false,
+                    });
+                    found.first.push(index);
+                    found.spans.len() - 1
                 };
                 let span = &mut found.spans[slot];
                 span.left = span.left.min(start);
@@ -411,51 +410,19 @@ impl Node {
 
     pub(crate) fn inline_hit(
         &self,
-        x: f32,
-        y: f32,
+        x_pos: f32,
+        y_pos: f32,
         probe: &super::hit_probe::HitProbe,
         scope: InlineScope,
     ) -> Option<InlineHit> {
         let inline_layout = self.element_data()?.inline_layout_data.as_ref()?;
         let layout = &inline_layout.layout;
         let geometry = self.span_geometry()?;
-        let text = inline_layout.text.as_str();
-        let tree = self.tree();
-        let order = |id: NodeId, line: usize, item: usize| {
-            let chain = self.span_chain(id).unwrap_or_default();
-            HitOrder {
-                is_layered: chain
-                    .iter()
-                    .any(|id| tree.get(*id).is_some_and(is_positioned)),
-                line,
-                item,
-                depth: chain.len(),
-            }
-        };
-        let in_scope = |id: NodeId| match scope {
-            InlineScope::All | InlineScope::Above(_) => true,
-            InlineScope::Flow => !self
-                .span_chain(id)
-                .unwrap_or_default()
-                .iter()
-                .any(|id| tree.get(*id).is_some_and(Node::starts_inline_layer)),
-            InlineScope::Layer(layer) => self.span_chain(id).unwrap_or_default().contains(&layer),
-        };
-        let mut box_key: Option<HitOrder> = None;
-        let mut best: Option<(HitOrder, InlineHit)> = None;
-        let mut offer = |key: HitOrder, hit: InlineHit| {
-            if !in_scope(hit.node_id) {
-                return;
-            }
-            if best.as_ref().is_none_or(|(known, _)| key >= *known) {
-                best = Some((key, hit));
-            }
-        };
         let reach = self.layout_data().inline_hit_reach * geometry.scale;
         let (_, block) = self.inline_layout_point(
             geometry.block_offset,
-            x - geometry.inset.left,
-            y - geometry.inset.top,
+            x_pos - geometry.inset.left,
+            y_pos - geometry.inset.top,
         );
         let block = block * geometry.scale;
         let offset = self.layout_data().unsnapped.offset;
@@ -472,107 +439,161 @@ impl Node {
             },
             offset,
         );
-        let is_layered = |id: NodeId| {
-            self.span_chain(id)
-                .unwrap_or_default()
-                .iter()
-                .any(|id| tree.get(*id).is_some_and(Node::starts_inline_layer))
+        let ctx = InlineHitCtx {
+            geometry: &geometry,
+            text: inline_layout.text.as_str(),
+            x_pos,
+            y_pos,
+            probe,
+            scope,
+            offset,
+            device_scale,
+            content,
         };
         let count = layout.len();
-        let is_mirrored = layout
-            .get(0)
-            .zip(count.checked_sub(1).and_then(|last| layout.get(last)))
-            .is_some_and(|(first, last)| {
-                first.metrics().block_min_coord > last.metrics().block_min_coord
-            });
-        let line_index_at = |position: usize| {
-            if is_mirrored {
+        let (low, is_mirrored) = inline_hit_start_line(layout, block, reach);
+        let mut state = InlineHitState::default();
+        for position in low..count {
+            let line_index = if is_mirrored {
                 count.saturating_sub(position + 1)
             } else {
                 position
-            }
-        };
-        let mut low = 0;
-        let mut high = count;
-        while low < high {
-            let middle = low + (high - low) / 2;
-            let is_above = layout
-                .get(line_index_at(middle))
-                .is_some_and(|line| line.metrics().block_max_coord + reach < block);
-            if is_above {
-                low = middle + 1;
-            } else {
-                high = middle;
-            }
-        }
-        for position in low..count {
-            let line_index = line_index_at(position);
+            };
             let Some(line) = layout.get(line_index) else {
                 break;
             };
             if line.metrics().block_min_coord - reach > block {
                 break;
             }
-            let trim = LineTrim::new(self, &line, text);
-            let line_box = intersection(
-                shifted(
-                    self.inline_item_rect(
-                        &geometry,
-                        (-LINE_REACH, LINE_REACH),
-                        (
-                            line.metrics().block_min_coord,
-                            line.metrics().block_max_coord,
-                        ),
-                        (0.0, 0.0),
+            self.hit_test_inline_line(&ctx, &line, line_index, &mut state);
+        }
+        match scope {
+            InlineScope::Above(_) => state
+                .best
+                .filter(|(key, _)| state.box_key.is_some_and(|above| *key > above))
+                .map(|(_, hit)| hit),
+            _ => state.best.map(|(_, hit)| hit),
+        }
+    }
+
+    fn hit_order(&self, id: NodeId, line: usize, item: usize) -> HitOrder {
+        let tree = self.tree();
+        let chain = self.span_chain(id).unwrap_or_default();
+        HitOrder {
+            is_layered: chain
+                .iter()
+                .any(|node_id| tree.get(*node_id).is_some_and(is_positioned)),
+            line,
+            item,
+            depth: chain.len(),
+        }
+    }
+
+    fn in_hit_scope(&self, scope: InlineScope, id: NodeId) -> bool {
+        let tree = self.tree();
+        match scope {
+            InlineScope::All | InlineScope::Above(_) => true,
+            InlineScope::Flow => !self
+                .span_chain(id)
+                .unwrap_or_default()
+                .iter()
+                .any(|node_id| tree.get(*node_id).is_some_and(Node::starts_inline_layer)),
+            InlineScope::Layer(layer) => self.span_chain(id).unwrap_or_default().contains(&layer),
+        }
+    }
+
+    fn is_inline_layered(&self, id: NodeId) -> bool {
+        let tree = self.tree();
+        self.span_chain(id)
+            .unwrap_or_default()
+            .iter()
+            .any(|node_id| tree.get(*node_id).is_some_and(Node::starts_inline_layer))
+    }
+
+    fn hit_test_inline_line(
+        &self,
+        ctx: &InlineHitCtx<'_>,
+        line: &Line<'_, TextBrush>,
+        line_index: usize,
+        state: &mut InlineHitState,
+    ) {
+        let trim = LineTrim::new(self, line, ctx.text);
+        let line_box = intersection(
+            shifted(
+                self.inline_item_rect(
+                    ctx.geometry,
+                    (-LINE_REACH, LINE_REACH),
+                    (
+                        line.metrics().block_min_coord,
+                        line.metrics().block_max_coord,
                     ),
-                    offset,
+                    (0.0, 0.0),
                 ),
-                content,
-            );
-            for (index, item) in line.items().enumerate() {
-                let glyph_run = match item {
-                    PositionedLayoutItem::GlyphRun(glyph_run) => glyph_run,
-                    PositionedLayoutItem::InlineBox(inline_box) => {
-                        let id = NodeId::from_u64(inline_box.id);
-                        if matches!(scope, InlineScope::Above(above) if above == id) {
-                            box_key = Some(order(id, line_index, index));
-                        }
-                        continue;
+                ctx.offset,
+            ),
+            ctx.content,
+        );
+        self.hit_test_line_glyphs(ctx, line, line_index, &trim, line_box, state);
+        self.hit_test_line_spans(ctx, line, line_index, &trim, state);
+    }
+
+    fn hit_test_line_glyphs(
+        &self,
+        ctx: &InlineHitCtx<'_>,
+        line: &Line<'_, TextBrush>,
+        line_index: usize,
+        trim: &LineTrim,
+        line_box: taffy::Rect<f32>,
+        state: &mut InlineHitState,
+    ) {
+        let tree = self.tree();
+        for (index, item) in line.items().enumerate() {
+            let glyph_run = match item {
+                PositionedLayoutItem::GlyphRun(glyph_run) => glyph_run,
+                PositionedLayoutItem::InlineBox(inline_box) => {
+                    let id = NodeId::from_u64(inline_box.id);
+                    if matches!(ctx.scope, InlineScope::Above(above) if above == id) {
+                        state.box_key = Some(self.hit_order(id, line_index, index));
                     }
-                };
-                let owner = glyph_run.style().brush.id;
-                let Some(node) = tree.get(owner).filter(|node| takes_pointer(node)) else {
-                    continue;
-                };
-                let is_spacer = text
-                    .get(glyph_run.run().text_range())
-                    .is_some_and(|run| run.chars().all(crate::util::is_inline_spacer));
-                if is_spacer {
                     continue;
                 }
-                let start = glyph_run.offset();
-                let end = start + glyph_run.advance();
-                if trim.is_hung(start, end) {
-                    continue;
-                }
-                let extent = trim.clamp(start, end, false);
-                let shift = node.inline_relative_shift();
-                let rect = shifted(
-                    self.glyph_span_rect(&geometry, &glyph_run, extent, shift),
-                    offset,
-                );
-                let snapped = device_snapped(rect, device_scale);
-                if !probe.holds(&snapped, x, y) {
-                    continue;
-                }
-                let rect = match is_layered(owner) {
-                    true => snapped,
-                    false => intersection(snapped, union(line_box, rect)),
-                };
-                if probe.holds(&rect, x, y) {
-                    let mut key = order(owner, line_index, index);
-                    key.depth += 1;
-                    offer(
+            };
+            let owner = glyph_run.style().brush.id;
+            let Some(node) = tree.get(owner).filter(|node| takes_pointer(node)) else {
+                continue;
+            };
+            let is_spacer = ctx
+                .text
+                .get(glyph_run.run().text_range())
+                .is_some_and(|run| run.chars().all(crate::util::is_inline_spacer));
+            if is_spacer {
+                continue;
+            }
+            let start = glyph_run.offset();
+            let end = start + glyph_run.advance();
+            if trim.is_hung(start, end) {
+                continue;
+            }
+            let extent = trim.clamp(start, end, false);
+            let shift = node.inline_relative_shift();
+            let rect = shifted(
+                self.glyph_span_rect(ctx.geometry, &glyph_run, extent, shift),
+                ctx.offset,
+            );
+            let snapped = device_snapped(rect, ctx.device_scale);
+            if !ctx.probe.holds(&snapped, ctx.x_pos, ctx.y_pos) {
+                continue;
+            }
+            let rect = if self.is_inline_layered(owner) {
+                snapped
+            } else {
+                intersection(snapped, union(line_box, rect))
+            };
+            if ctx.probe.holds(&rect, ctx.x_pos, ctx.y_pos) {
+                let mut key = self.hit_order(owner, line_index, index);
+                key.depth += 1;
+                if self.in_hit_scope(ctx.scope, owner) {
+                    state.offer(
                         key,
                         InlineHit {
                             node_id: owner,
@@ -581,49 +602,118 @@ impl Node {
                     );
                 }
             }
-            let found = self.collect_line_spans(&line, &trim, &geometry, |id| self.span_chain(id));
-            for (span, first) in found.spans.iter().zip(&found.first) {
-                let Some(node) = tree
-                    .get(span.node_id)
-                    .filter(|node| node.is_non_atomic_inline() && takes_pointer(node))
-                else {
-                    continue;
-                };
-                let rect = shifted(
-                    node.line_span_rect(
-                        self,
-                        line.metrics(),
-                        found.own(span.node_id),
-                        (span.left, span.right),
-                        &geometry,
-                    ),
-                    offset,
-                );
-                let has_box = node.starts_inline_layer()
-                    || node
-                        .primary_styles()
-                        .is_some_and(|style| crate::util::inline_box_has_fragment(&style));
-                let rect = match has_box {
-                    true => intersection(device_snapped(rect, device_scale), rect),
-                    false => rect,
-                };
-                if probe.holds(&rect, x, y) {
-                    let key = order(span.node_id, line_index, *first);
-                    offer(
-                        key,
-                        InlineHit {
-                            node_id: span.node_id,
-                            is_text: false,
-                        },
-                    );
-                }
-            }
-        }
-        match scope {
-            InlineScope::Above(_) => best
-                .filter(|(key, _)| box_key.is_some_and(|above| *key > above))
-                .map(|(_, hit)| hit),
-            _ => best.map(|(_, hit)| hit),
         }
     }
+
+    fn hit_test_line_spans(
+        &self,
+        ctx: &InlineHitCtx<'_>,
+        line: &Line<'_, TextBrush>,
+        line_index: usize,
+        trim: &LineTrim,
+        state: &mut InlineHitState,
+    ) {
+        let tree = self.tree();
+        let found = self.collect_line_spans(line, trim, ctx.geometry, |id| self.span_chain(id));
+        for (span, first) in found.spans.iter().zip(&found.first) {
+            let Some(node) = tree
+                .get(span.node_id)
+                .filter(|node| node.is_non_atomic_inline() && takes_pointer(node))
+            else {
+                continue;
+            };
+            let rect = shifted(
+                node.line_span_rect(
+                    self,
+                    line.metrics(),
+                    found.own(span.node_id),
+                    (span.left, span.right),
+                    ctx.geometry,
+                ),
+                ctx.offset,
+            );
+            let has_box = node.starts_inline_layer()
+                || node
+                    .primary_styles()
+                    .is_some_and(|style| crate::util::inline_box_has_fragment(&style));
+            let rect = if has_box {
+                intersection(device_snapped(rect, ctx.device_scale), rect)
+            } else {
+                rect
+            };
+            if ctx.probe.holds(&rect, ctx.x_pos, ctx.y_pos)
+                && self.in_hit_scope(ctx.scope, span.node_id)
+            {
+                let key = self.hit_order(span.node_id, line_index, *first);
+                state.offer(
+                    key,
+                    InlineHit {
+                        node_id: span.node_id,
+                        is_text: false,
+                    },
+                );
+            }
+        }
+    }
+}
+
+struct InlineHitCtx<'a> {
+    geometry: &'a SpanGeometry,
+    text: &'a str,
+    x_pos: f32,
+    y_pos: f32,
+    probe: &'a super::hit_probe::HitProbe,
+    scope: InlineScope,
+    offset: taffy::Point<f32>,
+    device_scale: f32,
+    content: taffy::Rect<f32>,
+}
+
+#[derive(Default)]
+struct InlineHitState {
+    box_key: Option<HitOrder>,
+    best: Option<(HitOrder, InlineHit)>,
+}
+
+impl InlineHitState {
+    fn offer(&mut self, key: HitOrder, hit: InlineHit) {
+        if self.best.as_ref().is_none_or(|(known, _)| key >= *known) {
+            self.best = Some((key, hit));
+        }
+    }
+}
+
+fn inline_hit_start_line(
+    layout: &parley::Layout<TextBrush>,
+    block: f32,
+    reach: f32,
+) -> (usize, bool) {
+    let count = layout.len();
+    let is_mirrored = layout
+        .get(0)
+        .zip(count.checked_sub(1).and_then(|last| layout.get(last)))
+        .is_some_and(|(first, last)| {
+            first.metrics().block_min_coord > last.metrics().block_min_coord
+        });
+    let line_index_at = |position: usize| {
+        if is_mirrored {
+            count.saturating_sub(position + 1)
+        } else {
+            position
+        }
+    };
+    let mut low = 0;
+    let mut high = count;
+    while low < high {
+        let middle = low + (high - low) / 2;
+        let is_above = layout
+            .get(line_index_at(middle))
+            .is_some_and(|line| line.metrics().block_max_coord + reach < block);
+        if is_above {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    (low, is_mirrored)
 }

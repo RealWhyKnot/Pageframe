@@ -34,6 +34,13 @@ struct Placed {
     location: Point<f32>,
 }
 
+struct RubyBlockMetrics {
+    baseline: Option<f32>,
+    block_start: f32,
+    block_end: f32,
+    overflow_top: f32,
+}
+
 fn pair_columns(children: &[NodeId], is_annotation: impl Fn(NodeId) -> bool) -> Vec<Column> {
     let mut columns = Vec::new();
     let mut bases = Vec::new();
@@ -64,7 +71,7 @@ fn pair_columns(children: &[NodeId], is_annotation: impl Fn(NodeId) -> bool) -> 
 
 fn em_ascent(ascent: f32, descent: f32, font_size: f32, vertical: bool) -> f32 {
     if vertical {
-        (ascent.round() - descent.round() + font_size) / 2.0
+        f32::midpoint(ascent.round() - descent.round(), font_size)
     } else {
         font_size.floor() - descent.round()
     }
@@ -223,7 +230,7 @@ impl LayoutPassState<'_> {
         let content = if style.clone_white_space_collapse() == WhiteSpaceCollapse::Collapse {
             collapse_spaces(&text.content)
         } else {
-            text.content.to_string()
+            text.content.clone()
         };
         let font_size = style.slow_clone_font_size().used_size().px();
         let mut fonts = self.font_ctx.lock().ok()?;
@@ -323,23 +330,10 @@ impl LayoutPassState<'_> {
             })
     }
 
-    pub(crate) fn compute_ruby_layout(
+    fn measure_ruby_columns(
         &mut self,
-        node_id: NodeId,
-        inputs: LayoutInput,
-    ) -> LayoutOutput {
-        let children = self.nodes[node_id]
-            .layout_children
-            .borrow()
-            .as_ref()
-            .map(|children| children.to_vec())
-            .unwrap_or_default();
-        let columns = pair_columns(&children, |child| {
-            self.nodes[child]
-                .data
-                .is_element_with_tag_name(&local_name!("rt"))
-        });
-
+        columns: Vec<Column>,
+    ) -> (Vec<Option<Placed>>, Vec<Option<Placed>>, f32) {
         let mut bases = Vec::new();
         let mut annotations = Vec::new();
         let mut inline_end = 0.0_f32;
@@ -376,37 +370,15 @@ impl LayoutPassState<'_> {
             }));
             inline_end += width;
         }
+        (bases, annotations, inline_end)
+    }
 
-        let (previous, next) = self.ruby_neighbours(node_id);
-        let start_overhang = self.edge_overhang(
-            node_id,
-            previous,
-            bases
-                .first()
-                .and_then(Option::as_ref)
-                .map(|base| base.location.x),
-            annotations.first().and_then(Option::as_ref),
-        );
-        let end_overhang = self.edge_overhang(
-            node_id,
-            next,
-            bases
-                .last()
-                .and_then(Option::as_ref)
-                .map(|base| inline_end - base.location.x - base.measured.size.width),
-            annotations.last().and_then(Option::as_ref),
-        );
-        let is_rtl = self.nodes[node_id]
-            .primary_styles()
-            .is_some_and(|style| style.clone_direction() == Direction::Rtl);
-        let (left_overhang, right_overhang) = if is_rtl {
-            for placed in bases.iter_mut().chain(annotations.iter_mut()).flatten() {
-                placed.location.x = inline_end - placed.location.x - placed.measured.size.width;
-            }
-            (end_overhang, start_overhang)
-        } else {
-            (start_overhang, end_overhang)
-        };
+    fn align_ruby_block_axis(
+        &mut self,
+        node_id: NodeId,
+        bases: &mut [Option<Placed>],
+        annotations: &mut [Option<Placed>],
+    ) -> RubyBlockMetrics {
         let baseline = bases
             .iter()
             .flatten()
@@ -419,7 +391,7 @@ impl LayoutPassState<'_> {
         let baseline = baseline.or(empty_base.map(|(ascent, _)| ascent));
         let shared_baseline = baseline.unwrap_or(0.0);
         let mut em_tops = Vec::with_capacity(bases.len());
-        for base in bases.iter_mut() {
+        for base in &mut *bases {
             em_tops.push(base.as_mut().map(|base| {
                 let own_baseline = base.measured.baseline.unwrap_or(base.measured.size.height);
                 base.location.y = shared_baseline - own_baseline;
@@ -456,7 +428,6 @@ impl LayoutPassState<'_> {
             }
         }
 
-        let placed = || bases.iter().chain(&annotations).flatten();
         let block_start = bases
             .iter()
             .flatten()
@@ -467,7 +438,10 @@ impl LayoutPassState<'_> {
             .flatten()
             .map(|annotation| annotation.location.y - block_start)
             .fold(0.0_f32, f32::min);
-        let block_end = placed()
+        let block_end = bases
+            .iter()
+            .chain(annotations.iter())
+            .flatten()
             .map(|placed| placed.location.y + placed.measured.size.height)
             .fold(
                 empty_base.map_or(0.0, |(ascent, descent)| ascent + descent),
@@ -484,6 +458,63 @@ impl LayoutPassState<'_> {
             .zip(self.em_above_baseline(node_id))
             .map_or(block_end, |(size, above)| shared_baseline + size - above);
         self.record_annotation_extent(node_id, rise, under.min(block_end) - block_start);
+
+        RubyBlockMetrics {
+            baseline,
+            block_start,
+            block_end,
+            overflow_top,
+        }
+    }
+
+    pub(crate) fn compute_ruby_layout(
+        &mut self,
+        node_id: NodeId,
+        inputs: LayoutInput,
+    ) -> LayoutOutput {
+        let children = self.nodes[node_id]
+            .layout_children
+            .borrow()
+            .as_ref()
+            .map_or_default(|children| children.to_vec());
+        let columns = pair_columns(&children, |child| {
+            self.nodes[child]
+                .data
+                .is_element_with_tag_name(&local_name!("rt"))
+        });
+
+        let (mut bases, mut annotations, inline_end) = self.measure_ruby_columns(columns);
+        let (previous, next) = self.ruby_neighbours(node_id);
+        let start_overhang = self.edge_overhang(
+            node_id,
+            previous,
+            bases
+                .first()
+                .and_then(Option::as_ref)
+                .map(|base| base.location.x),
+            annotations.first().and_then(Option::as_ref),
+        );
+        let end_overhang = self.edge_overhang(
+            node_id,
+            next,
+            bases
+                .last()
+                .and_then(Option::as_ref)
+                .map(|base| inline_end - base.location.x - base.measured.size.width),
+            annotations.last().and_then(Option::as_ref),
+        );
+        let is_rtl = self.nodes[node_id]
+            .primary_styles()
+            .is_some_and(|style| style.clone_direction() == Direction::Rtl);
+        let (left_overhang, right_overhang) = if is_rtl {
+            for placed in bases.iter_mut().chain(annotations.iter_mut()).flatten() {
+                placed.location.x = inline_end - placed.location.x - placed.measured.size.width;
+            }
+            (end_overhang, start_overhang)
+        } else {
+            (start_overhang, end_overhang)
+        };
+        let block = self.align_ruby_block_axis(node_id, &mut bases, &mut annotations);
 
         let parent_width = inputs.parent_size.width;
         let frame = {
@@ -502,37 +533,16 @@ impl LayoutPassState<'_> {
             height: inputs
                 .known_dimensions
                 .height
-                .unwrap_or(block_end - block_start + frame.vertical_axis_sum()),
+                .unwrap_or(block.block_end - block.block_start + frame.vertical_axis_sum()),
         };
         let offset = Point {
             x: frame.left - left_overhang,
-            y: frame.top - block_start,
+            y: frame.top - block.block_start,
         };
 
-        let baseline = baseline.map(|baseline| baseline + offset.y);
+        let baseline = block.baseline.map(|baseline| baseline + offset.y);
         if inputs.run_mode == RunMode::PerformLayout {
-            self.node_from_id_mut(taffy_node_id(node_id))
-                .layout_data_mut()
-                .ruby_baseline = baseline;
-            for (order, placed) in placed().enumerate() {
-                let child = placed.measured.node;
-                let mut layout = Layout::with_order(u32::try_from(order).unwrap_or(u32::MAX));
-                layout.location = Point {
-                    x: placed.location.x + offset.x,
-                    y: placed.location.y + offset.y,
-                };
-                layout.size = placed.measured.size;
-                {
-                    let style = self.nodes[child].layout_style();
-                    layout.padding = style
-                        .padding()
-                        .resolve_or_zero(Some(size.width), resolve_calc_value);
-                    layout.border = style
-                        .border()
-                        .resolve_or_zero(Some(size.width), resolve_calc_value);
-                }
-                self.set_unrounded_layout(taffy_node_id(child), &layout);
-            }
+            self.commit_ruby_child_layouts(node_id, baseline, &bases, &annotations, offset, size);
         }
 
         LayoutOutput::from_sizes_and_baselines(
@@ -540,7 +550,7 @@ impl LayoutPassState<'_> {
             ScrollableOverflow::new(
                 Rect {
                     left: -left_overhang,
-                    top: overflow_top,
+                    top: block.overflow_top,
                     right: size.width + right_overhang,
                     bottom: size.height,
                 },
@@ -551,6 +561,39 @@ impl LayoutPassState<'_> {
                 last: baseline,
             },
         )
+    }
+
+    fn commit_ruby_child_layouts(
+        &mut self,
+        node_id: NodeId,
+        baseline: Option<f32>,
+        bases: &[Option<Placed>],
+        annotations: &[Option<Placed>],
+        offset: Point<f32>,
+        size: Size<f32>,
+    ) {
+        self.node_from_id_mut(taffy_node_id(node_id))
+            .layout_data_mut()
+            .ruby_baseline = baseline;
+        for (order, placed) in bases.iter().chain(annotations).flatten().enumerate() {
+            let child = placed.measured.node;
+            let mut layout = Layout::with_order(u32::try_from(order).unwrap_or(u32::MAX));
+            layout.location = Point {
+                x: placed.location.x + offset.x,
+                y: placed.location.y + offset.y,
+            };
+            layout.size = placed.measured.size;
+            {
+                let style = self.nodes[child].layout_style();
+                layout.padding = style
+                    .padding()
+                    .resolve_or_zero(Some(size.width), resolve_calc_value);
+                layout.border = style
+                    .border()
+                    .resolve_or_zero(Some(size.width), resolve_calc_value);
+            }
+            self.set_unrounded_layout(taffy_node_id(child), &layout);
+        }
     }
 }
 

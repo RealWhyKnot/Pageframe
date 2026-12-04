@@ -162,6 +162,7 @@ impl LineTrim {
         }
     }
 
+    #[must_use]
     pub fn is_hung(&self, left: f32, right: f32) -> bool {
         if self.hanging <= 0.0 {
             return false;
@@ -173,6 +174,7 @@ impl LineTrim {
         }
     }
 
+    #[must_use]
     pub fn hung_span(&self) -> Option<(f32, f32)> {
         if self.hanging <= 0.0 || self.trailing_space + HUNG_SLACK < self.hanging {
             return None;
@@ -184,6 +186,7 @@ impl LineTrim {
         })
     }
 
+    #[must_use]
     pub fn hung_edge(&self) -> f32 {
         if self.is_rtl {
             self.inked_left
@@ -193,21 +196,21 @@ impl LineTrim {
     }
 
     pub fn clamp<T: Float + From<f32>>(&self, left: T, right: T, is_end: bool) -> (T, T) {
-        let lift = <T as From<f32>>::from;
+        let convert = <T as From<f32>>::from;
         if self.is_rtl {
             if is_end {
                 return (left, right);
             }
-            return (left.max(lift(self.inked_left)).min(right), right);
+            return (left.max(convert(self.inked_left)).min(right), right);
         }
         let mut right = right;
         if let Some((space_left, space_width)) = self.closing_space
-            && right > lift(space_left)
+            && right > convert(space_left)
         {
-            right = (right - lift(space_width)).max(left);
+            right = (right - convert(space_width)).max(left);
         }
         if !is_end {
-            right = right.min(lift(self.inked_right)).max(left);
+            right = right.min(convert(self.inked_right)).max(left);
         }
         (left, right)
     }
@@ -231,11 +234,11 @@ impl<T: Float + From<f32>> LineSpan<T> {
 }
 
 fn grow<T: Float + From<f32>>(left: T, right: T, start: f32, end: f32, is_rtl: bool) -> (T, T) {
-    let lift = <T as From<f32>>::from;
+    let convert = <T as From<f32>>::from;
     if is_rtl {
-        (left - lift(end), right + lift(start))
+        (left - convert(end), right + convert(start))
     } else {
-        (left - lift(start), right + lift(end))
+        (left - convert(start), right + convert(end))
     }
 }
 

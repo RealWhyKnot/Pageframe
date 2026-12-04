@@ -62,27 +62,8 @@ pub(crate) fn handle_key_or_input_event<F: FnMut(DomEvent)>(
         }
 
         // Handle copy (Ctrl+C/Cmd+C) for text selection when no text input is focused
-        if event.state.is_pressed() {
-            let action_mod = event.modifiers.contains(ACTION_MOD);
-            if action_mod {
-                if let Key::Character(c) = &event.key {
-                    if c.to_lowercase() == "c" {
-                        // Check if we have a text selection (and no focused text input)
-                        let has_focused_text_input = doc.focus_node_id.is_some_and(|id| {
-                            doc.get_node(id)
-                                .and_then(|n| n.element_data())
-                                .is_some_and(|e| e.text_input_data().is_some())
-                        });
-
-                        if !has_focused_text_input {
-                            if let Some(text) = doc.get_selected_text() {
-                                let _ = doc.shell_provider.set_clipboard_text(text);
-                                return;
-                            }
-                        }
-                    }
-                }
-            }
+        if try_copy_document_selection(doc, event) {
+            return;
         }
     }
 
@@ -100,37 +81,64 @@ pub(crate) fn handle_key_or_input_event<F: FnMut(DomEvent)>(
         }
 
         if let Some(input_data) = element_data.text_input_data_mut() {
+            let mut font_ctx = doc
+                .font_ctx
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let generated_event = match event {
                 KeyboardOrTextInputEvent::KeyPress(pageframe_key_event) => input_data
                     .apply_keypress_event(
-                        &mut doc.font_ctx.lock().unwrap(),
+                        &mut font_ctx,
                         &mut doc.layout_ctx,
                         &*doc.shell_provider,
                         pageframe_key_event,
                     ),
                 KeyboardOrTextInputEvent::AppleStandardKeyBinding(command) => input_data
                     .apply_apple_standard_keybinding(
-                        &mut doc.font_ctx.lock().unwrap(),
+                        &mut font_ctx,
                         &mut doc.layout_ctx,
                         &*doc.shell_provider,
                         &command,
                     ),
             };
+            drop(font_ctx);
 
             input_data.sync_password_deletion();
 
             if let Some(generated_event) = generated_event {
-                doc.apply_generated_text_input_event(node_id, generated_event, dispatch_event);
+                doc.apply_generated_text_input_event(node_id, &generated_event, dispatch_event);
             }
         }
     }
+}
+
+fn try_copy_document_selection(doc: &BaseDocument, event: &PageframeKeyEvent) -> bool {
+    if !event.state.is_pressed()
+        || !event.modifiers.contains(ACTION_MOD)
+        || !matches!(&event.key, Key::Character(ch) if ch.to_lowercase() == "c")
+    {
+        return false;
+    }
+
+    let has_focused_text_input = doc.focus_node_id.is_some_and(|id| {
+        doc.get_node(id)
+            .and_then(|node| node.element_data())
+            .is_some_and(|el| el.text_input_data().is_some())
+    });
+
+    if !has_focused_text_input && let Some(text) = doc.get_selected_text() {
+        let _ = doc.shell_provider.set_clipboard_text(text);
+        return true;
+    }
+
+    false
 }
 
 impl BaseDocument {
     pub(crate) fn apply_generated_text_input_event<F: FnMut(DomEvent)>(
         &mut self,
         node_id: NodeId,
-        event: GeneratedTextInputEvent,
+        event: &GeneratedTextInputEvent,
         mut dispatch_event: F,
     ) {
         let node = &mut self.nodes[node_id];
@@ -164,7 +172,7 @@ impl BaseDocument {
     }
 }
 
-/// https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#field-that-blocks-implicit-submission
+/// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#field-that-blocks-implicit-submission>
 fn implicit_form_submission(doc: &BaseDocument, text_target: NodeId) {
     let Some(form_owner_id) = doc.controls_to_form.get(&text_target) else {
         return;
@@ -175,9 +183,9 @@ fn implicit_form_submission(doc: &BaseDocument, text_target: NodeId) {
         .filter(|(_control_id, form_id)| *form_id == form_owner_id)
         .filter_map(|(control_id, _)| doc.nodes[*control_id].element_data())
         .filter(|element_data| {
-            element_data.input_type().is_some_and(|t| {
+            element_data.input_type().is_some_and(|input_type| {
                 matches!(
-                    &*t,
+                    &*input_type,
                     "text"
                         | "search"
                         | "email"

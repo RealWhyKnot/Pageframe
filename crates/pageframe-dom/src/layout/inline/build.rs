@@ -85,13 +85,19 @@ fn trailing_space(nodes: &crate::NodeTree, node_id: NodeId) -> Option<bool> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LineState {
+    Closed,
+    Open,
+    BreakPending,
+}
+
 struct BuildState {
     width: f32,
     has_percent: bool,
     has_clone: bool,
     bidi_contexts: Vec<(&'static str, &'static str)>,
-    line_open: bool,
-    break_pending: bool,
+    line: LineState,
 }
 
 fn push_block_break(builder: &mut TreeBuilder<TextBrush>, state: &mut BuildState) {
@@ -100,15 +106,14 @@ fn push_block_break(builder: &mut TreeBuilder<TextBrush>, state: &mut BuildState
     )]);
     push_forced_break(builder, state, "\n");
     builder.pop_style_span();
-    state.line_open = false;
-    state.break_pending = false;
+    state.line = LineState::Closed;
 }
 
 fn open_line(builder: &mut TreeBuilder<TextBrush>, state: &mut BuildState) {
-    if state.break_pending {
+    if state.line == LineState::BreakPending {
         push_block_break(builder, state);
     }
-    state.line_open = true;
+    state.line = LineState::Open;
 }
 
 fn push_forced_break(builder: &mut TreeBuilder<TextBrush>, state: &BuildState, text: &str) {
@@ -274,6 +279,74 @@ fn dropdown_line_height(
     Some(text_height + 2.0 * scale.floor() / scale)
 }
 
+fn push_inside_list_marker(
+    builder: &mut TreeBuilder<TextBrush>,
+    root_node: &crate::Node,
+    parley_style: &parley::TextStyle<'static, 'static, TextBrush>,
+    scale: f32,
+) -> bool {
+    let Some(ListItemLayout {
+        marker,
+        position: ListItemLayoutPosition::Inside,
+        ..
+    }) = root_node
+        .element_data()
+        .and_then(|el| el.list_item_data.as_deref())
+    else {
+        return false;
+    };
+    match marker {
+        Marker::Symbol(symbol) => {
+            let mut marker_style = parley_style.clone();
+            let advance = symbol.size() + marker_style.font_size * scale;
+            marker_style.letter_spacing = (advance - symbol.space_advance) / scale;
+            builder.push_style_span(marker_style);
+            builder.push_text(&marker.inside_text());
+            builder.pop_style_span();
+        }
+        Marker::Char(_) => {
+            let mut marker_style = parley_style.clone();
+            marker_style.letter_spacing = (DISCLOSURE_MARKER_ADVANCE_EM
+                + DISCLOSURE_MARKER_GAP_EM / scale)
+                * marker_style.font_size;
+            marker_style.upright_glyphs = parley::UprightGlyphs::None;
+            builder.push_style_span(marker_style);
+            builder.push_text(DISCLOSURE_MARKER_SPACER);
+            builder.pop_style_span();
+        }
+        Marker::String(text) => builder.push_text(text),
+    }
+    true
+}
+
+fn resolve_root_parley_style(
+    nodes: &crate::NodeTree,
+    font_ctx: &mut FontContext,
+    inline_context_root_node_id: NodeId,
+    root_node_style: Option<&ComputedValues>,
+    scale: f32,
+) -> parley::TextStyle<'static, 'static, TextBrush> {
+    root_node_style.map_or_else(
+        || parley::TextStyle {
+            white_space_collapse: WhiteSpaceCollapse::Collapse,
+            ..Default::default()
+        },
+        |style| {
+            let mut root_style = parley::TextStyle {
+                vertical_align: parley::VerticalAlign::BASELINE,
+                ..stylo_to_parley::style(inline_context_root_node_id, style)
+            };
+            if shows_dropdown_value(nodes, inline_context_root_node_id) {
+                root_style.line_height = dropdown_line_height(font_ctx, style, scale).map_or(
+                    parley::LineHeight::MetricsRelative(1.0),
+                    parley::LineHeight::Absolute,
+                );
+            }
+            root_style
+        },
+    )
+}
+
 pub(crate) fn build_inline_layout_into(
     nodes: &crate::NodeTree,
     layout_ctx: &mut LayoutContext<TextBrush>,
@@ -282,39 +355,25 @@ pub(crate) fn build_inline_layout_into(
     scale: f32,
     inline_context_root_node_id: NodeId,
 ) {
-    // Get the inline context's root node's text styles
     let root_node = &nodes[inline_context_root_node_id];
     let root_node_style = root_node.primary_styles().or_else(|| {
         root_node
             .parent
             .and_then(|parent_id| nodes[parent_id].primary_styles())
     });
+    let root_node_style = root_node_style.as_deref().map(std::ops::Deref::deref);
+    let parley_style = resolve_root_parley_style(
+        nodes,
+        font_ctx,
+        inline_context_root_node_id,
+        root_node_style,
+        scale,
+    );
 
-    let parley_style = root_node_style
-        .as_ref()
-        .map(|s| {
-            let mut root_style = parley::TextStyle {
-                vertical_align: parley::VerticalAlign::BASELINE,
-                ..stylo_to_parley::style(inline_context_root_node_id, s)
-            };
-            if shows_dropdown_value(nodes, inline_context_root_node_id) {
-                root_style.line_height = dropdown_line_height(font_ctx, s, scale).map_or(
-                    parley::LineHeight::MetricsRelative(1.0),
-                    parley::LineHeight::Absolute,
-                );
-            }
-            root_style
-        })
-        .unwrap_or_else(|| parley::TextStyle {
-            white_space_collapse: WhiteSpaceCollapse::Collapse,
-            ..Default::default()
-        });
-
-    // Create a parley tree builder
     let mut builder = layout_ctx.tree_builder(font_ctx, scale, true, &parley_style);
     builder.set_line_break_override(Some(crate::util::LINE_BREAK_OVERRIDE));
     let mut bidi_contexts = Vec::new();
-    if let Some(style) = root_node_style.as_deref() {
+    if let Some(style) = root_node_style {
         builder.set_base_direction(stylo_to_parley::base_direction(
             style.clone_direction(),
             style.clone_unicode_bidi(),
@@ -328,43 +387,9 @@ pub(crate) fn build_inline_layout_into(
         }
     }
 
-    let text_transform = root_node_style
-        .as_deref()
-        .map(|s| CaseTransform::from_style(s))
-        .unwrap_or(CaseTransform::NONE);
+    let text_transform = root_node_style.map_or(CaseTransform::NONE, CaseTransform::from_style);
 
-    // Render position-inside list items
-    if let Some(ListItemLayout {
-        marker,
-        position: ListItemLayoutPosition::Inside,
-        ..
-    }) = root_node
-        .element_data()
-        .and_then(|el| el.list_item_data.as_deref())
-    {
-        match marker {
-            Marker::Symbol(symbol) => {
-                let mut marker_style = parley_style.clone();
-                let advance = symbol.size() + marker_style.font_size * scale;
-                marker_style.letter_spacing = (advance - symbol.space_advance) / scale;
-                builder.push_style_span(marker_style);
-                builder.push_text(&marker.inside_text());
-                builder.pop_style_span();
-            }
-            Marker::Char(_) => {
-                let mut marker_style = parley_style.clone();
-                marker_style.letter_spacing = (DISCLOSURE_MARKER_ADVANCE_EM
-                    + DISCLOSURE_MARKER_GAP_EM / scale)
-                    * marker_style.font_size;
-                marker_style.upright_glyphs = parley::UprightGlyphs::None;
-                builder.push_style_span(marker_style);
-                builder.push_text(DISCLOSURE_MARKER_SPACER);
-                builder.pop_style_span();
-            }
-            Marker::String(str) => builder.push_text(str),
-        }
-    };
-    // The marker is a separate box, so words in the content don't continue from it.
+    let has_inside_marker = push_inside_list_marker(&mut builder, root_node, &parley_style, scale);
     let mut text_transformer = TextTransformer::default();
     text_transformer.word_break(&builder);
     let mut state = BuildState {
@@ -372,43 +397,21 @@ pub(crate) fn build_inline_layout_into(
         has_percent: false,
         has_clone: false,
         bidi_contexts,
-        line_open: root_node
-            .element_data()
-            .and_then(|el| el.list_item_data.as_deref())
-            .is_some_and(|item| matches!(item.position, ListItemLayoutPosition::Inside)),
-        break_pending: false,
+        line: if has_inside_marker {
+            LineState::Open
+        } else {
+            LineState::Closed
+        },
     };
 
-    if let Some(before_id) = root_node.before() {
-        build_inline_layout_recursive(
-            &mut builder,
-            &mut text_transformer,
-            nodes,
-            before_id,
-            &text_transform,
-            &mut state,
-        );
-    }
-    for child_id in root_node.children.iter().copied() {
-        build_inline_layout_recursive(
-            &mut builder,
-            &mut text_transformer,
-            nodes,
-            child_id,
-            &text_transform,
-            &mut state,
-        );
-    }
-    if let Some(after_id) = root_node.after() {
-        build_inline_layout_recursive(
-            &mut builder,
-            &mut text_transformer,
-            nodes,
-            after_id,
-            &text_transform,
-            &mut state,
-        );
-    }
+    build_inline_children_and_pseudos(
+        &mut builder,
+        &mut text_transformer,
+        nodes,
+        root_node,
+        &text_transform,
+        &mut state,
+    );
 
     text_layout.text = builder.build_into(&mut text_layout.layout);
     text_layout.bidi_controls.clear();
@@ -422,320 +425,388 @@ pub(crate) fn build_inline_layout_into(
     }
     text_layout.has_percent_edges = state.has_percent;
     text_layout.has_clone_spans = state.has_clone;
-    return;
+}
 
-    fn build_inline_layout_recursive(
-        builder: &mut TreeBuilder<TextBrush>,
-        text_transformer: &mut TextTransformer,
-        nodes: &crate::NodeTree,
-        node_id: NodeId,
-        parent_text_transform: &CaseTransform,
-        state: &mut BuildState,
-    ) {
-        let node = &nodes[node_id];
+fn build_inline_children_and_pseudos(
+    builder: &mut TreeBuilder<TextBrush>,
+    text_transformer: &mut TextTransformer,
+    nodes: &crate::NodeTree,
+    node: &crate::Node,
+    text_transform: &CaseTransform,
+    state: &mut BuildState,
+) {
+    if let Some(before_id) = node.before() {
+        build_inline_layout_recursive(
+            builder,
+            text_transformer,
+            nodes,
+            before_id,
+            text_transform,
+            state,
+        );
+    }
+    for child_id in node.children.iter().copied() {
+        build_inline_layout_recursive(
+            builder,
+            text_transformer,
+            nodes,
+            child_id,
+            text_transform,
+            state,
+        );
+    }
+    if let Some(after_id) = node.after() {
+        build_inline_layout_recursive(
+            builder,
+            text_transformer,
+            nodes,
+            after_id,
+            text_transform,
+            state,
+        );
+    }
+}
 
-        let style = node.primary_styles();
-        let style = style.as_ref();
+fn build_inline_layout_recursive(
+    builder: &mut TreeBuilder<TextBrush>,
+    text_transformer: &mut TextTransformer,
+    nodes: &crate::NodeTree,
+    node_id: NodeId,
+    parent_text_transform: &CaseTransform,
+    state: &mut BuildState,
+) {
+    let node = &nodes[node_id];
+    match &node.data {
+        NodeData::Element(element_data) | NodeData::AnonymousBlock(element_data) => {
+            build_inline_element(
+                builder,
+                text_transformer,
+                nodes,
+                node_id,
+                element_data,
+                state,
+            );
+        }
+        NodeData::Text(data) => {
+            build_inline_text(
+                builder,
+                text_transformer,
+                nodes,
+                node,
+                &data.content,
+                parent_text_transform,
+                state,
+            );
+        }
+        NodeData::Comment { .. } => {}
+        NodeData::Document(_) => unreachable!(),
+    }
+}
 
-        let text_transform = style
-            .map(|s| CaseTransform::from_style(s))
-            .unwrap_or(CaseTransform::NONE);
+fn build_inline_element(
+    builder: &mut TreeBuilder<TextBrush>,
+    text_transformer: &mut TextTransformer,
+    nodes: &crate::NodeTree,
+    node_id: NodeId,
+    element_data: &crate::ElementData,
+    state: &mut BuildState,
+) {
+    if *element_data.name.local == *"input"
+        && element_data.input_type().as_deref() == Some("hidden")
+    {
+        return;
+    }
 
-        match &node.data {
-            NodeData::Element(element_data) | NodeData::AnonymousBlock(element_data) => {
-                // if the input type is hidden, hide it
-                if *element_data.name.local == *"input" {
-                    if element_data.input_type().as_deref() == Some("hidden") {
-                        return;
-                    }
-                }
+    let node = &nodes[node_id];
+    let style = node.primary_styles();
+    let style = style.as_deref().map(std::ops::Deref::deref);
+    let text_transform = style.map_or(CaseTransform::NONE, CaseTransform::from_style);
 
-                let display = node.display_style().unwrap_or(Display::inline());
-                let position = style
-                    .map(|s| s.clone_position())
-                    .unwrap_or(PositionProperty::Static);
-                let float = style.map(|s| s.clone_float()).unwrap_or(Float::None);
-                let box_kind = if position.is_absolutely_positioned() {
-                    InlineBoxKind::OutOfFlow
-                } else if float.is_floating() {
-                    InlineBoxKind::CustomOutOfFlow
-                } else {
-                    InlineBoxKind::InFlow
-                };
+    let display = node.display_style().unwrap_or(Display::inline());
+    let position = style.map_or(PositionProperty::Static, ComputedValues::clone_position);
+    let float = style.map_or(Float::None, ComputedValues::clone_float);
+    let box_kind = if position.is_absolutely_positioned() {
+        InlineBoxKind::OutOfFlow
+    } else if float.is_floating() {
+        InlineBoxKind::CustomOutOfFlow
+    } else {
+        InlineBoxKind::InFlow
+    };
 
-                match (display.outside(), display.inside()) {
-                    (DisplayOutside::None, DisplayInside::None) => {
-                        // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-                    }
-                    (DisplayOutside::None, DisplayInside::Contents) => {
-                        let whitespace = style.map(|s| {
-                            [
-                                parley::StyleProperty::WhiteSpaceCollapse(
-                                    stylo_to_parley::white_space_collapse(
-                                        s.clone_white_space_collapse(),
-                                    ),
-                                ),
-                                parley::StyleProperty::TextWrapMode(
-                                    stylo_to_parley::text_wrap_mode(s.clone_text_wrap_mode()),
-                                ),
-                                parley::StyleProperty::TabSize(stylo_to_parley::tab_size(
-                                    &s.get_inherited_text().tab_size,
-                                )),
-                            ]
-                        });
-                        builder.push_style_modification_span(
-                            whitespace
-                                .as_ref()
-                                .map_or(&[][..], |styles| styles.as_slice()),
-                        );
-                        for child_id in node.children.iter().copied() {
-                            // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-                            build_inline_layout_recursive(
-                                builder,
-                                text_transformer,
-                                nodes,
-                                child_id,
-                                &text_transform,
-                                state,
-                            );
-                        }
-                        builder.pop_style_span();
-                    }
-                    (DisplayOutside::Inline, DisplayInside::Flow) => {
-                        let tag_name = &element_data.name.local;
-
-                        if is_inline_box_element(tag_name) || node.is_ruby_box() {
-                            if box_kind == InlineBoxKind::InFlow {
-                                open_line(builder, state);
-                                text_transformer.word_break(builder);
-                            }
-                            builder.push_inline_box(InlineBox {
-                                id: node_id.as_u64(),
-                                kind: box_kind,
-                                // Overridden by push_inline_box method
-                                index: 0,
-                                // Width and height are set during layout
-                                width: 0.0,
-                                height: 0.0,
-                                baseline: None,
-                                vertical_align: node
-                                    .primary_styles()
-                                    .map(|s| stylo_to_parley::vertical_align(&s))
-                                    .unwrap_or_default(),
-                            });
-                        } else if *tag_name == local_name!("br") {
-                            // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-                            // TODO: update span id for br spans
-                            if state.break_pending {
-                                push_block_break(builder, state);
-                            }
-                            state.line_open = false;
-                            builder.push_style_modification_span(&[
-                                parley::StyleProperty::WhiteSpaceCollapse(
-                                    WhiteSpaceCollapse::Preserve,
-                                ),
-                            ]);
-                            push_forced_break(builder, state, "\n");
-                            builder.pop_style_span();
-                            text_transformer.word_break(builder);
-                        } else {
-                            let bidi = style.and_then(|s| {
-                                stylo_to_parley::inline_bidi_controls(
-                                    s.clone_direction(),
-                                    s.clone_unicode_bidi(),
-                                )
-                            });
-                            if let Some((open, close)) = bidi {
-                                builder.push_bidi_control(open);
-                                state.bidi_contexts.push((open, close));
-                            }
-                            let edges = node.primary_styles().map(|s| {
-                                inline_edges(
-                                    &s,
-                                    node_id.as_u64(),
-                                    state,
-                                    node.tree().device_scale(),
-                                )
-                            });
-                            if let Some(edges) = &edges {
-                                if edges.margin_start.abs() >= f32::EPSILON
-                                    || edges.inset_start.abs() >= f32::EPSILON
-                                {
-                                    open_line(builder, state);
-                                }
-                                push_margin_spacer(
-                                    builder,
-                                    edges,
-                                    crate::util::INLINE_MARGIN_START,
-                                    edges.margin_start,
-                                );
-                            }
-                            let style = node
-                                .primary_styles()
-                                .map(|s| stylo_to_parley::style(node.id, &s))
-                                .unwrap_or_else(|| parley::TextStyle {
-                                    white_space_collapse: WhiteSpaceCollapse::Collapse,
-                                    ..Default::default()
-                                });
-
-                            builder.push_style_span(style);
-                            if let Some(edges) = &edges {
-                                push_edge_spacer(
-                                    builder,
-                                    edges,
-                                    crate::util::INLINE_EDGE_START,
-                                    edges.inset_start,
-                                );
-                            }
-
-                            if let Some(before_id) = node.before() {
-                                build_inline_layout_recursive(
-                                    builder,
-                                    text_transformer,
-                                    nodes,
-                                    before_id,
-                                    &text_transform,
-                                    state,
-                                );
-                            }
-
-                            for child_id in node.children.iter().copied() {
-                                build_inline_layout_recursive(
-                                    builder,
-                                    text_transformer,
-                                    nodes,
-                                    child_id,
-                                    &text_transform,
-                                    state,
-                                );
-                            }
-                            if let Some(after_id) = node.after() {
-                                build_inline_layout_recursive(
-                                    builder,
-                                    text_transformer,
-                                    nodes,
-                                    after_id,
-                                    &text_transform,
-                                    state,
-                                );
-                            }
-
-                            if let Some(edges) = &edges {
-                                push_edge_spacer(
-                                    builder,
-                                    edges,
-                                    crate::util::INLINE_EDGE_END,
-                                    edges.inset_end,
-                                );
-                            }
-                            builder.push_empty_span(node_id.as_u64());
-                            builder.pop_style_span();
-                            if let Some(edges) = &edges {
-                                push_margin_spacer(
-                                    builder,
-                                    edges,
-                                    crate::util::INLINE_MARGIN_END,
-                                    edges.margin_end,
-                                );
-                            }
-                            if let Some((_, close)) = bidi {
-                                state.bidi_contexts.pop();
-                                builder.push_bidi_control(close);
-                            }
-                            if let Some(edges) = &edges {
-                                if edges.has_end_mark()
-                                    && trailing_space(nodes, node_id) == Some(true)
-                                {
-                                    builder.push_style_modification_span(&[
-                                        parley::StyleProperty::TextWrapMode(
-                                            parley::TextWrapMode::Wrap,
-                                        ),
-                                        parley::StyleProperty::LetterSpacing(0.0),
-                                    ]);
-                                    builder.push_inline_end_mark(crate::util::INLINE_BREAK);
-                                    builder.pop_style_span();
-                                }
-                            }
-                        }
-                    }
-                    // Inline box
-                    (outside, _) => {
-                        let is_block_level =
-                            outside == DisplayOutside::Block && box_kind == InlineBoxKind::InFlow;
-                        if is_block_level && (state.line_open || state.break_pending) {
-                            push_block_break(builder, state);
-                        } else if box_kind == InlineBoxKind::InFlow {
-                            open_line(builder, state);
-                        }
-                        if box_kind == InlineBoxKind::InFlow {
-                            text_transformer.word_break(builder);
-                        }
-                        state.break_pending |= is_block_level;
-                        let vertical_align = if outside == DisplayOutside::Block {
-                            parley::VerticalAlign::TOP
-                        } else {
-                            node.primary_styles()
-                                .map(|s| stylo_to_parley::vertical_align(&s))
-                                .unwrap_or_default()
-                        };
-                        builder.push_inline_box(InlineBox {
-                            id: node_id.as_u64(),
-                            kind: box_kind,
-                            // Overridden by push_inline_box method
-                            index: 0,
-                            // Width and height are set during layout
-                            width: 0.0,
-                            height: 0.0,
-                            baseline: None,
-                            vertical_align,
-                        });
-                    }
-                };
+    match (display.outside(), display.inside()) {
+        (DisplayOutside::None, DisplayInside::None) => {}
+        (DisplayOutside::None, DisplayInside::Contents) => {
+            push_display_contents_style(builder, style);
+            for child_id in node.children.iter().copied() {
+                build_inline_layout_recursive(
+                    builder,
+                    text_transformer,
+                    nodes,
+                    child_id,
+                    &text_transform,
+                    state,
+                );
             }
-            NodeData::Text(data) => {
-                // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-                // dbg!(&data.content);
-
-                let in_closed_details = node.parent.is_some_and(|parent_id| {
-                    let parent = &nodes[parent_id];
-                    parent
-                        .data
-                        .is_element_with_tag_name(&local_name!("details"))
-                        && parent.attr(local_name!("open")).is_none()
+            builder.pop_style_span();
+        }
+        (DisplayOutside::Inline, DisplayInside::Flow) => {
+            let tag_name = &element_data.name.local;
+            if is_inline_box_element(tag_name) || node.is_ruby_box() {
+                if box_kind == InlineBoxKind::InFlow {
+                    open_line(builder, state);
+                    text_transformer.word_break(builder);
+                }
+                builder.push_inline_box(InlineBox {
+                    id: node_id.as_u64(),
+                    kind: box_kind,
+                    index: 0,
+                    width: 0.0,
+                    height: 0.0,
+                    baseline: None,
+                    vertical_align: node
+                        .primary_styles()
+                        .map_or_default(|computed| stylo_to_parley::vertical_align(&computed)),
                 });
-                if !in_closed_details {
-                    let collapses = node
-                        .parent
-                        .and_then(|parent_id| nodes[parent_id].primary_styles())
-                        .is_none_or(|s| {
-                            s.clone_white_space_collapse() == StyloWhiteSpaceCollapse::Collapse
-                        });
-                    if data
-                        .content
-                        .chars()
-                        .any(|c| !collapses || !matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}'))
-                    {
-                        open_line(builder, state);
-                    }
-                    let text =
-                        text_transformer.transform(&data.content, parent_text_transform, builder);
-                    let preserves_breaks = node
-                        .parent
-                        .and_then(|parent_id| nodes[parent_id].primary_styles())
-                        .is_some_and(|s| {
-                            !matches!(
-                                s.clone_white_space_collapse(),
-                                StyloWhiteSpaceCollapse::Collapse
-                                    | StyloWhiteSpaceCollapse::PreserveSpaces
-                            )
-                        });
-                    push_text_with_breaks(builder, state, text, preserves_breaks);
+            } else if *tag_name == local_name!("br") {
+                if state.line == LineState::BreakPending {
+                    push_block_break(builder, state);
                 }
+                state.line = LineState::Closed;
+                builder.push_style_modification_span(&[parley::StyleProperty::WhiteSpaceCollapse(
+                    WhiteSpaceCollapse::Preserve,
+                )]);
+                push_forced_break(builder, state, "\n");
+                builder.pop_style_span();
+                text_transformer.word_break(builder);
+            } else {
+                build_inline_flow_span(
+                    builder,
+                    text_transformer,
+                    nodes,
+                    node_id,
+                    style,
+                    &text_transform,
+                    state,
+                );
             }
-            NodeData::Comment { .. } => {
-                // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-            }
-            NodeData::Document(_) => unreachable!(),
+        }
+        (outside, _) => {
+            push_atomic_inline_box(
+                builder,
+                text_transformer,
+                node,
+                node_id,
+                outside,
+                box_kind,
+                state,
+            );
         }
     }
+}
+
+fn push_display_contents_style(
+    builder: &mut TreeBuilder<TextBrush>,
+    style: Option<&ComputedValues>,
+) {
+    let whitespace = style.map(|computed| {
+        [
+            parley::StyleProperty::WhiteSpaceCollapse(stylo_to_parley::white_space_collapse(
+                computed.clone_white_space_collapse(),
+            )),
+            parley::StyleProperty::TextWrapMode(stylo_to_parley::text_wrap_mode(
+                computed.clone_text_wrap_mode(),
+            )),
+            parley::StyleProperty::TabSize(stylo_to_parley::tab_size(
+                computed.get_inherited_text().tab_size,
+            )),
+        ]
+    });
+    builder.push_style_modification_span(
+        whitespace
+            .as_ref()
+            .map_or(&[][..], |styles| styles.as_slice()),
+    );
+}
+
+fn push_atomic_inline_box(
+    builder: &mut TreeBuilder<TextBrush>,
+    text_transformer: &mut TextTransformer,
+    node: &crate::Node,
+    node_id: NodeId,
+    outside: DisplayOutside,
+    box_kind: InlineBoxKind,
+    state: &mut BuildState,
+) {
+    let is_block_level = outside == DisplayOutside::Block && box_kind == InlineBoxKind::InFlow;
+    if is_block_level && state.line != LineState::Closed {
+        push_block_break(builder, state);
+    } else if box_kind == InlineBoxKind::InFlow {
+        open_line(builder, state);
+    }
+    if box_kind == InlineBoxKind::InFlow {
+        text_transformer.word_break(builder);
+    }
+    if is_block_level {
+        state.line = LineState::BreakPending;
+    }
+    let vertical_align = if outside == DisplayOutside::Block {
+        parley::VerticalAlign::TOP
+    } else {
+        node.primary_styles()
+            .map_or_default(|computed| stylo_to_parley::vertical_align(&computed))
+    };
+    builder.push_inline_box(InlineBox {
+        id: node_id.as_u64(),
+        kind: box_kind,
+        index: 0,
+        width: 0.0,
+        height: 0.0,
+        baseline: None,
+        vertical_align,
+    });
+}
+
+fn build_inline_flow_span(
+    builder: &mut TreeBuilder<TextBrush>,
+    text_transformer: &mut TextTransformer,
+    nodes: &crate::NodeTree,
+    node_id: NodeId,
+    style: Option<&ComputedValues>,
+    text_transform: &CaseTransform,
+    state: &mut BuildState,
+) {
+    let node = &nodes[node_id];
+    let bidi = style.and_then(|computed| {
+        stylo_to_parley::inline_bidi_controls(
+            computed.clone_direction(),
+            computed.clone_unicode_bidi(),
+        )
+    });
+    if let Some((open, close)) = bidi {
+        builder.push_bidi_control(open);
+        state.bidi_contexts.push((open, close));
+    }
+    let edges = node.primary_styles().map(|computed| {
+        inline_edges(
+            &computed,
+            node_id.as_u64(),
+            state,
+            node.tree().device_scale(),
+        )
+    });
+    if let Some(edges) = &edges {
+        if edges.margin_start.abs() >= f32::EPSILON || edges.inset_start.abs() >= f32::EPSILON {
+            open_line(builder, state);
+        }
+        push_margin_spacer(
+            builder,
+            edges,
+            crate::util::INLINE_MARGIN_START,
+            edges.margin_start,
+        );
+    }
+    let parley_style = node.primary_styles().map_or_else(
+        || parley::TextStyle {
+            white_space_collapse: WhiteSpaceCollapse::Collapse,
+            ..Default::default()
+        },
+        |computed| stylo_to_parley::style(node.id, &computed),
+    );
+
+    builder.push_style_span(parley_style);
+    if let Some(edges) = &edges {
+        push_edge_spacer(
+            builder,
+            edges,
+            crate::util::INLINE_EDGE_START,
+            edges.inset_start,
+        );
+    }
+
+    build_inline_children_and_pseudos(
+        builder,
+        text_transformer,
+        nodes,
+        node,
+        text_transform,
+        state,
+    );
+
+    if let Some(edges) = &edges {
+        push_edge_spacer(
+            builder,
+            edges,
+            crate::util::INLINE_EDGE_END,
+            edges.inset_end,
+        );
+    }
+    builder.push_empty_span(node_id.as_u64());
+    builder.pop_style_span();
+    if let Some(edges) = &edges {
+        push_margin_spacer(
+            builder,
+            edges,
+            crate::util::INLINE_MARGIN_END,
+            edges.margin_end,
+        );
+    }
+    if let Some((_, close)) = bidi {
+        state.bidi_contexts.pop();
+        builder.push_bidi_control(close);
+    }
+    if let Some(edges) = &edges
+        && edges.has_end_mark()
+        && trailing_space(nodes, node_id) == Some(true)
+    {
+        builder.push_style_modification_span(&[
+            parley::StyleProperty::TextWrapMode(parley::TextWrapMode::Wrap),
+            parley::StyleProperty::LetterSpacing(0.0),
+        ]);
+        builder.push_inline_end_mark(crate::util::INLINE_BREAK);
+        builder.pop_style_span();
+    }
+}
+
+fn build_inline_text(
+    builder: &mut TreeBuilder<TextBrush>,
+    text_transformer: &mut TextTransformer,
+    nodes: &crate::NodeTree,
+    node: &crate::Node,
+    content: &str,
+    parent_text_transform: &CaseTransform,
+    state: &mut BuildState,
+) {
+    let in_closed_details = node.parent.is_some_and(|parent_id| {
+        let parent = &nodes[parent_id];
+        parent
+            .data
+            .is_element_with_tag_name(&local_name!("details"))
+            && parent.attr(local_name!("open")).is_none()
+    });
+    if in_closed_details {
+        return;
+    }
+    let collapses = node
+        .parent
+        .and_then(|parent_id| nodes[parent_id].primary_styles())
+        .is_none_or(|style| {
+            style.clone_white_space_collapse() == StyloWhiteSpaceCollapse::Collapse
+        });
+    if content
+        .chars()
+        .any(|ch| !collapses || !matches!(ch, ' ' | '\t' | '\n' | '\r' | '\u{c}'))
+    {
+        open_line(builder, state);
+    }
+    let text = text_transformer.transform(content, parent_text_transform, builder);
+    let preserves_breaks = node
+        .parent
+        .and_then(|parent_id| nodes[parent_id].primary_styles())
+        .is_some_and(|style| {
+            !matches!(
+                style.clone_white_space_collapse(),
+                StyloWhiteSpaceCollapse::Collapse | StyloWhiteSpaceCollapse::PreserveSpaces
+            )
+        });
+    push_text_with_breaks(builder, state, text, preserves_breaks);
 }

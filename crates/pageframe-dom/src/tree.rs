@@ -14,12 +14,12 @@ slotmap::new_key_type! {
     struct NodeKey;
 }
 
-#[inline(always)]
+#[inline]
 fn to_key(id: NodeId) -> NodeKey {
     NodeKey::from(KeyData::from_ffi(id.as_u64()))
 }
 
-#[inline(always)]
+#[inline]
 fn to_id(key: NodeKey) -> NodeId {
     NodeId::from_u64(key.data().as_ffi())
 }
@@ -107,8 +107,8 @@ impl NodeTree {
     }
 
     /// Insert a node constructed with knowledge of its own id.
-    pub(crate) fn insert_with_key(&mut self, f: impl FnOnce(NodeId) -> Node) -> NodeId {
-        to_id(self.map.insert_with_key(|key| f(to_id(key))))
+    pub(crate) fn insert_with_key(&mut self, builder: impl FnOnce(NodeId) -> Node) -> NodeId {
+        to_id(self.map.insert_with_key(|key| builder(to_id(key))))
     }
 
     /// Remove the node with the given id, returning it if it was still live.

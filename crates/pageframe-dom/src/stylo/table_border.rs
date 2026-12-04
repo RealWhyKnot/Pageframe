@@ -1,5 +1,6 @@
 use crate::node::Node;
 use markup5ever::{LocalName, local_name};
+use num_traits::ToPrimitive as _;
 use style::properties::PropertyDeclaration;
 use style::values::specified::BorderSideWidth;
 
@@ -8,7 +9,7 @@ fn border_px(value: &str) -> u32 {
 }
 
 fn widths(px: u32) -> Vec<PropertyDeclaration> {
-    let width = BorderSideWidth::from_px(px as f32);
+    let width = BorderSideWidth::from_px(px.to_f32().unwrap_or(f32::MAX));
     vec![
         PropertyDeclaration::BorderTopWidth(width.clone()),
         PropertyDeclaration::BorderRightWidth(width.clone()),

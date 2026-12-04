@@ -10,6 +10,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use style::Atom;
+use style::custom_properties::AttrTaint;
 use style::parser::ParserContext;
 use style::properties::{Importance, PropertyDeclaration, PropertyId, SourcePropertyDeclaration};
 use style::stylesheets::{DocumentStyleSheet, Origin, UrlExtraData};
@@ -47,6 +48,10 @@ pub(crate) fn parse_classes(value: &str) -> ThinVec<Atom> {
     value.split_ascii_whitespace().map(Atom::from).collect()
 }
 
+#[expect(
+    clippy::struct_field_names,
+    reason = "public API field name `stylo_element_data` preserved for workspace compatibility"
+)]
 pub struct ElementData {
     /// The elements tag name, namespace and prefix
     pub name: QualName,
@@ -85,7 +90,7 @@ pub struct ElementData {
     pub inline_layout_data: Option<Box<TextLayout>>,
 
     /// Data associated with display: list-item. Note that this display mode
-    /// does not exclude inline_layout_data
+    /// does not exclude `inline_layout_data`
     pub list_item_data: Option<Box<ListItemLayout>>,
 
     pub(crate) container_size: Option<taffy::Size<f32>>,
@@ -161,6 +166,7 @@ pub struct LayoutData {
 }
 
 impl LayoutData {
+    #[must_use]
     pub const fn new() -> Self {
         Self {
             cache: Cache::new(),
@@ -195,6 +201,7 @@ impl UnsnappedBox {
         padding: taffy::Rect::<f32>::ZERO,
     };
 
+    #[must_use]
     pub fn content_box_size(&self) -> taffy::Size<f32> {
         taffy::Size {
             width: self.size.width
@@ -298,9 +305,10 @@ impl std::fmt::Debug for DocumentData {
 }
 
 impl DocumentData {
+    #[must_use]
     pub fn new() -> Self {
         Self {
-            stylo_element_data: Default::default(),
+            stylo_element_data: StyloData::default(),
             selector_flags: Cell::new(ElementSelectorFlags::empty()),
             guard: None,
             dirty_descendants: AtomicBool::new(true),
@@ -378,7 +386,7 @@ impl Clone for ElementData {
 
             // Runtime state: reset to defaults.
             container_size: None,
-            stylo_element_data: Default::default(),
+            stylo_element_data: StyloData::default(),
             selector_flags: Cell::new(ElementSelectorFlags::empty()),
             guard: self.guard.clone(),
             element_state: self.element_state,
@@ -454,7 +462,7 @@ impl Clone for SpecialElementData {
             Self::ImageFallback(data) => Self::ImageFallback(data.clone()),
             Self::DateField(data) => Self::DateField(data.clone()),
             Self::Canvas(data) => Self::Canvas(data.clone()),
-            Self::TableRoot(data) => Self::TableRoot(data.clone()),
+            Self::TableRoot(data) => Self::TableRoot(Arc::clone(data)),
             Self::TextInput(data) => Self::TextInput(data.clone()),
             Self::CheckboxInput(data) => Self::CheckboxInput(*data),
             Self::RangeInput(value) => Self::RangeInput(*value),
@@ -466,12 +474,14 @@ impl Clone for SpecialElementData {
 }
 
 impl SpecialElementData {
+    #[must_use]
     pub fn take(&mut self) -> Self {
         std::mem::take(self)
     }
 }
 
 impl ElementData {
+    #[must_use]
     pub fn new(name: QualName, attrs: Vec<Attribute>) -> Self {
         let id_attr_atom = attrs
             .iter()
@@ -481,8 +491,7 @@ impl ElementData {
         let classes = attrs
             .iter()
             .find(|attr| &attr.name.local == "class")
-            .map(|attr| parse_classes(&attr.value))
-            .unwrap_or_default();
+            .map_or_default(|attr| parse_classes(&attr.value));
 
         let mut data = ElementData {
             name,
@@ -490,7 +499,7 @@ impl ElementData {
             classes,
             attrs: Attributes::new(attrs),
             is_focussable: false,
-            style_attribute: Default::default(),
+            style_attribute: None,
             inline_layout_data: None,
             list_item_data: None,
             container_size: None,
@@ -501,7 +510,7 @@ impl ElementData {
             mask_images: ThinVec::new(),
             border_images: ThinVec::new(),
 
-            stylo_element_data: Default::default(),
+            stylo_element_data: StyloData::default(),
             selector_flags: Cell::new(ElementSelectorFlags::empty()),
             guard: None,
             element_state: ElementState::empty(),
@@ -522,10 +531,7 @@ impl ElementData {
         // Mirror the `checked` attribute into the element state so that `:checked`
         // selectors can be matched (and invalidated) from `ElementState`.
         if data.name.local == local_name!("input")
-            && matches!(
-                data.input_type().as_deref(),
-                Some("checkbox") | Some("radio")
-            )
+            && matches!(data.input_type().as_deref(), Some("checkbox" | "radio"))
             && data.has_attr(local_name!("checked"))
         {
             data.element_state.insert(ElementState::CHECKED);
@@ -538,9 +544,10 @@ impl ElementData {
         // The element state needs to be modified if the element can be disabled.
         if data.can_be_disabled() {
             data.element_state
-                .insert(match data.has_attr(local_name!("disabled")) {
-                    true => ElementState::DISABLED,
-                    false => ElementState::ENABLED,
+                .insert(if data.has_attr(local_name!("disabled")) {
+                    ElementState::DISABLED
+                } else {
+                    ElementState::ENABLED
                 });
         }
 
@@ -554,17 +561,29 @@ impl ElementData {
         &self.attrs
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "public API signature preserved for workspace callers"
+    )]
     pub fn attr(&self, name: impl PartialEq<LocalName>) -> Option<&str> {
         let attr = self.attrs.iter().find(|attr| name == attr.name.local)?;
         Some(&attr.value)
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "public API signature preserved for workspace callers"
+    )]
     pub fn attr_parsed<T: FromStr>(&self, name: impl PartialEq<LocalName>) -> Option<T> {
         let attr = self.attrs.iter().find(|attr| name == attr.name.local)?;
         attr.value.parse::<T>().ok()
     }
 
     /// Detects the presence of the attribute, treating *any* value as truthy.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "public API signature preserved for workspace callers"
+    )]
     pub fn has_attr(&self, name: impl PartialEq<LocalName>) -> bool {
         self.attrs.iter().any(|attr| name == attr.name.local)
     }
@@ -625,16 +644,18 @@ impl ElementData {
     }
 
     pub fn raster_image_data(&self) -> Option<&RasterImageData> {
-        match self.image_data()? {
-            ImageData::Raster(data) => Some(data),
-            _ => None,
+        if let ImageData::Raster(data) = self.image_data()? {
+            Some(data)
+        } else {
+            None
         }
     }
 
     pub fn raster_image_data_mut(&mut self) -> Option<&mut RasterImageData> {
-        match self.image_data_mut()? {
-            ImageData::Raster(data) => Some(data),
-            _ => None,
+        if let ImageData::Raster(data) = self.image_data_mut()? {
+            Some(data)
+        } else {
+            None
         }
     }
 
@@ -768,7 +789,7 @@ impl ElementData {
                             DEFAULT_FOCUSSABLE_ELEMENTS.contains(&self.name.local)
                         }
                     }
-                })
+                });
     }
 
     pub fn flush_style_attribute(&mut self, guard: &SharedRwLock, url_extra_data: &UrlExtraData) {
@@ -783,6 +804,10 @@ impl ElementData {
         });
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "public API signature preserved for workspace callers"
+    )]
     pub fn set_style_property(
         &mut self,
         name: &str,
@@ -796,10 +821,10 @@ impl ElementData {
             Some(CssRuleType::Style),
             ParsingMode::DEFAULT,
             QuirksMode::NoQuirks,
-            /* namespaces = */ Default::default(),
+            /* namespaces = */ Cow::default(),
             None,
             None,
-            /* attr_taint = */ Default::default(),
+            /* attr_taint = */ AttrTaint::default(),
         );
 
         let Ok(property_id) = PropertyId::parse(name, &context) else {
@@ -809,7 +834,7 @@ impl ElementData {
         };
         let mut source_property_declaration = SourcePropertyDeclaration::default();
         let mut parser = Parser::new(value);
-        let Ok(_) = PropertyDeclaration::parse_into(
+        let Ok(()) = PropertyDeclaration::parse_into(
             &mut source_property_declaration,
             property_id,
             &mut context,
@@ -848,9 +873,15 @@ impl ElementData {
         if let Some(block) = cloned {
             self.style_attribute = Some(ServoArc::new(guard.wrap(block)));
         }
-        self.style_attribute.as_ref().unwrap()
+        self.style_attribute
+            .as_ref()
+            .expect("style_attribute was initialized above")
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "public API signature preserved for workspace callers"
+    )]
     pub fn remove_style_property(
         &mut self,
         name: &str,
@@ -863,10 +894,10 @@ impl ElementData {
             Some(CssRuleType::Style),
             ParsingMode::DEFAULT,
             QuirksMode::NoQuirks,
-            /* namespaces = */ Default::default(),
+            /* namespaces = */ Cow::default(),
             None,
             None,
-            /* attr_taint = */ Default::default(),
+            /* attr_taint = */ AttrTaint::default(),
         );
         let Ok(property_id) = PropertyId::parse(name, &context) else {
             #[cfg(feature = "tracing")]
@@ -909,8 +940,7 @@ impl ElementData {
     pub fn remove_custom_widget(&mut self) -> Vec<anyrender::ResourceId> {
         let resource_ids = self
             .custom_widget_data_mut()
-            .map(|widget_data| widget_data.take_resource_ids())
-            .unwrap_or_default();
+            .map_or_default(CustomWidgetData::take_resource_ids);
         self.special_data = SpecialElementData::None;
         resource_ids
     }
@@ -959,7 +989,7 @@ impl ElementData {
             .unwrap_or(maximum)
             .clamp(low, maximum);
         let optimum = number(local_name!("optimum"))
-            .unwrap_or_else(|| (minimum + maximum) / 2.0)
+            .unwrap_or_else(|| f64::midpoint(minimum, maximum))
             .clamp(minimum, maximum);
         let region = if optimum < low {
             if value <= low {
@@ -1029,10 +1059,12 @@ pub struct RasterImageData {
     pub opaque: bool,
 }
 impl RasterImageData {
+    #[must_use]
     pub fn new(width: u32, height: u32, data: Arc<Vec<u8>>) -> Self {
         Self::with_format(width, height, data, PixelFormat::Rgba8, false)
     }
 
+    #[must_use]
     pub fn with_format(
         width: u32,
         height: u32,
@@ -1070,19 +1102,23 @@ pub struct DateField {
 impl DateField {
     pub const FIELD_PADDING: f32 = 1.0;
 
+    #[must_use]
     pub fn edit_height(&self) -> f32 {
         self.line_height + Self::FIELD_PADDING * 2.0
     }
 
+    #[must_use]
     pub fn content_height(&self) -> f32 {
         self.edit_height()
             .max(self.indicator.size + self.indicator.padding * 2.0)
     }
 
+    #[must_use]
     pub fn indicator_width(&self) -> f32 {
         self.indicator.size + self.indicator.padding * 2.0 + self.indicator.margin
     }
 
+    #[must_use]
     pub fn baseline_in(&self, content_height: f32) -> f32 {
         (content_height - self.edit_height()) / 2.0 + Self::FIELD_PADDING + self.baseline
     }
@@ -1123,6 +1159,7 @@ pub struct ImageResourceData {
 }
 
 impl ImageResourceData {
+    #[must_use]
     pub fn new(url: ServoArc<Url>) -> Self {
         Self {
             url,
@@ -1204,19 +1241,23 @@ pub struct MarkerSymbol {
 impl MarkerSymbol {
     pub const OUTSIDE_GAP: f32 = 7.0;
 
+    #[must_use]
     pub fn offset(&self) -> f32 {
         (self.ascent.round() * 2.0 / 3.0).floor()
     }
 
+    #[must_use]
     pub fn size(&self) -> f32 {
-        ((self.offset() + 1.0) / 2.0).floor()
+        f32::midpoint(self.offset(), 1.0).floor()
     }
 
+    #[must_use]
     pub fn top_from_baseline(&self) -> f32 {
         let ascent = self.ascent.round();
         (3.0 * (ascent - self.offset()) / 2.0).floor() - ascent
     }
 
+    #[must_use]
     pub fn top_from_central_baseline(&self) -> f32 {
         (self.ascent.round() - self.descent.round()) / 2.0 + self.top_from_baseline()
     }
@@ -1227,6 +1268,7 @@ impl Marker {
         matches!(self, Self::Char('▸' | '▾'))
     }
 
+    #[must_use]
     pub fn inside_text(&self) -> String {
         match self {
             Self::Symbol(_) => '\u{a0}'.to_string(),
@@ -1276,7 +1318,7 @@ mod file_data {
     }
 }
 #[cfg(feature = "file-input")]
-pub use file_data::FileData;
+pub(crate) use file_data::FileData;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GaugeRegion {
@@ -1371,16 +1413,23 @@ mod tests {
             .move_to_text_end();
         data.clamp_scroll_offset(content_box_width, content_box_height);
 
-        let layout_width = data.editor.try_layout().unwrap().full_width();
+        let layout_width = data
+            .editor
+            .try_layout()
+            .expect("layout available")
+            .full_width();
         if layout_width > content_box_width {
             assert!(
                 data.scroll_offset > 0.0,
                 "expected horizontal scroll for overflowing single-line input"
             );
             // The caret must be within the visible region after scrolling.
-            let caret = data.editor.cursor_geometry(1.5).unwrap();
-            assert!(caret.x1 as f32 <= data.scroll_offset + content_box_width + 0.5);
-            assert!(caret.x0 as f32 >= data.scroll_offset - 0.5);
+            let caret = data
+                .editor
+                .cursor_geometry(1.5)
+                .expect("cursor geometry available");
+            assert!(caret.x1 <= f64::from(data.scroll_offset + content_box_width + 0.5));
+            assert!(caret.x0 >= f64::from(data.scroll_offset - 0.5));
         }
 
         // Moving the caret back to the start should reset the scroll offset.
@@ -1388,13 +1437,13 @@ mod tests {
             .driver(&mut FontContext::new(), &mut LayoutContext::new())
             .move_to_text_start();
         data.clamp_scroll_offset(content_box_width, content_box_height);
-        assert_eq!(data.scroll_offset, 0.0);
+        assert!(data.scroll_offset.abs() < f32::EPSILON);
     }
 
     #[test]
     fn multiline_scrolls_vertically_not_horizontally() {
         let text = (0..40)
-            .map(|i| format!("line {i}"))
+            .map(|line_idx| format!("line {line_idx}"))
             .collect::<Vec<_>>()
             .join("\n");
         let mut data = make_input(true, &text);
@@ -1412,7 +1461,7 @@ mod tests {
             .move_to_text_end();
         data.clamp_scroll_offset(content_box_width, content_box_height);
 
-        let layout_height = data.editor.try_layout().unwrap().height();
+        let layout_height = data.editor.try_layout().expect("layout available").height();
         if layout_height > content_box_height {
             assert!(
                 data.scroll_offset > 0.0,
@@ -1424,7 +1473,7 @@ mod tests {
     #[test]
     fn scroll_by_clamps_and_bubbles() {
         let text = (0..40)
-            .map(|i| format!("line {i}"))
+            .map(|line_idx| format!("line {line_idx}"))
             .collect::<Vec<_>>()
             .join("\n");
         let mut data = make_input(true, &text);

@@ -112,15 +112,37 @@ pub(crate) enum ScrollAnimationState {
     ScrollTo(ScrollToState),
 }
 
-/// Cubic ease-in-out easing function, mapping a normalised time `t` in `[0, 1]`
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "CSS pixel scroll offsets and deltas fit in f32"
+)]
+fn f64_to_f32(value: f64) -> f32 {
+    value as f32
+}
+
+fn now_millis_f64() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|dur| dur.as_millis().to_f64())
+        .unwrap_or(0.0)
+}
+
+enum FragmentScrollTarget {
+    Element(NodeId),
+    DocumentTop,
+}
+
+/// Cubic ease-in-out easing function, mapping a normalised time `progress` in `[0, 1]`
 /// to an eased progress value in `[0, 1]`. Used to give smooth scrolls a natural
 /// acceleration/deceleration curve.
-fn ease_in_out_cubic(t: f64) -> f64 {
-    if t < 0.5 {
-        4.0 * t * t * t
+fn ease_in_out_cubic(progress: f64) -> f64 {
+    if progress < 0.5 {
+        4.0 * progress * progress * progress
     } else {
-        let f = 2.0 * t - 2.0;
-        1.0 + (f * f * f) / 2.0
+        let factor = 2.0 * progress - 2.0;
+        1.0 + (factor * factor * factor) / 2.0
     }
 }
 
@@ -147,12 +169,10 @@ impl BaseDocument {
         // scrollport, so they only take part in the chained (user-initiated) path.
         if let (ScrollTarget::Node(node_id), ScrollAmount::By(delta), ScrollOverflow::Chain) =
             (target, request.amount, request.overflow)
-        {
-            if let Some(has_changed) =
+            && let Some(has_changed) =
                 self.scroll_inner_content_by(node_id, delta, request, dispatch_event)
-            {
-                return has_changed;
-            }
+        {
+            return has_changed;
         }
 
         let include_hidden = request.source == ScrollSource::Programmatic;
@@ -182,15 +202,15 @@ impl BaseDocument {
                 x: unclamped.x - end.x,
                 y: unclamped.y - end.y,
             };
-            if remainder != Point::ZERO {
-                if let Some(next) = self.next_scroller_in_chain(target) {
-                    let request = ScrollRequest {
-                        target: next,
-                        amount: ScrollAmount::By(remainder),
-                        ..request
-                    };
-                    return has_changed | self.scroll(request, dispatch_event);
-                }
+            if remainder != Point::ZERO
+                && let Some(next) = self.next_scroller_in_chain(target)
+            {
+                let request = ScrollRequest {
+                    target: next,
+                    amount: ScrollAmount::By(remainder),
+                    ..request
+                };
+                return has_changed | self.scroll(request, dispatch_event);
             }
         }
 
@@ -227,31 +247,36 @@ impl BaseDocument {
         let content_box_height = node.final_layout().content_box_height();
         let input = node
             .element_data_mut()
-            .and_then(|el| el.text_input_data_mut())
-            .unwrap();
+            .and_then(|el| el.text_input_data_mut())?;
 
         // `TextInputData::scroll_by` takes (and returns the unconsumed part of) a delta in
         // the opposite direction to a scroll offset.
         let mut remainder = delta;
         if input.is_multiline {
-            remainder.y =
-                -(input.scroll_by(-delta.y as f32, content_box_width, content_box_height) as f64);
+            remainder.y = -f64::from(input.scroll_by(
+                f64_to_f32(-delta.y),
+                content_box_width,
+                content_box_height,
+            ));
         } else {
-            remainder.x =
-                -(input.scroll_by(-delta.x as f32, content_box_width, content_box_height) as f64);
+            remainder.x = -f64::from(input.scroll_by(
+                f64_to_f32(-delta.x),
+                content_box_width,
+                content_box_height,
+            ));
         }
 
         let has_changed = remainder != delta;
 
-        if remainder != Point::ZERO {
-            if let Some(next) = self.next_scroller_in_chain(ScrollTarget::Node(node_id)) {
-                let request = ScrollRequest {
-                    target: next,
-                    amount: ScrollAmount::By(remainder),
-                    ..request
-                };
-                return Some(has_changed | self.scroll(request, dispatch_event));
-            }
+        if remainder != Point::ZERO
+            && let Some(next) = self.next_scroller_in_chain(ScrollTarget::Node(node_id))
+        {
+            let request = ScrollRequest {
+                target: next,
+                amount: ScrollAmount::By(remainder),
+                ..request
+            };
+            return Some(has_changed | self.scroll(request, dispatch_event));
         }
 
         Some(has_changed)
@@ -303,14 +328,18 @@ impl BaseDocument {
                 if let Some(root) = self.try_root_element() {
                     let root_id = root.id;
                     let content = self.viewport_content_size();
-                    let scale = self.viewport.scale() as f64;
+                    let scale = f64::from(self.viewport.scale());
                     let event = PageframeScrollEvent {
                         scroll_top: offset.y,
                         scroll_left: offset.x,
-                        scroll_width: content.width.to_i32().unwrap_or(i32::MAX),
-                        scroll_height: content.height.to_i32().unwrap_or(i32::MAX),
-                        client_width: (self.viewport.window_size.0 as f64 / scale) as i32,
-                        client_height: (self.viewport.window_size.1 as f64 / scale) as i32,
+                        scroll_width: scroll_size_to_i32(f64::from(content.width)),
+                        scroll_height: scroll_size_to_i32(f64::from(content.height)),
+                        client_width: scroll_size_to_i32(
+                            f64::from(self.viewport.window_size.0) / scale,
+                        ),
+                        client_height: scroll_size_to_i32(
+                            f64::from(self.viewport.window_size.1) / scale,
+                        ),
                     };
                     dispatch_event(DomEvent::new(root_id, DomEventData::Scroll(event)));
                 }
@@ -336,10 +365,10 @@ impl BaseDocument {
                 let event = PageframeScrollEvent {
                     scroll_top: offset.y,
                     scroll_left: offset.x,
-                    scroll_width: scroll_width as i32,
-                    scroll_height: scroll_height as i32,
-                    client_width: layout.size.width as i32,
-                    client_height: layout.size.height as i32,
+                    scroll_width: scroll_size_to_i32(f64::from(scroll_width)),
+                    scroll_height: scroll_size_to_i32(f64::from(scroll_height)),
+                    client_width: scroll_size_to_i32(f64::from(layout.size.width)),
+                    client_height: scroll_size_to_i32(f64::from(layout.size.height)),
                 };
                 dispatch_event(DomEvent::new(node_id, DomEventData::Scroll(event)));
 
@@ -353,11 +382,11 @@ impl BaseDocument {
     pub fn scroll_node_by<F: FnMut(DomEvent)>(
         &mut self,
         node_id: NodeId,
-        x: f64,
-        y: f64,
+        dx: f64,
+        dy: f64,
         dispatch_event: F,
     ) {
-        self.scroll_node_by_has_changed(node_id, x, y, dispatch_event);
+        self.scroll_node_by_has_changed(node_id, dx, dy, dispatch_event);
     }
 
     /// Scroll a node by given x and y
@@ -366,8 +395,8 @@ impl BaseDocument {
     pub fn scroll_node_by_has_changed<F: FnMut(DomEvent)>(
         &mut self,
         node_id: NodeId,
-        x: f64,
-        y: f64,
+        dx: f64,
+        dy: f64,
         mut dispatch_event: F,
     ) -> bool {
         self.scroll(
@@ -375,7 +404,7 @@ impl BaseDocument {
                 target: ScrollTarget::Node(node_id),
                 // A user-facing scroll delta moves the content, i.e. the opposite direction
                 // to the scroll offset.
-                amount: ScrollAmount::By(Point { x: -x, y: -y }),
+                amount: ScrollAmount::By(Point { x: -dx, y: -dy }),
                 overflow: ScrollOverflow::Chain,
                 source: ScrollSource::User,
                 behavior: ScrollBehavior::Instant,
@@ -385,16 +414,16 @@ impl BaseDocument {
         )
     }
 
-    pub fn scroll_viewport_by(&mut self, x: f64, y: f64) {
-        self.scroll_viewport_by_has_changed(x, y);
+    pub fn scroll_viewport_by(&mut self, dx: f64, dy: f64) {
+        self.scroll_viewport_by_has_changed(dx, dy);
     }
 
     /// Scroll the viewport by the given values
-    pub fn scroll_viewport_by_has_changed(&mut self, x: f64, y: f64) -> bool {
+    pub fn scroll_viewport_by_has_changed(&mut self, dx: f64, dy: f64) -> bool {
         self.scroll(
             ScrollRequest {
                 target: ScrollTarget::Viewport,
-                amount: ScrollAmount::By(Point { x: -x, y: -y }),
+                amount: ScrollAmount::By(Point { x: -dx, y: -dy }),
                 overflow: ScrollOverflow::Clamp,
                 source: ScrollSource::User,
                 behavior: ScrollBehavior::Instant,
@@ -450,16 +479,17 @@ impl BaseDocument {
                 let content = self.viewport_content_size();
                 let (content_width, content_height) =
                     (f64::from(content.width), f64::from(content.height));
-                let scale = self.viewport.scale() as f64;
-                let window_width = self.viewport.window_size.0 as f64 / scale;
-                let window_height = self.viewport.window_size.1 as f64 / scale;
+                let scale = f64::from(self.viewport.scale());
+                let window_width = f64::from(self.viewport.window_size.0) / scale;
+                let window_height = f64::from(self.viewport.window_size.1) / scale;
                 let current = self.viewport_scroll();
                 let (overflow_x, overflow_y) = self.viewport_overflow();
                 let range = |content: f64, window: f64, overflow: Overflow, current: f64| {
                     let max = (content - window).max(0.0);
-                    match include_hidden || !matches!(overflow, Overflow::Hidden | Overflow::Clip) {
-                        true => (0.0, max),
-                        false => (current.clamp(0.0, max), current.clamp(0.0, max)),
+                    if include_hidden || !matches!(overflow, Overflow::Hidden | Overflow::Clip) {
+                        (0.0, max)
+                    } else {
+                        (current.clamp(0.0, max), current.clamp(0.0, max))
                     }
                 };
                 let (min_x, max_x) = range(content_width, window_width, overflow_x, current.x);
@@ -505,12 +535,13 @@ impl BaseDocument {
                 .clone_contain()
                 .intersects(Contain::LAYOUT | Contain::PAINT)
         });
-        match contained {
-            true => size,
-            false => taffy::Size {
+        if contained {
+            size
+        } else {
+            taffy::Size {
                 width: size.width.max(root.scroll_width()),
                 height: size.height.max(root.scroll_height()),
-            },
+            }
         }
     }
 
@@ -548,11 +579,7 @@ impl BaseDocument {
     /// animation is advanced each frame in [`BaseDocument::resolve_scroll_animation`].
     fn start_scroll_animation(&mut self, target: ScrollTarget, end: Point<f64>) {
         let start = self.scroll_state(target, true).0;
-
-        let start_time = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_millis() as u64 as f64;
+        let start_time = now_millis_f64();
 
         self.scroll_animation = ScrollAnimationState::ScrollTo(ScrollToState {
             target,
@@ -589,13 +616,39 @@ impl BaseDocument {
     ///
     /// Unlike a user-initiated scroll, a programmatic scroll targets exactly one scroller:
     /// scroll the element cannot consume is discarded rather than transferred to an ancestor.
-    pub fn scroll_to(&mut self, node_id: NodeId, x: f64, y: f64, behavior: ScrollBehavior) {
-        self.scroll_programmatically(node_id, ScrollAmount::To(Point { x, y }), behavior);
+    pub fn scroll_to(
+        &mut self,
+        node_id: NodeId,
+        offset_x: f64,
+        offset_y: f64,
+        behavior: ScrollBehavior,
+    ) {
+        self.scroll_programmatically(
+            node_id,
+            ScrollAmount::To(Point {
+                x: offset_x,
+                y: offset_y,
+            }),
+            behavior,
+        );
     }
 
     /// Scroll an element by the given relative offset in CSS pixels.
-    pub fn scroll_by(&mut self, node_id: NodeId, x: f64, y: f64, behavior: ScrollBehavior) {
-        self.scroll_programmatically(node_id, ScrollAmount::By(Point { x, y }), behavior);
+    pub fn scroll_by(
+        &mut self,
+        node_id: NodeId,
+        delta_x: f64,
+        delta_y: f64,
+        behavior: ScrollBehavior,
+    ) {
+        self.scroll_programmatically(
+            node_id,
+            ScrollAmount::By(Point {
+                x: delta_x,
+                y: delta_y,
+            }),
+            behavior,
+        );
     }
 
     fn scroll_programmatically(
@@ -665,8 +718,10 @@ impl BaseDocument {
         let Some(node) = self.nodes.get(node_id) else {
             return;
         };
-        let mut target =
-            node.absolute_position(node.scroll_offset().x as f32, node.scroll_offset().y as f32);
+        let mut target = node.absolute_position(
+            f64_to_f32(node.scroll_offset().x),
+            f64_to_f32(node.scroll_offset().y),
+        );
         let mut target_size = node.final_layout().size;
         if let Some((top, height)) = self.inline_ruby_extent(node) {
             target.y += top;
@@ -676,12 +731,12 @@ impl BaseDocument {
             return;
         };
         let size = Point {
-            x: target_size.width as f64,
-            y: target_size.height as f64,
+            x: f64::from(target_size.width),
+            y: f64::from(target_size.height),
         };
         let mut target = Point {
-            x: target.x as f64,
-            y: target.y as f64,
+            x: f64::from(target.x),
+            y: f64::from(target.y),
         };
         let mut moves = Vec::new();
         let mut ancestor = node.parent;
@@ -695,19 +750,19 @@ impl BaseDocument {
             }
             let layout = scroller.final_layout();
             let current = *scroller.scroll_offset();
-            let origin = scroller.absolute_position(current.x as f32, current.y as f32);
+            let origin = scroller.absolute_position(f64_to_f32(current.x), f64_to_f32(current.y));
             let port = Point {
                 x: f64::from(origin.x + layout.border.left),
                 y: f64::from(origin.y + layout.border.top),
             };
-            let x = Self::aligned_scroll_offset(
+            let aligned_x = Self::aligned_scroll_offset(
                 current.x,
                 f64::from(scroller.client_width()),
                 target.x - port.x + current.x,
                 size.x,
                 horizontal,
             );
-            let y = Self::aligned_scroll_offset(
+            let aligned_y = Self::aligned_scroll_offset(
                 current.y,
                 f64::from(scroller.client_height()),
                 target.y - port.y + current.y,
@@ -716,8 +771,8 @@ impl BaseDocument {
             );
             let (_, min, max) = self.scroll_state(ScrollTarget::Node(id), true);
             let end = Point {
-                x: x.clamp(min.x, max.x),
-                y: y.clamp(min.y, max.y),
+                x: aligned_x.clamp(min.x, max.x),
+                y: aligned_y.clamp(min.y, max.y),
             };
             target.x -= end.x - current.x;
             target.y -= end.y - current.y;
@@ -725,17 +780,17 @@ impl BaseDocument {
                 moves.push((id, end));
             }
         }
-        let scale = self.viewport.scale() as f64;
-        let viewport_width = self.viewport.window_size.0 as f64 / scale;
-        let viewport_height = self.viewport.window_size.1 as f64 / scale;
-        let x = Self::aligned_scroll_offset(
+        let scale = f64::from(self.viewport.scale());
+        let viewport_width = f64::from(self.viewport.window_size.0) / scale;
+        let viewport_height = f64::from(self.viewport.window_size.1) / scale;
+        let target_x = Self::aligned_scroll_offset(
             self.viewport_scroll().x,
             viewport_width,
             target.x,
             size.x,
             horizontal,
         );
-        let y = Self::aligned_scroll_offset(
+        let target_y = Self::aligned_scroll_offset(
             self.viewport_scroll().y,
             viewport_height,
             target.y,
@@ -743,8 +798,8 @@ impl BaseDocument {
             vertical,
         );
         let (current, min, max) = self.scroll_state(ScrollTarget::Viewport, true);
-        let viewport_moves =
-            x.clamp(min.x, max.x) != current.x || y.clamp(min.y, max.y) != current.y;
+        let viewport_moves = (target_x.clamp(min.x, max.x) - current.x).abs() >= f64::EPSILON
+            || (target_y.clamp(min.y, max.y) - current.y).abs() >= f64::EPSILON;
         let last = moves.len();
         for (index, (id, end)) in moves.into_iter().enumerate() {
             let animates = !viewport_moves && index + 1 == last;
@@ -756,32 +811,32 @@ impl BaseDocument {
             self.scroll_to(id, end.x, end.y, behavior);
         }
         if viewport_moves {
-            self.scroll_to(root_id, x, y, behavior);
+            self.scroll_to(root_id, target_x, target_y, behavior);
         }
     }
 
     /// Resolve a URL fragment (the `#...` part of a URL) to a scroll target.
     ///
     /// Returns `None` if the fragment matches no element and is not a top-of-document
-    /// fragment. Otherwise returns `Some(target)`, where `target` is `Some(node_id)` for
-    /// the element to scroll to, or `None` to scroll to the top of the document (matching
-    /// browser behaviour for empty and `top` fragments).
-    fn resolve_fragment_scroll_target(&self, fragment: &str) -> Option<Option<NodeId>> {
+    /// fragment. Otherwise returns `Some(target)`, where `target` is either an element
+    /// to scroll to or the top of the document (matching browser behaviour for empty
+    /// and `top` fragments).
+    fn resolve_fragment_scroll_target(&self, fragment: &str) -> Option<FragmentScrollTarget> {
         // Fragments are percent-encoded in URLs (e.g. `%20`); decode before matching.
         let decoded = percent_encoding::percent_decode_str(fragment)
             .decode_utf8_lossy()
             .into_owned();
 
-        if !decoded.is_empty() {
-            if let Some(node_id) = self.get_fragment_target(&decoded) {
-                return Some(Some(node_id));
-            }
+        if !decoded.is_empty()
+            && let Some(node_id) = self.get_fragment_target(&decoded)
+        {
+            return Some(FragmentScrollTarget::Element(node_id));
         }
 
         // An empty fragment, or the special "top" fragment when no matching element exists,
         // scrolls to the top of the document.
         if decoded.is_empty() || decoded.eq_ignore_ascii_case("top") {
-            return Some(None);
+            return Some(FragmentScrollTarget::DocumentTop);
         }
 
         None
@@ -793,7 +848,7 @@ impl BaseDocument {
         behavior: ScrollBehavior,
     ) -> bool {
         match self.resolve_fragment_scroll_target(fragment) {
-            Some(Some(node_id)) => {
+            Some(FragmentScrollTarget::Element(node_id)) => {
                 self.scroll_into_view(
                     node_id,
                     behavior,
@@ -802,7 +857,7 @@ impl BaseDocument {
                 );
                 true
             }
-            Some(None) => {
+            Some(FragmentScrollTarget::DocumentTop) => {
                 let root_id = self.root_element().id;
                 self.scroll_to(root_id, 0.0, 0.0, behavior);
                 true
@@ -829,10 +884,7 @@ impl BaseDocument {
     pub fn resolve_scroll_animation(&mut self) {
         match &mut self.scroll_animation {
             ScrollAnimationState::Fling(fling_state) => {
-                let time_ms = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap()
-                    .as_millis() as u64 as f64;
+                let time_ms = now_millis_f64();
 
                 let time_diff_ms = time_ms - fling_state.last_seen_time;
 
@@ -854,10 +906,7 @@ impl BaseDocument {
             }
             ScrollAnimationState::ScrollTo(scroll_to) => {
                 let scroll_to = scroll_to.clone();
-                let time_ms = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap()
-                    .as_millis() as u64 as f64;
+                let time_ms = now_millis_f64();
 
                 // Normalised progress through the animation, clamped to [0, 1].
                 let progress = if scroll_to.duration <= 0.0 {
@@ -883,5 +932,17 @@ impl BaseDocument {
                 // Do nothing
             }
         }
+    }
+}
+
+fn scroll_size_to_i32(val: f64) -> i32 {
+    if val.is_nan() {
+        0
+    } else {
+        val.to_i32().unwrap_or(if val.is_sign_negative() {
+            i32::MIN
+        } else {
+            i32::MAX
+        })
     }
 }

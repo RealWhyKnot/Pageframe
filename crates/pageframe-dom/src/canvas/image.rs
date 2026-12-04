@@ -1,8 +1,21 @@
 use kurbo::{Affine, Point, Rect, Shape};
+use num_traits::ToPrimitive as _;
 
 use super::paint::{CompositeOp, Source};
 use super::raster::{FillRule, rasterize};
 use super::{Canvas2D, ClipState};
+
+fn f64_to_i64_saturating(value: f64) -> i64 {
+    value.to_i64().unwrap_or_else(|| {
+        if value.is_nan() {
+            0
+        } else if value.is_sign_negative() {
+            i64::MIN
+        } else {
+            i64::MAX
+        }
+    })
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct ImageSource<'a> {
@@ -12,31 +25,35 @@ pub struct ImageSource<'a> {
 }
 
 impl ImageSource<'_> {
+    #[must_use]
     pub fn premultiply(straight: &[u8]) -> Vec<u8> {
         let mut out = straight.to_vec();
         for px in out.as_chunks_mut::<4>().0 {
-            let a = u32::from(px[3]);
-            if a != 255 {
-                for c in &mut px[..3] {
-                    *c = ((u32::from(*c) * a + 127) / 255) as u8;
+            let alpha = u32::from(px[3]);
+            if alpha != 255 {
+                for channel in &mut px[..3] {
+                    *channel =
+                        u8::try_from((u32::from(*channel) * alpha + 127) / 255).unwrap_or(255);
                 }
             }
         }
         out
     }
 
+    #[must_use]
     pub fn from_bgra(bytes: &[u8], opaque: bool) -> Vec<u8> {
         let mut out = Vec::with_capacity(bytes.len());
         for px in bytes.as_chunks::<4>().0 {
             if opaque {
                 out.extend_from_slice(&[px[2], px[1], px[0], 255]);
             } else {
-                let a = u32::from(px[3]);
-                if a == 255 {
+                let alpha = u32::from(px[3]);
+                if alpha == 255 {
                     out.extend_from_slice(&[px[2], px[1], px[0], 255]);
                 } else {
-                    let premul =
-                        |c: u8| u8::try_from((u32::from(c) * a + 127) / 255).unwrap_or(255);
+                    let premul = |channel: u8| {
+                        u8::try_from((u32::from(channel) * alpha + 127) / 255).unwrap_or(255)
+                    };
                     out.extend_from_slice(&[premul(px[2]), premul(px[1]), premul(px[0]), px[3]]);
                 }
             }
@@ -44,28 +61,36 @@ impl ImageSource<'_> {
         out
     }
 
-    fn texel(&self, x: i64, y: i64, bounds: (i64, i64, i64, i64)) -> [f32; 4] {
-        let x = x.clamp(bounds.0, bounds.2 - 1) as usize;
-        let y = y.clamp(bounds.1, bounds.3 - 1) as usize;
-        let i = (y * self.width as usize + x) * 4;
-        std::array::from_fn(|c| f32::from(self.premultiplied[i + c]) / 255.0)
+    fn texel(&self, pos_x: i64, pos_y: i64, bounds: (i64, i64, i64, i64)) -> [f32; 4] {
+        let clamped_x = usize::try_from(pos_x.clamp(bounds.0, bounds.2 - 1)).unwrap_or(0);
+        let clamped_y = usize::try_from(pos_y.clamp(bounds.1, bounds.3 - 1)).unwrap_or(0);
+        let width = usize::try_from(self.width).unwrap_or(0);
+        let offset = (clamped_y * width + clamped_x) * 4;
+        std::array::from_fn(|ch| f32::from(self.premultiplied[offset + ch]) / 255.0)
     }
 
-    fn sample(&self, p: Point, bounds: (i64, i64, i64, i64), smooth: bool) -> [f32; 4] {
+    fn sample(&self, point: Point, bounds: (i64, i64, i64, i64), smooth: bool) -> [f32; 4] {
         if !smooth {
-            return self.texel(p.x.floor() as i64, p.y.floor() as i64, bounds);
+            return self.texel(
+                f64_to_i64_saturating(point.x.floor()),
+                f64_to_i64_saturating(point.y.floor()),
+                bounds,
+            );
         }
-        let (fx, fy) = (p.x - 0.5, p.y - 0.5);
+        let (fx, fy) = (point.x - 0.5, point.y - 0.5);
         let (x0, y0) = (fx.floor(), fy.floor());
-        let (tx, ty) = ((fx - x0) as f32, (fy - y0) as f32);
-        let (x0, y0) = (x0 as i64, y0 as i64);
-        let a = self.texel(x0, y0, bounds);
-        let b = self.texel(x0 + 1, y0, bounds);
-        let c = self.texel(x0, y0 + 1, bounds);
-        let d = self.texel(x0 + 1, y0 + 1, bounds);
-        std::array::from_fn(|i| {
-            let top = a[i] + (b[i] - a[i]) * tx;
-            let bottom = c[i] + (d[i] - c[i]) * tx;
+        let (tx, ty) = (
+            (fx - x0).to_f32().unwrap_or(0.0),
+            (fy - y0).to_f32().unwrap_or(0.0),
+        );
+        let (x0, y0) = (f64_to_i64_saturating(x0), f64_to_i64_saturating(y0));
+        let tl = self.texel(x0, y0, bounds);
+        let tr = self.texel(x0 + 1, y0, bounds);
+        let bl = self.texel(x0, y0 + 1, bounds);
+        let br = self.texel(x0 + 1, y0 + 1, bounds);
+        std::array::from_fn(|ch| {
+            let top = tl[ch] + (tr[ch] - tl[ch]) * tx;
+            let bottom = bl[ch] + (br[ch] - bl[ch]) * tx;
             top + (bottom - top) * ty
         })
     }
@@ -76,7 +101,7 @@ fn overlap(start: i64, len: u32, size: u32) -> std::ops::Range<i64> {
 }
 
 fn clip_span(span: std::ops::Range<i64>, offset: i64, size: u32) -> std::ops::Range<i64> {
-    clip_span_bounds(span, offset, 0, size as usize)
+    clip_span_bounds(span, offset, 0, usize::try_from(size).unwrap_or(0))
 }
 
 fn clip_span_bounds(
@@ -85,17 +110,19 @@ fn clip_span_bounds(
     clip_start: usize,
     clip_end: usize,
 ) -> std::ops::Range<i64> {
-    let lo = span.start.max((clip_start as i64).saturating_sub(offset));
-    let hi = span.end.min((clip_end as i64).saturating_sub(offset));
+    let start_bound = i64::try_from(clip_start).unwrap_or(i64::MAX);
+    let end_bound = i64::try_from(clip_end).unwrap_or(i64::MAX);
+    let lo = span.start.max(start_bound.saturating_sub(offset));
+    let hi = span.end.min(end_bound.saturating_sub(offset));
     lo..hi.max(lo)
 }
 
-fn normalize(r: Rect) -> Rect {
+fn normalize(rect: Rect) -> Rect {
     Rect::new(
-        r.x0.min(r.x1),
-        r.y0.min(r.y1),
-        r.x0.max(r.x1),
-        r.y0.max(r.y1),
+        rect.x0.min(rect.x1),
+        rect.y0.min(rect.y1),
+        rect.x0.max(rect.x1),
+        rect.y0.max(rect.y1),
     )
 }
 
@@ -117,13 +144,19 @@ fn linear_samples(
 ) -> Vec<LinearSample> {
     pixels
         .map(|pixel| {
-            let source = scale * (pixel as f64 + 0.5) + offset - 0.5;
+            let source = scale * (pixel.to_f64().unwrap_or(0.0) + 0.5) + offset - 0.5;
             let first = source.floor();
-            let fraction = ((source - first) * f64::from(SAMPLE_ONE)).round() as u32;
-            let first = first as i64;
+            let fraction = ((source - first) * f64::from(SAMPLE_ONE))
+                .round()
+                .to_u32()
+                .unwrap_or(0);
+            let first = f64_to_i64_saturating(first);
             LinearSample {
-                first: first.clamp(bounds.start, bounds.end - 1) as usize,
-                second: first.saturating_add(1).clamp(bounds.start, bounds.end - 1) as usize,
+                first: usize::try_from(first.clamp(bounds.start, bounds.end - 1)).unwrap_or(0),
+                second: usize::try_from(
+                    first.saturating_add(1).clamp(bounds.start, bounds.end - 1),
+                )
+                .unwrap_or(0),
                 fraction,
             }
         })
@@ -138,8 +171,11 @@ fn nearest_samples(
 ) -> Vec<usize> {
     pixels
         .map(|pixel| {
-            let source = scale * (pixel as f64 + 0.5) + offset;
-            (source.floor() as i64).clamp(bounds.start, bounds.end - 1) as usize
+            let source = scale * (pixel.to_f64().unwrap_or(0.0) + 0.5) + offset;
+            usize::try_from(
+                f64_to_i64_saturating(source.floor()).clamp(bounds.start, bounds.end - 1),
+            )
+            .unwrap_or(0)
         })
         .collect()
 }
@@ -179,7 +215,7 @@ impl Canvas2D {
         let values = [
             src.x0, src.y0, src.x1, src.y1, dst.x0, dst.y0, dst.x1, dst.y1,
         ];
-        if values.iter().any(|v| !v.is_finite()) || image.width == 0 || image.height == 0 {
+        if values.iter().any(|val| !val.is_finite()) || image.width == 0 || image.height == 0 {
             return;
         }
         let byte_count = u64::from(image.width) * u64::from(image.height);
@@ -210,33 +246,36 @@ impl Canvas2D {
         if map.determinant().abs() < 1e-12 {
             return;
         }
-        let [a, b, c, d, x, y] = map.as_coeffs();
+        let [scale_x, skew_y, skew_x, scale_y, tx, ty] = map.as_coeffs();
         let rect_clip = matches!(self.state.clip, ClipState::None | ClipState::Rect { .. });
-        let fast_blit = b == 0.0
-            && c == 0.0
-            && self.state.global_alpha == 1.0
+        let fast_blit = skew_y == 0.0
+            && skew_x == 0.0
+            && (self.state.global_alpha - 1.0).abs() < f64::EPSILON
             && self.state.composite == CompositeOp::SourceOver
             && rect_clip
             && !self.shadow_active();
         if fast_blit
-            && [a, d] == [1.0, 1.0]
-            && [x, y, visible.x0, visible.y0, visible.x1, visible.y1]
+            && (scale_x - 1.0).abs() < f64::EPSILON
+            && (scale_y - 1.0).abs() < f64::EPSILON
+            && [tx, ty, visible.x0, visible.y0, visible.x1, visible.y1]
                 .iter()
                 .all(|coordinate| coordinate.fract() == 0.0)
         {
+            let offset_x = f64_to_i64_saturating(tx);
+            let offset_y = f64_to_i64_saturating(ty);
             if opaque || self.all_transparent {
-                self.copy_image_rows(image, visible, x as i64, y as i64, opaque);
+                self.copy_image_rows(image, visible, offset_x, offset_y, opaque);
             } else {
-                self.blend_image_rows(image, visible, x as i64, y as i64);
+                self.blend_image_rows(image, visible, offset_x, offset_y);
             }
             return;
         }
         let inverse = map.inverse();
         let texels = (
-            visible.x0.floor() as i64,
-            visible.y0.floor() as i64,
-            visible.x1.ceil() as i64,
-            visible.y1.ceil() as i64,
+            f64_to_i64_saturating(visible.x0.floor()),
+            f64_to_i64_saturating(visible.y0.floor()),
+            f64_to_i64_saturating(visible.x1.ceil()),
+            f64_to_i64_saturating(visible.y1.ceil()),
         );
         if opaque && fast_blit {
             let device = normalize(Rect::from_points(
@@ -248,8 +287,9 @@ impl Canvas2D {
                 .all(|coordinate| coordinate.fract() == 0.0)
                 && inverse.as_coeffs().iter().all(|value| value.is_finite())
             {
-                let half_size = [a, d] == [0.5, 0.5]
-                    && [x, y, visible.x0, visible.y0, visible.x1, visible.y1]
+                let half_size = (scale_x - 0.5).abs() < f64::EPSILON
+                    && (scale_y - 0.5).abs() < f64::EPSILON
+                    && [tx, ty, visible.x0, visible.y0, visible.x1, visible.y1]
                         .iter()
                         .all(|coordinate| coordinate.fract() == 0.0)
                     && device == map.transform_rect_bbox(visible);
@@ -258,18 +298,24 @@ impl Canvas2D {
             }
         }
         let device = self.state.transform * dst.to_path(0.1);
-        let (w, h) = (self.width as usize, self.height as usize);
-        let Some(mask) = rasterize(&device, FillRule::NonZero, w, h) else {
+        let width = usize::try_from(self.width).unwrap_or(0);
+        let height = usize::try_from(self.height).unwrap_or(0);
+        let Some(mask) = rasterize(&device, FillRule::NonZero, width, height) else {
             return;
         };
         let smooth = self.state.image_smoothing;
-        let sampler = |p: Point| image.sample(inverse * p, texels, smooth);
+        let sampler = |pt: Point| image.sample(inverse * pt, texels, smooth);
         self.draw_mask(&mask, &Source::Image(&sampler));
     }
 
     fn rect_clip_bounds(&self) -> (usize, usize, usize, usize) {
         match self.state.clip {
-            ClipState::None => (0, 0, self.width as usize, self.height as usize),
+            ClipState::None => (
+                0,
+                0,
+                usize::try_from(self.width).unwrap_or(0),
+                usize::try_from(self.height).unwrap_or(0),
+            ),
             ClipState::Rect { x0, y0, x1, y1 } => (x0, y0, x1, y1),
             ClipState::Mask(_) => (0, 0, 0, 0),
         }
@@ -278,12 +324,22 @@ impl Canvas2D {
     fn clipped_image_spans(
         &self,
         src: Rect,
-        x: i64,
-        y: i64,
+        offset_x: i64,
+        offset_y: i64,
     ) -> Option<(std::ops::Range<i64>, std::ops::Range<i64>)> {
         let (cx0, cy0, cx1, cy1) = self.rect_clip_bounds();
-        let columns = clip_span_bounds(src.x0 as i64..src.x1 as i64, x, cx0, cx1);
-        let rows = clip_span_bounds(src.y0 as i64..src.y1 as i64, y, cy0, cy1);
+        let columns = clip_span_bounds(
+            f64_to_i64_saturating(src.x0)..f64_to_i64_saturating(src.x1),
+            offset_x,
+            cx0,
+            cx1,
+        );
+        let rows = clip_span_bounds(
+            f64_to_i64_saturating(src.y0)..f64_to_i64_saturating(src.y1),
+            offset_y,
+            cy0,
+            cy1,
+        );
         if columns.is_empty() || rows.is_empty() {
             None
         } else {
@@ -300,27 +356,42 @@ impl Canvas2D {
         half_size: bool,
     ) {
         let (cx0, cy0, cx1, cy1) = self.rect_clip_bounds();
-        let device = device.intersect(Rect::new(cx0 as f64, cy0 as f64, cx1 as f64, cy1 as f64));
+        let clip_rect = Rect::new(
+            cx0.to_f64().unwrap_or(0.0),
+            cy0.to_f64().unwrap_or(0.0),
+            cx1.to_f64().unwrap_or(0.0),
+            cy1.to_f64().unwrap_or(0.0),
+        );
+        let device = device.intersect(clip_rect);
         if device.width() <= 0.0 || device.height() <= 0.0 {
             return;
         }
-        let columns = device.x0 as usize..device.x1 as usize;
-        let rows = device.y0 as usize..device.y1 as usize;
+        let columns = device.x0.to_usize().unwrap_or(0)..device.x1.to_usize().unwrap_or(0);
+        let rows = device.y0.to_usize().unwrap_or(0)..device.y1.to_usize().unwrap_or(0);
         let [x_scale, _, _, y_scale, x_offset, y_offset] = inverse.as_coeffs();
-        let source_stride = image.width as usize * 4;
-        let stride = self.width as usize * 4;
+        let self_width = usize::try_from(self.width).unwrap_or(0);
+        let self_height = usize::try_from(self.height).unwrap_or(0);
+        let source_stride = usize::try_from(image.width).unwrap_or(0) * 4;
+        let stride = self_width * 4;
         let row_start = columns.start * 4;
         let row_end = columns.end * 4;
         let full_cover = columns.start == 0
-            && columns.end == self.width as usize
+            && columns.end == self_width
             && rows.start == 0
-            && rows.end == self.height as usize;
+            && rows.end == self_height;
         let destination = self.pixels[rows.start * stride..rows.end * stride]
             .chunks_exact_mut(stride)
             .map(|row| &mut row[row_start..row_end]);
         if self.state.image_smoothing && half_size {
-            let source_x = (x_scale * columns.start as f64 + x_offset) as usize * 4;
-            let source_y = (y_scale * rows.start as f64 + y_offset) as usize;
+            let source_x = (x_scale * columns.start.to_f64().unwrap_or(0.0) + x_offset)
+                .floor()
+                .to_usize()
+                .unwrap_or(0)
+                * 4;
+            let source_y = (y_scale * rows.start.to_f64().unwrap_or(0.0) + y_offset)
+                .floor()
+                .to_usize()
+                .unwrap_or(0);
             let source_end = source_x + (row_end - row_start) * 2;
             for (row, out) in destination.enumerate() {
                 let top = (source_y + row * 2) * source_stride;
@@ -334,24 +405,28 @@ impl Canvas2D {
         } else if self.state.image_smoothing {
             let xs = linear_samples(columns, x_scale, x_offset, texels.0..texels.2);
             let ys = linear_samples(rows, y_scale, y_offset, texels.1..texels.3);
-            for (out, y) in destination.zip(ys) {
-                let top = &image.premultiplied[y.first * source_stride..][..source_stride];
-                let bottom = &image.premultiplied[y.second * source_stride..][..source_stride];
+            for (out, y_sample) in destination.zip(ys) {
+                let top = &image.premultiplied[y_sample.first * source_stride..][..source_stride];
+                let bottom =
+                    &image.premultiplied[y_sample.second * source_stride..][..source_stride];
                 let top = top.as_chunks::<4>().0;
                 let bottom = bottom.as_chunks::<4>().0;
-                let lower = y.fraction;
+                let lower = y_sample.fraction;
                 let upper = SAMPLE_ONE - lower;
-                for (pixel, x) in out.as_chunks_mut::<4>().0.iter_mut().zip(&xs) {
-                    let right = x.fraction;
+                for (pixel, x_sample) in out.as_chunks_mut::<4>().0.iter_mut().zip(&xs) {
+                    let right = x_sample.fraction;
                     let left = SAMPLE_ONE - right;
-                    let tl = top[x.first];
-                    let tr = top[x.second];
-                    let bl = bottom[x.first];
-                    let br = bottom[x.second];
-                    let blend = |c: usize| -> u8 {
-                        let u = u32::from(tl[c]) * left + u32::from(tr[c]) * right;
-                        let l = u32::from(bl[c]) * left + u32::from(br[c]) * right;
-                        ((u * upper + l * lower + SAMPLE_HALF) >> (SAMPLE_SHIFT * 2)) as u8
+                    let tl = top[x_sample.first];
+                    let tr = top[x_sample.second];
+                    let bl = bottom[x_sample.first];
+                    let br = bottom[x_sample.second];
+                    let blend = |ch: usize| -> u8 {
+                        let top_mix = u32::from(tl[ch]) * left + u32::from(tr[ch]) * right;
+                        let bot_mix = u32::from(bl[ch]) * left + u32::from(br[ch]) * right;
+                        u8::try_from(
+                            (top_mix * upper + bot_mix * lower + SAMPLE_HALF) >> (SAMPLE_SHIFT * 2),
+                        )
+                        .unwrap_or(255)
                     };
                     *pixel = [blend(0), blend(1), blend(2), 255];
                 }
@@ -359,11 +434,11 @@ impl Canvas2D {
         } else {
             let xs = nearest_samples(columns, x_scale, x_offset, texels.0..texels.2);
             let ys = nearest_samples(rows, y_scale, y_offset, texels.1..texels.3);
-            for (out, y) in destination.zip(ys) {
-                let source = &image.premultiplied[y * source_stride..][..source_stride];
+            for (out, row_idx) in destination.zip(ys) {
+                let source = &image.premultiplied[row_idx * source_stride..][..source_stride];
                 let source = source.as_chunks::<4>().0;
-                for (pixel, &x) in out.as_chunks_mut::<4>().0.iter_mut().zip(&xs) {
-                    *pixel = source[x];
+                for (pixel, &col_idx) in out.as_chunks_mut::<4>().0.iter_mut().zip(&xs) {
+                    *pixel = source[col_idx];
                 }
             }
         }
@@ -378,22 +453,26 @@ impl Canvas2D {
         &mut self,
         image: &ImageSource<'_>,
         src: Rect,
-        x: i64,
-        y: i64,
+        offset_x: i64,
+        offset_y: i64,
         opaque: bool,
     ) {
-        let Some((columns, rows)) = self.clipped_image_spans(src, x, y) else {
+        let Some((columns, rows)) = self.clipped_image_spans(src, offset_x, offset_y) else {
             return;
         };
         let full_cover = opaque
-            && columns.start + x == 0
-            && columns.end + x == i64::from(self.width)
-            && rows.start + y == 0
-            && rows.end + y == i64::from(self.height);
-        let bytes = (columns.end - columns.start) as usize * 4;
+            && columns.start + offset_x == 0
+            && columns.end + offset_x == i64::from(self.width)
+            && rows.start + offset_y == 0
+            && rows.end + offset_y == i64::from(self.height);
+        let bytes = usize::try_from(columns.end - columns.start).unwrap_or(0) * 4;
+        let src_width = usize::try_from(image.width).unwrap_or(0);
+        let dst_width = usize::try_from(self.width).unwrap_or(0);
+        let col_start = usize::try_from(columns.start).unwrap_or(0);
+        let dst_col_start = usize::try_from(columns.start + offset_x).unwrap_or(0);
         for row in rows {
-            let from = (row as usize * image.width as usize + columns.start as usize) * 4;
-            let to = ((row + y) as usize * self.width as usize + (columns.start + x) as usize) * 4;
+            let from = (usize::try_from(row).unwrap_or(0) * src_width + col_start) * 4;
+            let to = (usize::try_from(row + offset_y).unwrap_or(0) * dst_width + dst_col_start) * 4;
             self.pixels[to..to + bytes].copy_from_slice(&image.premultiplied[from..from + bytes]);
         }
         self.all_transparent = false;
@@ -403,14 +482,24 @@ impl Canvas2D {
         self.touch();
     }
 
-    fn blend_image_rows(&mut self, image: &ImageSource<'_>, src: Rect, x: i64, y: i64) {
-        let Some((columns, rows)) = self.clipped_image_spans(src, x, y) else {
+    fn blend_image_rows(
+        &mut self,
+        image: &ImageSource<'_>,
+        src: Rect,
+        offset_x: i64,
+        offset_y: i64,
+    ) {
+        let Some((columns, rows)) = self.clipped_image_spans(src, offset_x, offset_y) else {
             return;
         };
-        let bytes = (columns.end - columns.start) as usize * 4;
+        let bytes = usize::try_from(columns.end - columns.start).unwrap_or(0) * 4;
+        let src_width = usize::try_from(image.width).unwrap_or(0);
+        let dst_width = usize::try_from(self.width).unwrap_or(0);
+        let col_start = usize::try_from(columns.start).unwrap_or(0);
+        let dst_col_start = usize::try_from(columns.start + offset_x).unwrap_or(0);
         for row in rows {
-            let from = (row as usize * image.width as usize + columns.start as usize) * 4;
-            let to = ((row + y) as usize * self.width as usize + (columns.start + x) as usize) * 4;
+            let from = (usize::try_from(row).unwrap_or(0) * src_width + col_start) * 4;
+            let to = (usize::try_from(row + offset_y).unwrap_or(0) * dst_width + dst_col_start) * 4;
             let src_pxs = image.premultiplied[from..from + bytes].as_chunks::<4>().0;
             let dst_pxs = self.pixels[to..to + bytes].as_chunks_mut::<4>().0;
             for (src_px, dst_px) in src_pxs.iter().zip(dst_pxs) {
@@ -419,9 +508,10 @@ impl Canvas2D {
                     *dst_px = *src_px;
                 } else if sa != 0 {
                     let inv = 255 - u32::from(sa);
-                    for c in 0..4 {
-                        dst_px[c] = src_px[c]
-                            .saturating_add(((u32::from(dst_px[c]) * inv + 127) / 255) as u8);
+                    for ch in 0..4 {
+                        let blended =
+                            u8::try_from((u32::from(dst_px[ch]) * inv + 127) / 255).unwrap_or(255);
+                        dst_px[ch] = src_px[ch].saturating_add(blended);
                     }
                 }
             }
@@ -430,22 +520,30 @@ impl Canvas2D {
         self.touch();
     }
 
-    pub fn get_image_data(&self, x: i64, y: i64, w: u32, h: u32) -> Vec<u8> {
-        let mut out = vec![0u8; w as usize * h as usize * 4];
-        let rows = overlap(y, h, self.height);
-        let cols = overlap(x, w, self.width);
-        for row in rows.clone() {
-            let sy = y + row;
+    #[must_use]
+    pub fn get_image_data(&self, pos_x: i64, pos_y: i64, width: u32, height: u32) -> Vec<u8> {
+        let self_width = usize::try_from(self.width).unwrap_or(0);
+        let out_width = usize::try_from(width).unwrap_or(0);
+        let out_height = usize::try_from(height).unwrap_or(0);
+        let mut out = vec![0u8; out_width * out_height * 4];
+        let rows = overlap(pos_y, height, self.height);
+        let cols = overlap(pos_x, width, self.width);
+        for row in rows {
+            let sy = pos_y + row;
+            let row_idx = usize::try_from(row).unwrap_or(0);
+            let src_row = usize::try_from(sy).unwrap_or(0);
             for col in cols.clone() {
-                let sx = x + col;
-                let i = (sy as usize * self.width as usize + sx as usize) * 4;
-                let o = (row as usize * w as usize + col as usize) * 4;
-                let px = &self.pixels[i..i + 4];
-                let a = u32::from(px[3]);
-                out[o + 3] = px[3];
-                for c in 0..3 {
-                    if let Some(v) = (u32::from(px[c]) * 255 + a / 2).checked_div(a) {
-                        out[o + c] = v.min(255) as u8;
+                let sx = pos_x + col;
+                let col_idx = usize::try_from(col).unwrap_or(0);
+                let src_col = usize::try_from(sx).unwrap_or(0);
+                let src_idx = (src_row * self_width + src_col) * 4;
+                let dst_idx = (row_idx * out_width + col_idx) * 4;
+                let px = &self.pixels[src_idx..src_idx + 4];
+                let alpha = u32::from(px[3]);
+                out[dst_idx + 3] = px[3];
+                for ch in 0..3 {
+                    if let Some(val) = (u32::from(px[ch]) * 255 + alpha / 2).checked_div(alpha) {
+                        out[dst_idx + ch] = u8::try_from(val.min(255)).unwrap_or(255);
                     }
                 }
             }
@@ -456,38 +554,49 @@ impl Canvas2D {
     pub fn put_image_data(
         &mut self,
         data: &[u8],
-        (w, h): (u32, u32),
+        (width, height): (u32, u32),
         (dx, dy): (i64, i64),
         dirty: Rect,
     ) {
-        let dirty = normalize(dirty).intersect(Rect::new(0.0, 0.0, f64::from(w), f64::from(h)));
+        let dirty =
+            normalize(dirty).intersect(Rect::new(0.0, 0.0, f64::from(width), f64::from(height)));
         let (x0, y0) = (
-            dirty.x0.floor().max(0.0) as i64,
-            dirty.y0.floor().max(0.0) as i64,
+            f64_to_i64_saturating(dirty.x0.floor().max(0.0)),
+            f64_to_i64_saturating(dirty.y0.floor().max(0.0)),
         );
-        let (x1, y1) = (dirty.x1.ceil() as i64, dirty.y1.ceil() as i64);
+        let (x1, y1) = (
+            f64_to_i64_saturating(dirty.x1.ceil()),
+            f64_to_i64_saturating(dirty.y1.ceil()),
+        );
         let rows = clip_span(y0..y1, dy, self.height);
         let cols = clip_span(x0..x1, dx, self.width);
+        let src_width = usize::try_from(width).unwrap_or(0);
+        let dst_width = usize::try_from(self.width).unwrap_or(0);
         let mut wrote_any = false;
         let mut any_non_opaque = false;
         for row in rows {
             let ty = dy + row;
+            let row_idx = usize::try_from(row).unwrap_or(0);
+            let tile_row = usize::try_from(ty).unwrap_or(0);
             for col in cols.clone() {
                 let tx = dx + col;
-                let s = (row as usize * w as usize + col as usize) * 4;
-                let t = (ty as usize * self.width as usize + tx as usize) * 4;
-                let Some(px) = data.get(s..s + 4) else {
+                let col_idx = usize::try_from(col).unwrap_or(0);
+                let tile_col = usize::try_from(tx).unwrap_or(0);
+                let src_idx = (row_idx * src_width + col_idx) * 4;
+                let dst_idx = (tile_row * dst_width + tile_col) * 4;
+                let Some(px) = data.get(src_idx..src_idx + 4) else {
                     continue;
                 };
                 wrote_any = true;
                 if px[3] < 255 {
                     any_non_opaque = true;
                 }
-                let a = u32::from(px[3]);
-                for c in 0..3 {
-                    self.pixels[t + c] = ((u32::from(px[c]) * a + 127) / 255) as u8;
+                let alpha = u32::from(px[3]);
+                for ch in 0..3 {
+                    self.pixels[dst_idx + ch] =
+                        u8::try_from((u32::from(px[ch]) * alpha + 127) / 255).unwrap_or(255);
                 }
-                self.pixels[t + 3] = px[3];
+                self.pixels[dst_idx + 3] = px[3];
             }
         }
         if wrote_any {
@@ -510,16 +619,17 @@ mod tests {
 
     fn assert_pixels_close(actual: &[u8], expected: &[u8], tolerance: u8) {
         assert_eq!(actual.len(), expected.len());
-        for (i, (&a, &b)) in actual.iter().zip(expected).enumerate() {
+        for (idx, (&act, &exp)) in actual.iter().zip(expected).enumerate() {
             assert!(
-                a.abs_diff(b) <= tolerance,
-                "byte {i} mismatch: actual={a}, expected={b} (tolerance={tolerance})"
+                act.abs_diff(exp) <= tolerance,
+                "byte {idx} mismatch: actual={act}, expected={exp} (tolerance={tolerance})"
             );
         }
     }
 
     fn force_full_mask_clip(canvas: &mut Canvas2D) {
-        let len = canvas.width() as usize * canvas.height() as usize;
+        let len = usize::try_from(canvas.width()).unwrap_or(0)
+            * usize::try_from(canvas.height()).unwrap_or(0);
         canvas.state.clip = ClipState::Mask(Rc::new(vec![1.0; len]));
     }
 
@@ -584,9 +694,9 @@ mod tests {
     #[test]
     fn scale_opaque_image_respects_clip_rect_and_tracks_known_opaque() {
         let mut pixels = Vec::with_capacity(8 * 8 * 4);
-        for y in 0..8u8 {
-            for x in 0..8u8 {
-                pixels.extend_from_slice(&[x * 30, y * 30, 200, 255]);
+        for row in 0..8u8 {
+            for col in 0..8u8 {
+                pixels.extend_from_slice(&[col * 30, row * 30, 200, 255]);
             }
         }
         let img = ImageSource {
@@ -645,20 +755,20 @@ mod tests {
 
     #[test]
     fn put_image_data_updates_known_opaque() {
-        let mut c = Canvas2D::new(4, 4);
-        c.state_mut().fill = Paint::Color(Rgba::BLACK);
-        c.fill_rect(0.0, 0.0, 4.0, 4.0);
-        assert!(c.is_known_opaque());
+        let mut canvas = Canvas2D::new(4, 4);
+        canvas.state_mut().fill = Paint::Color(Rgba::BLACK);
+        canvas.fill_rect(0.0, 0.0, 4.0, 4.0);
+        assert!(canvas.is_known_opaque());
 
         let opaque = [
             10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 1, 2, 3, 255,
         ];
-        c.put_image_data(&opaque, (2, 2), (0, 0), Rect::new(0.0, 0.0, 2.0, 2.0));
-        assert!(c.is_known_opaque());
+        canvas.put_image_data(&opaque, (2, 2), (0, 0), Rect::new(0.0, 0.0, 2.0, 2.0));
+        assert!(canvas.is_known_opaque());
 
         let translucent = [10, 20, 30, 128];
-        c.put_image_data(&translucent, (1, 1), (1, 1), Rect::new(0.0, 0.0, 1.0, 1.0));
-        assert!(!c.is_known_opaque());
+        canvas.put_image_data(&translucent, (1, 1), (1, 1), Rect::new(0.0, 0.0, 1.0, 1.0));
+        assert!(!canvas.is_known_opaque());
     }
 
     #[test]

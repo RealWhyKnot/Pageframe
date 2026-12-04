@@ -14,27 +14,30 @@ pub type Color = AlphaColor<Srgb>;
 /// Decode raw font bytes, decompressing WOFF/WOFF2 if the `woff` feature is enabled.
 /// Returns the original slice unchanged for TTF/OTF input, and also on decompression
 /// failure. With the `woff` feature disabled, all input passes through unchanged.
+#[must_use]
 pub fn decode_font_bytes(bytes: &[u8]) -> Cow<'_, [u8]> {
     if bytes.len() < 4 {
         return Cow::Borrowed(bytes);
     }
     match &bytes[0..4] {
         #[cfg(feature = "woff")]
-        b"wOFF" => wuff::decompress_woff1(bytes)
-            .map(Cow::Owned)
-            .unwrap_or_else(|_| {
+        b"wOFF" => wuff::decompress_woff1(bytes).map_or_else(
+            |_| {
                 #[cfg(feature = "tracing")]
                 tracing::warn!("Failed to decompress woff1 font");
                 Cow::Borrowed(bytes)
-            }),
+            },
+            Cow::Owned,
+        ),
         #[cfg(feature = "woff")]
-        b"wOF2" => wuff::decompress_woff2(bytes)
-            .map(Cow::Owned)
-            .unwrap_or_else(|_| {
+        b"wOF2" => wuff::decompress_woff2(bytes).map_or_else(
+            |_| {
                 #[cfg(feature = "tracing")]
                 tracing::warn!("Failed to decompress woff2 font");
                 Cow::Borrowed(bytes)
-            }),
+            },
+            Cow::Owned,
+        ),
         _ => Cow::Borrowed(bytes),
     }
 }
@@ -113,6 +116,7 @@ pub enum ImageLayerKind {
 }
 
 impl ImageLayerKind {
+    #[must_use]
     pub fn image_type(self, idx: usize) -> ImageType {
         match self {
             Self::Background => ImageType::Background(idx),
@@ -132,6 +136,10 @@ pub enum ImageType {
 
 /// A point
 #[derive(Clone, Debug, Copy, Eq, PartialEq)]
+#[expect(
+    clippy::min_ident_chars,
+    reason = "public Point coordinate fields use conventional x/y names"
+)]
 pub struct Point<T> {
     /// The x coordinate
     pub x: T,
@@ -143,68 +151,72 @@ impl Point<f64> {
     pub const ZERO: Self = Point { x: 0.0, y: 0.0 };
 }
 
-// Debug print an RcDom
 pub fn walk_tree(indent: usize, node: &Node) {
-    // Skip all-whitespace text nodes entirely
-    if let NodeData::Text(data) = &node.data {
-        if data.content.chars().all(|c| c.is_ascii_whitespace()) {
-            return;
-        }
+    let mut out = std::io::stdout().lock();
+    write_tree(&mut out, indent, node);
+}
+
+fn write_tree(out: &mut impl std::io::Write, indent: usize, node: &Node) {
+    if let NodeData::Text(data) = &node.data
+        && data.content.chars().all(|ch| ch.is_ascii_whitespace())
+    {
+        return;
     }
 
-    print!("{}", " ".repeat(indent));
+    let _ = write!(out, "{}", " ".repeat(indent));
     let id = node.id;
     match &node.data {
-        NodeData::Document(_) => println!("#Document {id}"),
+        NodeData::Document(_) => {
+            let _ = writeln!(out, "#Document {id}");
+        }
 
         NodeData::Text(data) => {
-            if data.content.chars().all(|c| c.is_ascii_whitespace()) {
-                println!("{id} #text: <whitespace>");
+            if data.content.chars().all(|ch| ch.is_ascii_whitespace()) {
+                let _ = writeln!(out, "{id} #text: <whitespace>");
             } else {
                 let content = data.content.trim();
                 if content.len() > 10 {
-                    println!(
-                        "#text {id}: {}...",
-                        content
-                            .split_at(content.char_indices().take(10).last().unwrap().0)
-                            .0
-                            .escape_default()
-                    )
+                    if let Some((split_idx, _)) = content.char_indices().take(10).last() {
+                        let _ = writeln!(
+                            out,
+                            "#text {id}: {}...",
+                            content.split_at(split_idx).0.escape_default()
+                        );
+                    }
                 } else {
-                    println!("#text {id}: {}", data.content.trim().escape_default())
+                    let _ = writeln!(out, "#text {id}: {}", data.content.trim().escape_default());
                 }
             }
         }
 
-        NodeData::Comment { .. } => println!("<!-- COMMENT {id} -->"),
+        NodeData::Comment { .. } => {
+            let _ = writeln!(out, "<!-- COMMENT {id} -->");
+        }
 
-        NodeData::AnonymousBlock(_) => println!("{id} AnonymousBlock"),
+        NodeData::AnonymousBlock(_) => {
+            let _ = writeln!(out, "{id} AnonymousBlock");
+        }
 
         NodeData::Element(data) => {
-            print!("<{} {id}", data.name.local);
+            let _ = write!(out, "<{} {id}", data.name.local);
             for attr in data.attrs.iter() {
-                print!(" {}=\"{}\"", attr.name.local, attr.value);
+                let _ = write!(out, " {}=\"{}\"", attr.name.local, attr.value);
             }
-            if !node.children.is_empty() {
-                println!(">");
+            if node.children.is_empty() {
+                let _ = writeln!(out, "/>");
             } else {
-                println!("/>");
+                let _ = writeln!(out, ">");
             }
-        } // NodeData::Doctype {
-          //     ref name,
-          //     ref public_id,
-          //     ref system_id,
-          // } => println!("<!DOCTYPE {} \"{}\" \"{}\">", name, public_id, system_id),
-          // NodeData::ProcessingInstruction { .. } => unreachable!(),
+        }
     }
 
     if !node.children.is_empty() {
-        for child_id in node.children.iter() {
-            walk_tree(indent + 2, node.with(*child_id));
+        for child_id in &node.children {
+            write_tree(out, indent + 2, node.with(*child_id));
         }
 
         if let NodeData::Element(data) = &node.data {
-            println!("{}</{}>", " ".repeat(indent), data.name.local);
+            let _ = writeln!(out, "{}</{}>", " ".repeat(indent), data.name.local);
         }
     }
 }
@@ -298,7 +310,7 @@ mod svg_tests {
     }
 }
 
-/// Creates an markup5ever::QualName.
+/// Creates a `markup5ever::QualName`.
 /// Given a local name and an optional namespace
 #[macro_export]
 macro_rules! qual_name {
@@ -313,6 +325,7 @@ macro_rules! qual_name {
 
 /// The number of lines `line-clamp` keeps visible in an inline layout, or `None` when the
 /// property is unset or the content already fits within the limit.
+#[must_use]
 pub fn clamped_line_count(
     style: &style::properties::ComputedValues,
     layout: &parley::Layout<crate::node::TextBrush>,
@@ -359,10 +372,12 @@ pub const INLINE_MARGIN_START: &str = "\u{2064}";
 pub const INLINE_MARGIN_END: &str = "\u{feff}";
 pub const INLINE_BREAK: &str = "\u{200b}";
 
+#[must_use]
 pub fn is_bidi_control(ch: char) -> bool {
     matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
+#[must_use]
 pub fn is_inline_spacer(ch: char) -> bool {
     is_bidi_control(ch)
         || [
@@ -376,8 +391,9 @@ pub fn is_inline_spacer(ch: char) -> bool {
         .any(|spacer| spacer.contains(ch))
 }
 
-pub(crate) static LINE_BREAK_OVERRIDE: &parley::LineBreakOverrideFn =
-    &(line_break_override as fn(parley::LineBreakContext) -> Option<bool>);
+const LINE_BREAK_OVERRIDE_FN: fn(parley::LineBreakContext) -> Option<bool> = line_break_override;
+
+pub(crate) static LINE_BREAK_OVERRIDE: &parley::LineBreakOverrideFn = &LINE_BREAK_OVERRIDE_FN;
 
 fn line_break_override(context: parley::LineBreakContext) -> Option<bool> {
     if INLINE_BREAK.contains(context.before) {
@@ -396,6 +412,7 @@ pub struct InsetBasis {
     pub scale: f32,
 }
 
+#[must_use]
 pub fn inline_relative_offset(
     style: &style::properties::ComputedValues,
     basis: InsetBasis,
@@ -424,16 +441,17 @@ pub fn inline_relative_offset(
         resolve(&position.left, width),
         resolve(&position.right, width),
     );
-    let x = if style.clone_direction() == style::computed_values::direction::T::Rtl {
+    let offset_x = if style.clone_direction() == style::computed_values::direction::T::Rtl {
         right.map(|value| -value).or(left)
     } else {
         left.or(right.map(|value| -value))
     };
-    let y = resolve(&position.top, basis.height)
+    let offset_y = resolve(&position.top, basis.height)
         .or(resolve(&position.bottom, basis.height).map(|value| -value));
-    (x.unwrap_or(0.0), y.unwrap_or(0.0))
+    (offset_x.unwrap_or(0.0), offset_y.unwrap_or(0.0))
 }
 
+#[must_use]
 pub fn inline_box_is_decorated(style: &style::properties::ComputedValues) -> bool {
     let border = style.get_border();
     let padding = style.get_padding();
@@ -508,6 +526,7 @@ pub(crate) fn inline_box_has_fragment(style: &style::properties::ComputedValues)
     has_margin || inline_box_paints(style)
 }
 
+#[must_use]
 pub fn clamp_hides_lines(style: &style::properties::ComputedValues) -> bool {
     let style_box = style.get_box();
     !style_box.line_clamp.webkit_legacy
@@ -601,18 +620,22 @@ pub struct CloneInsets {
 }
 
 impl CloneInsets {
+    #[must_use]
     pub fn start(&self) -> f32 {
         self.start
     }
 
+    #[must_use]
     pub fn end(&self) -> f32 {
         self.end
     }
 
+    #[must_use]
     pub fn outer_start(&self) -> f32 {
         self.start + self.margin_start
     }
 
+    #[must_use]
     pub fn outer_end(&self) -> f32 {
         self.end + self.margin_end
     }

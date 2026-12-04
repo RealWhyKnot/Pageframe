@@ -31,9 +31,10 @@ impl BaseDocument {
                 .then(|| self.first_legend(node_id))
                 .flatten();
             pending.extend(children.into_iter().map(|child| {
-                match blocks_children && Some(child) != legend {
-                    true => (child, Some(true)),
-                    false => (child, blocked),
+                if blocks_children && Some(child) != legend {
+                    (child, Some(true))
+                } else {
+                    (child, blocked)
                 }
             }));
         }
@@ -82,13 +83,14 @@ impl BaseDocument {
             }
             node.mark_ancestors_dirty();
         };
-        match node.flags.is_in_document() {
-            true => self.snapshot_node_and(
+        if node.flags.is_in_document() {
+            self.snapshot_node_and(
                 node_id,
                 ElementState::DISABLED | ElementState::ENABLED,
                 apply,
-            ),
-            false => apply(&mut self.nodes[node_id]),
+            );
+        } else {
+            apply(&mut self.nodes[node_id]);
         }
     }
 }
