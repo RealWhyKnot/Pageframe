@@ -1,9 +1,6 @@
-mod scaled;
-mod support;
-
+use crate::scaled::render_at_scale;
+use crate::support::{WIDTH, open, pixel, render};
 use pageframe::App;
-use scaled::render_at_scale;
-use support::{WIDTH, open, pixel, render};
 
 const FIXED_SIZE: &str = "<!doctype html><style>body{margin:0;background:#fff}\
 input{display:block;margin:0;width:80px;height:16px}</style>\

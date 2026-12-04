@@ -192,6 +192,12 @@ assert_is_empty = "deny"
 print_stdout = "deny"
 print_stderr = "deny"
 
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+
 [profile.dev.package.boa_engine]
 opt-level = 1
 

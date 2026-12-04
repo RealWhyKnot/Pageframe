@@ -1,7 +1,5 @@
-mod support;
-
+use crate::support::{open, pixel, render};
 use pageframe::App;
-use support::{open, pixel, render};
 
 const BOX: &str = "<span id='box' style='display:inline-block;width:30px;height:10px'></span>";
 const OTHER: &str = "<span id='other' style='display:inline-block;width:30px;height:10px'></span>";

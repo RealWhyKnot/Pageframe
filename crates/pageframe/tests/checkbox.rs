@@ -1,7 +1,5 @@
-mod support;
-
+use crate::support::{open, pixel, render};
 use pageframe::App;
-use support::{open, pixel, render};
 
 #[test]
 fn native_checkbox_and_radio_ignore_author_padding_and_border() {

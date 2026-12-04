@@ -1,10 +1,8 @@
-mod support;
-
 use std::fmt::Write as _;
 
+use crate::support::{open, pixel, render};
 use pageframe::{App, Page};
 use pageframe_test_harness::Harness;
-use support::{open, pixel, render};
 
 const STYLE: &str = "html,body{margin:0;background:#fff;font:16px/18px Arial}\
 .c{width:200px;height:100px;border:2px solid #999;padding:3px 5px 7px 11px;margin:4px}\

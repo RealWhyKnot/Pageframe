@@ -1,9 +1,6 @@
-mod scaled;
-mod support;
-
+use crate::scaled::{render_at_ratio, render_at_scale};
+use crate::support::{self, open, pixel, render};
 use pageframe::App;
-use scaled::{render_at_ratio, render_at_scale};
-use support::{open, pixel, render};
 
 fn size(attributes: &str) -> (f32, f32) {
     image_size(attributes, false)

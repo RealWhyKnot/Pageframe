@@ -1,7 +1,5 @@
-mod support;
-
+use crate::support::{open, pixel, render};
 use pageframe::App;
-use support::{open, pixel, render};
 
 const HIGHLIGHT: [u8; 4] = [180, 213, 255, 255];
 const BLANK: [u8; 4] = [255, 255, 255, 255];

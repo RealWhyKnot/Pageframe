@@ -1,7 +1,5 @@
-mod support;
-
+use crate::support::{open, pixel, render};
 use pageframe::App;
-use support::{open, pixel, render};
 
 const CHECKER: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAHElEQVR4nGP4f4LhPzJmYEDDdFCALoBFA60VAAAT2nihz+AndwAAAABJRU5ErkJggg==";
 

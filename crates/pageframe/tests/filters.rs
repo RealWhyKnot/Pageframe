@@ -1,9 +1,6 @@
-mod scaled;
-mod support;
-
+use crate::scaled::render_at_scale;
+use crate::support::{WIDTH, open, pixel, render};
 use pageframe::App;
-use scaled::render_at_scale;
-use support::{WIDTH, open, pixel, render};
 
 const PAGE: &str = r#"<html><body style="margin:0;background:white">
 <div style="position:absolute;left:0;top:0;width:120px;height:20px;background:rgb(255,0,0)"></div>

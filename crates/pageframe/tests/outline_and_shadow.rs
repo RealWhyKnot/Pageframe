@@ -1,9 +1,6 @@
-mod scaled;
-mod support;
-
+use crate::scaled::{render_at_ratio, render_at_scale};
+use crate::support::{self, open, pixel, render};
 use pageframe::App;
-use scaled::{render_at_ratio, render_at_scale};
-use support::{open, pixel, render};
 
 fn page(style: &str) -> Vec<u8> {
     let html = format!(

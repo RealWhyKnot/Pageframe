@@ -1,9 +1,7 @@
-mod support;
-
 use std::cell::RefCell;
 
+use crate::support::{HEIGHT, WIDTH, open, pixel, render};
 use pageframe::{App, Canvas, Color, TextAlign, TextBaseline};
-use support::{HEIGHT, WIDTH, open, pixel, render};
 
 const WHITE: [u8; 4] = [255, 255, 255, 255];
 

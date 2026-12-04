@@ -1,9 +1,6 @@
-mod scaled;
-mod support;
-
+use crate::scaled::render_at_scale;
+use crate::support::{WIDTH, open, pixel, render};
 use pageframe::App;
-use scaled::render_at_scale;
-use support::{WIDTH, open, pixel, render};
 
 #[test]
 fn excessive_round_dashes_paint_a_solid_border() {

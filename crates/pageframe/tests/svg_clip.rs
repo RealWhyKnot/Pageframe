@@ -1,7 +1,5 @@
-mod support;
-
+use crate::support::{open, pixel, render};
 use pageframe::{App, EventKind};
-use support::{open, pixel, render};
 
 const FILL: [u8; 4] = [204, 68, 0, 255];
 const PAGE: [u8; 4] = [255; 4];

@@ -1,5 +1,3 @@
-#![cfg(target_os = "windows")]
-
 use pageframe::App;
 use pageframe_dom::ScrollBehavior;
 use pageframe_test_harness::Harness;

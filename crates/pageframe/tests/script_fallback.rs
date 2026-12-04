@@ -1,5 +1,3 @@
-#![cfg(target_os = "windows")]
-
 use std::fmt::Write as _;
 
 use pageframe::{App, Page};

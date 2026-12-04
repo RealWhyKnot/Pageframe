@@ -1,7 +1,5 @@
-mod support;
-
+use crate::support::{open, pixel, render};
 use pageframe::App;
-use support::{open, pixel, render};
 
 const STYLE: &str = "html,body{margin:0;background:white}\
 td{border:2px solid black;padding:0;background:lime;font-size:0}\

@@ -1,7 +1,5 @@
-mod support;
-
+use crate::support::{open, pixel, render};
 use pageframe::App;
-use support::{open, pixel, render};
 
 const CONTENT: &str = "<!doctype html><style>html,body{margin:0;font:16px Arial}</style>\
 <input type=color value='#ff0000' id='red'>\

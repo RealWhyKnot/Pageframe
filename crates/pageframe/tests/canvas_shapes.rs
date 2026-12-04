@@ -1,9 +1,7 @@
-mod support;
-
 use std::f64::consts::{PI, TAU};
 
+use crate::support::{open, pixel, render};
 use pageframe::{App, Canvas, Color, LineCap};
-use support::{open, pixel, render};
 
 const WHITE: [u8; 4] = [255, 255, 255, 255];
 const RED: [u8; 4] = [255, 0, 0, 255];

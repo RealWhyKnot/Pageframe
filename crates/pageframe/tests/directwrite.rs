@@ -1,5 +1,3 @@
-#![cfg(target_os = "windows")]
-
 use anyrender::{ImageRenderer, render_to_buffer};
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use pageframe::App;

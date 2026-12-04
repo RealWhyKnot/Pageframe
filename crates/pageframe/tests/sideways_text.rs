@@ -1,7 +1,5 @@
-mod support;
-
+use crate::support::{HEIGHT, open, pixel, render};
 use pageframe::App;
-use support::{HEIGHT, open, pixel, render};
 
 fn stem_column(size: u32) -> Vec<u8> {
     let html = format!(

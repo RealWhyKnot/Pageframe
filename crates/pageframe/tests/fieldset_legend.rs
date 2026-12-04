@@ -1,9 +1,7 @@
-mod support;
-
+use crate::support::{open, pixel, render};
 use pageframe::{App, Key, NamedKey, Page};
 use pageframe_dom::{QualName, local_name, ns};
 use pageframe_test_harness::Harness;
-use support::{open, pixel, render};
 
 const FIELDSETS: &str = "<!doctype html><style>body{margin:0;background:#fff}\
 fieldset{margin:0;padding:4px;border:2px solid #000;width:100px}legend{font-size:0}\

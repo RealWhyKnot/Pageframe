@@ -17,10 +17,8 @@ mod spans;
 #[path = "tables_cases/widths.rs"]
 mod widths;
 
-mod support;
-
+use crate::support::{self, open, pixel, render};
 use pageframe::App;
-use support::{open, pixel, render};
 
 const STYLE: &str = "html,body{margin:0;background:white}\
 table{border-collapse:collapse}\

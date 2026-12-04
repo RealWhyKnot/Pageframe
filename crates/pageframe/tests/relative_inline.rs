@@ -1,10 +1,7 @@
-mod scaled;
-mod support;
-
+use crate::scaled::{render_at_ratio, render_at_scale};
+use crate::support::{WIDTH, open, pixel, render};
 use pageframe::{App, Page};
 use pageframe_test_harness::Harness;
-use scaled::{render_at_ratio, render_at_scale};
-use support::{WIDTH, open, pixel, render};
 
 const PAGE: &str = "<!doctype html><style>html,body{margin:0;background:#fff;font:14px Arial}</style>\
 <div style=\"width:200px\">ab<span id=rel style=\"position:relative;left:3.99px;top:2.49px\">cd<span id=kid>ef</span></span></div>\

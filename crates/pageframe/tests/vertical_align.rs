@@ -1,10 +1,7 @@
-mod scaled;
-mod support;
-
+use crate::scaled::{render_at_ratio, render_at_scale};
+use crate::support::{open, pixel, render};
 use pageframe::{App, Page};
 use pageframe_test_harness::Harness;
-use scaled::{render_at_ratio, render_at_scale};
-use support::{open, pixel, render};
 
 const PAGE: &str = "<!doctype html><style>html,body{margin:0;background:white;font:14px Arial}div{margin-bottom:4px}\
 .box{display:inline-block;width:40px;margin:2px;background:#36c}</style>\

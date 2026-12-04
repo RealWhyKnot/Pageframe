@@ -1,7 +1,5 @@
-mod support;
-
+use crate::support::{open, pixel, render};
 use pageframe::App;
-use support::{open, pixel, render};
 
 const CONTENT: &str = "<!doctype html><style>html,body{margin:0;background:#fff}\
 input{margin:0;width:100px;display:block}</style>\

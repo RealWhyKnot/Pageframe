@@ -1,10 +1,8 @@
-mod support;
-
 use std::fmt::Write as _;
 
+use crate::support::{open, pixel, render};
 use pageframe::{App, Page};
 use pageframe_test_harness::Harness;
-use support::{open, pixel, render};
 
 const BASE: &str = "html,body{margin:0;background:white;font:10px/16px monospace;color:black}\
 p,div{margin:0}\

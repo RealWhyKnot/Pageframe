@@ -1,7 +1,5 @@
-mod support;
-
+use crate::support::{open, pixel, render};
 use pageframe::App;
-use support::{open, pixel, render};
 
 const PAGE: &str = "<!doctype html><style>html,body{margin:0;background:white;font:16px/20px Arial}</style><img src='data:,bad' alt='Hello' width='80' height='30' style='display:inline-block'>";
 

@@ -1,7 +1,5 @@
-mod support;
-
+use crate::support::{HEIGHT, open, pixel, render};
 use pageframe::App;
-use support::{HEIGHT, open, pixel, render};
 
 fn letter_columns(size: u32, style: &str) -> Vec<Vec<u8>> {
     let html = format!(

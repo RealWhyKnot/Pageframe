@@ -1,10 +1,8 @@
-mod support;
-
 use std::fmt::Write as _;
 
+use crate::support::{HEIGHT, open, pixel, render};
 use pageframe::{App, Event, EventKind, Key, NamedKey, Page, Ui};
 use pageframe_test_harness::Harness;
-use support::{HEIGHT, open, pixel, render};
 
 type Opened = Harness<Page<Vec<String>>>;
 

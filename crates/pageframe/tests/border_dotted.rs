@@ -1,7 +1,5 @@
-mod support;
-
+use crate::support::{open, pixel, render};
 use pageframe::App;
-use support::{open, pixel, render};
 
 const BLUE: [u8; 4] = [0, 0, 255, 255];
 const LIME: [u8; 4] = [0, 255, 0, 255];

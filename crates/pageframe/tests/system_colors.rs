@@ -1,9 +1,7 @@
-mod support;
-
 use std::fmt::Write as _;
 
+use crate::support::{open, pixel, render};
 use pageframe::App;
-use support::{open, pixel, render};
 
 const CHROME: &[(&str, [u8; 3], [u8; 3])] = &[
     ("AccentColor", [0, 117, 255], [0, 117, 255]),

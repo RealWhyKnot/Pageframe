@@ -1,10 +1,8 @@
-mod support;
-
+use crate::support::{open, pixel, render};
 use pageframe::App;
 use style::computed_values::list_style_position::T as ListStylePosition;
 use style::values::computed::Float;
 use style::values::specified::TextAlignKeyword;
-use support::{open, pixel, render};
 
 const CONTENT: &str = "<style>html,body{margin:0;font:16px Arial}\
 input,textarea{border:2px solid;padding:3px;width:100px;height:24px}</style>\

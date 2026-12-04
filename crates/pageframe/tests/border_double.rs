@@ -1,9 +1,6 @@
-mod scaled;
-mod support;
-
+use crate::scaled::render_at_scale;
+use crate::support::{self, open, pixel, render};
 use pageframe::App;
-use scaled::render_at_scale;
-use support::{open, pixel, render};
 
 const BLUE: [u8; 4] = [0, 0, 255, 255];
 const LIME: [u8; 4] = [0, 255, 0, 255];

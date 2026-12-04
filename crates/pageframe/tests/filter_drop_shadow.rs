@@ -1,7 +1,5 @@
-mod support;
-
+use crate::support::{open, pixel, render};
 use pageframe::App;
-use support::{open, pixel, render};
 
 #[test]
 fn a_blurred_drop_shadow_reaches_back_past_its_offset_like_chromes() {

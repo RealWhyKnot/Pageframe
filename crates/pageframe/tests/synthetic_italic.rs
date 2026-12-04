@@ -1,7 +1,5 @@
-mod support;
-
+use crate::support::{open, pixel, render};
 use pageframe::{App, Canvas};
-use support::{open, pixel, render};
 
 const TEXT_PAGE: &str = r"<html><head><style>
 body{margin:0;background:white}

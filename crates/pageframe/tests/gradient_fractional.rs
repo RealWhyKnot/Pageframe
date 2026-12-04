@@ -1,9 +1,6 @@
-mod scaled;
-mod support;
-
+use crate::scaled::{render_at_ratio, render_at_scale};
+use crate::support::{WIDTH, open, pixel, render};
 use pageframe::App;
-use scaled::{render_at_ratio, render_at_scale};
-use support::{WIDTH, open, pixel, render};
 
 const BLACK: [u8; 4] = [0, 0, 0, 255];
 const GOLD: [u8; 4] = [255, 204, 0, 255];

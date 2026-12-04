@@ -1,9 +1,6 @@
-mod scaled;
-mod support;
-
+use crate::scaled::render_at_scale;
+use crate::support::{HEIGHT, WIDTH, open, pixel, render};
 use pageframe::App;
-use scaled::render_at_scale;
-use support::{HEIGHT, WIDTH, open, pixel, render};
 
 fn transformed_extent(transform: &str) -> (usize, usize) {
     let page = format!(

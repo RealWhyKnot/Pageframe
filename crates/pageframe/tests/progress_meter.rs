@@ -1,8 +1,6 @@
-mod support;
-
+use crate::support::{self, open, pixel, render};
 use pageframe::App;
 use pageframe_dom::GaugeRegion;
-use support::{open, pixel, render};
 
 const BASELINES: &str = "<!doctype html><style>html,body{margin:0;font:16px Arial}</style>\
 <div style='width:1000px'><progress id=p></progress>\

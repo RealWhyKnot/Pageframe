@@ -1,8 +1,6 @@
-mod support;
-
+use crate::support::{HEIGHT, WIDTH, open, pixel, render};
 use pageframe::{App, Page};
 use pageframe_test_harness::Harness;
-use support::{HEIGHT, WIDTH, open, pixel, render};
 
 const OUTSIDE_GAP: usize = 7;
 const LINE: usize = 20;

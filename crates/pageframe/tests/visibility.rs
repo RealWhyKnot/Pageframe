@@ -1,7 +1,5 @@
-mod support;
-
+use crate::support::{HEIGHT, WIDTH, open, pixel, render};
 use pageframe::App;
-use support::{HEIGHT, WIDTH, open, pixel, render};
 
 const NESTED: &str = "<!doctype html><style>html,body{margin:0}p{margin:0;font:16px/20px sans-serif}</style>\
 <div style=\"visibility:hidden;background:#f00;border:4px solid #f00;padding:5px;width:50px\">\

@@ -1,8 +1,6 @@
-mod support;
-
+use crate::support::{open, pixel, render};
 use pageframe::{App, Page};
 use pageframe_test_harness::Harness;
-use support::{open, pixel, render};
 
 const RED: [u8; 3] = [255, 0, 0];
 const GREEN: [u8; 3] = [0, 128, 0];

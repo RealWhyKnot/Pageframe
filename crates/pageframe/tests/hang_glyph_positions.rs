@@ -1,5 +1,3 @@
-#![cfg(target_os = "windows")]
-
 use pageframe::{App, Page};
 use pageframe_dom::BaseDocument;
 use pageframe_test_harness::Harness;

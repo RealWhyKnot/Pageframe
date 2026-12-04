@@ -1,9 +1,6 @@
-mod scaled;
-mod support;
-
+use crate::scaled::render_at_scale;
+use crate::support::{open, pixel, render};
 use pageframe::App;
-use scaled::render_at_scale;
-use support::{open, pixel, render};
 
 const BREAK_ALL: &str = "<!doctype html><style>html,body{margin:0;background:#fff;font:14px Arial}\
 p{margin:0 0 4px;width:83px;border:1px solid #ccc;word-break:break-all}</style>\

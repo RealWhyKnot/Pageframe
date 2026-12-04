@@ -1,11 +1,8 @@
-mod scaled;
-mod support;
-
 use std::fmt::Write as _;
 
+use crate::scaled::render_at_scale;
+use crate::support::{WIDTH, open, pixel, render};
 use pageframe::App;
-use scaled::render_at_scale;
-use support::{WIDTH, open, pixel, render};
 
 const PAGE: &str = r#"<html><body style="margin:0;background:white">
 <div style="position:absolute;left:0;top:0;width:60px;height:60px;background:repeating-radial-gradient(circle at 30px 30px,rgb(200,0,0) 0 5px,rgb(255,255,255) 5px 10px)"></div>

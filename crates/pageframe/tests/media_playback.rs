@@ -1,16 +1,12 @@
-#![cfg(windows)]
-
-mod media_support;
-
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::media_support::{fixture_dir, serve};
 use anyrender::render_to_buffer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
-use media_support::{fixture_dir, serve};
 use pageframe::host::{HostConfig, HostSession};
 use pageframe_dom::Document as _;
 use pageframe_paint::paint_scene;

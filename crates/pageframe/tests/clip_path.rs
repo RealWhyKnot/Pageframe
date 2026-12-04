@@ -11,10 +11,8 @@ mod insets;
 #[path = "clip_path_cases/polygons.rs"]
 mod polygons;
 
-mod support;
-
+use crate::support::{open, pixel, render};
 use pageframe::{App, EventKind};
-use support::{open, pixel, render};
 
 fn check_cases(cases: &[(&str, [(u32, u32); 12])], check_hits: bool) {
     for &(style, rows) in cases {

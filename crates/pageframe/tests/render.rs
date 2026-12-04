@@ -1,9 +1,6 @@
-mod scaled;
-mod support;
-
+use crate::scaled::render_at_scale;
+use crate::support::{HEIGHT, WIDTH, open, pixel, render};
 use pageframe::{App, EventKind};
-use scaled::render_at_scale;
-use support::{HEIGHT, WIDTH, open, pixel, render};
 
 const SWATCH: &str = r#"<html><body style="margin:0;background:white">
 <div id="swatch" style="width:40px;height:40px;background:rgb(255,0,0)"></div>

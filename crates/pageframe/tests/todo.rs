@@ -1,12 +1,12 @@
 #[path = "../examples/todo/app.rs"]
-mod todo;
+mod todo_app;
 
 use pageframe::Page;
 use pageframe_test_harness::Harness;
-use todo::{MAX_TITLE, Todos};
+use todo_app::{MAX_TITLE, Todos};
 
 fn open() -> Harness<Page<Todos>> {
-    let page = todo::app()
+    let page = todo_app::app()
         .page(420, 560)
         .expect("the example's selectors are valid");
     let mut harness = Harness::wrap(page);

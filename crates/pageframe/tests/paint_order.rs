@@ -1,7 +1,5 @@
-mod support;
-
+use crate::support::{WIDTH, open, pixel, render};
 use pageframe::{App, EventKind};
-use support::{WIDTH, open, pixel, render};
 
 const BASE: &str = "html,body{margin:0;background:white;font:10px/10px monospace;color:black}\
 div{margin:0}.late{background:#0f0;height:20px}";

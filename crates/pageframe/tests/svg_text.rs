@@ -1,7 +1,5 @@
-mod support;
-
+use crate::support::{open, pixel, render};
 use pageframe::App;
-use support::{open, pixel, render};
 
 fn render_rows(rows: &[&str]) -> Vec<u8> {
     let html = format!(

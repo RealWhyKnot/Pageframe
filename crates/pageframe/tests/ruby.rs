@@ -1,11 +1,8 @@
-mod scaled;
-mod support;
-
+use crate::scaled::render_at_scale;
+use crate::support::{HEIGHT, open, pixel, render};
 use pageframe::{App, Page};
 use pageframe_dom::{ScrollBehavior, ScrollLogicalPosition};
 use pageframe_test_harness::Harness;
-use scaled::render_at_scale;
-use support::{HEIGHT, open, pixel, render};
 
 const PAGE: &str = "<!doctype html><style>html,body{margin:0;background:white;font:14px Arial}div{border:1px solid #999;margin:3px}</style>\
 <div>ab<ruby>x<rt>long annotation</rt></ruby>cd</div>\

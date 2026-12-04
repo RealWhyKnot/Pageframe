@@ -1,7 +1,5 @@
-mod support;
-
+use crate::support::{HEIGHT, open, pixel, render};
 use pageframe::App;
-use support::{HEIGHT, open, pixel, render};
 
 const SPANS: &str = "<html><head><style>html,body{margin:0;background:#fff;font:14px/24px Arial}\
     div{position:absolute;top:4px;height:70px}\

@@ -1,7 +1,5 @@
-mod support;
-
+use crate::support::{open, pixel, render};
 use pageframe::App;
-use support::{open, pixel, render};
 
 const PAGE: &str = "<!DOCTYPE html><html><head><style>html,body{margin:0;background:white}div{position:absolute;width:80px;height:40px;outline:3px dashed blue;outline-offset:5px}</style></head><body><div style='left:20px;top:16px;outline-width:2px;height:41px'></div></body></html>";
 

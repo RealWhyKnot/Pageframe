@@ -8,6 +8,7 @@ description = "JavaScript execution for Pageframe using the Boa engine"
 license.workspace = true
 categories.workspace = true
 edition.workspace = true
+autotests = false
 
 [features]
 default = []
@@ -64,6 +65,10 @@ pageframe-traits = { workspace = true }
 pageframe-dom = { workspace = true, features = ["system-fonts", "text-transform-icu"] }
 keyboard-types = { workspace = true }
 url = { workspace = true }
+
+[[test]]
+name = "all"
+path = "tests/all.rs"
 
 [lints]
 workspace = true

@@ -1,9 +1,6 @@
-mod scaled;
-mod support;
-
+use crate::scaled::render_at_scale;
+use crate::support::{WIDTH, open, pixel, render};
 use pageframe::App;
-use scaled::render_at_scale;
-use support::{WIDTH, open, pixel, render};
 
 const NINE: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAB4AAAAeCAIAAAC0Ujn1AAAAgElEQVR4nGO8o6HBgBv4VOCRZGDo2IJHkomBZoBp1GhUMBogwyJAGJ+dkMMjLWn+EKSIkZGBgeH///9o7JOaJylyNSMOcyFs8o1mJNdcolz9H4e5EDb5Rv8n19zRsB4uYc0od+IEHuk7u3zwyCbccBt2xRPTqNGoYDRA0AANAwQArdxVL4XYK2kAAAAASUVORK5CYII=";
 const GREY: [u8; 4] = [221, 221, 221, 255];

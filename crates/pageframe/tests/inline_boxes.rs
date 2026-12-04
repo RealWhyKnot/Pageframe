@@ -9,14 +9,13 @@ mod fallback_font;
 mod rounding;
 #[path = "inline_boxes_cases/rtl_preserved_space.rs"]
 mod rtl_preserved_space;
-#[cfg(windows)]
-mod scaled;
-mod support;
 #[path = "inline_boxes_cases/trailing_space.rs"]
 mod trailing_space;
 
+#[cfg(windows)]
+use crate::scaled;
+use crate::support::{self, open, pixel, render};
 use pageframe::App;
-use support::{open, pixel, render};
 
 const BASE: &str = "html,body{margin:0;background:white;font:10px/10px monospace;color:black}";
 const LIME: [u8; 4] = [0, 255, 0, 255];

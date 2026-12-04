@@ -1,9 +1,6 @@
-mod scaled;
-mod support;
-
+use crate::scaled::{render_at_ratio, render_at_scale};
+use crate::support::{HEIGHT, WIDTH, open, pixel, render};
 use pageframe::App;
-use scaled::{render_at_ratio, render_at_scale};
-use support::{HEIGHT, WIDTH, open, pixel, render};
 
 const OPEN: &str = "<style>html,body{margin:0;background:white;font:14px Arial}</style><details open><summary>Summary</summary>Body</details>";
 const CLOSED_RTL: &str = "<style>html,body{margin:0;background:white;font:14px Arial}</style><details dir=rtl><summary>Summary</summary></details>";

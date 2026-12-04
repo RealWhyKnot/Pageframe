@@ -1,9 +1,7 @@
-mod support;
-
 use std::fmt::Write as _;
 
+use crate::support::{WIDTH, open, pixel, render};
 use pageframe::App;
-use support::{WIDTH, open, pixel, render};
 
 const MARK: &str = "<span style='background:red'>X</span>";
 

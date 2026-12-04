@@ -1,7 +1,5 @@
-mod support;
-
+use crate::support::{open, pixel, render};
 use pageframe::App;
-use support::{open, pixel, render};
 
 const RED_BLUE: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR42mM4w8DAkHaGiYGBgYGBAQAUbgIBeglB6QAAAABJRU5ErkJggg==";
 const GREEN: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAFElEQVR42mNkmGnMAANMDEgANwcAKKkA1Mae4jgAAAAASUVORK5CYII=";

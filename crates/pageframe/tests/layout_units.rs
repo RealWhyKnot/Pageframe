@@ -1,10 +1,7 @@
-mod scaled;
-mod support;
-
+use crate::scaled::{render_at_ratio, render_at_scale};
+use crate::support::{WIDTH, open, pixel, render};
 use pageframe::{App, Page};
 use pageframe_test_harness::Harness;
-use scaled::{render_at_ratio, render_at_scale};
-use support::{WIDTH, open, pixel, render};
 
 const BLOCKS: &str = "<!doctype html><style>html,body{margin:0;background:white;font:14px Arial}div{background:#000}</style>\
 <div id=h style=\"height:30.31px;width:10.99px\"></div>\
