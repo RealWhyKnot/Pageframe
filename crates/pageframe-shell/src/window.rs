@@ -12,10 +12,10 @@ use pageframe_dom::Document;
 use pageframe_paint::paint_scene;
 use pageframe_traits::events::{
     MouseEventButton, MouseEventButtons, PageframePointerEvent, PageframePointerId,
-    PageframeWheelDelta, PageframeWheelEvent, PointerCoords, PointerDetails, UiEvent,
+    PageframeWheelDelta, PageframeWheelEvent, Point, PointerCoords, PointerDetails, UiEvent,
 };
 use pageframe_traits::shell::Viewport;
-use winit::dpi::{LogicalPosition, PhysicalInsets, PhysicalPosition};
+use winit::dpi::{LogicalPosition, PhysicalInsets, PhysicalPosition, PhysicalSize};
 use winit::keyboard::PhysicalKey;
 
 use atomic_refcell::AtomicRefCell;
@@ -23,7 +23,9 @@ use std::any::Any;
 use std::sync::Arc;
 use std::task::Waker;
 use web_time::{Duration, Instant};
-use winit::event::{ButtonSource, ElementState, MouseButton};
+use winit::event::{
+    ButtonSource, ElementState, KeyEvent, MouseButton, MouseScrollDelta, PointerKind, PointerSource,
+};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{Theme, WindowAttributes, WindowId};
 use winit::{event::Modifiers, event::WindowEvent, keyboard::KeyCode, window::Window};
@@ -35,17 +37,21 @@ use crate::accessibility::AccessibilityState;
 // drawing in the titlebar.
 #[cfg(target_os = "macos")]
 fn get_safe_area_insets(_window: &dyn Window) -> PhysicalInsets<u32> {
-    Default::default()
+    PhysicalInsets::default()
 }
 #[cfg(not(target_os = "macos"))]
 fn get_safe_area_insets(window: &dyn Window) -> PhysicalInsets<u32> {
     window.safe_area()
 }
 
+fn f64_to_f32(value: f64) -> f32 {
+    LogicalPosition::new(value, 0.0).cast::<f32>().x
+}
+
 const FRAME_RETRY: Duration = Duration::from_millis(16);
 const RENDERER_RETRY: Duration = Duration::from_millis(250);
 
-#[derive(PartialEq, Eq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 enum FrameOutcome {
     Presented,
     Retry(Duration),
@@ -161,7 +167,11 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
         let requested_surface_size = config.attributes.surface_size;
         let attrs = config.attributes.with_visible(false);
 
-        let winit_window: Arc<dyn Window> = Arc::from(event_loop.create_window(attrs).unwrap());
+        let winit_window: Arc<dyn Window> = Arc::from(
+            event_loop
+                .create_window(attrs)
+                .expect("failed to create winit window"),
+        );
         #[cfg(feature = "accessibility")]
         let accessibility = AccessibilityState::new(&*winit_window, proxy.clone());
 
@@ -170,12 +180,12 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
         }
 
         // Create viewport
-        let scale = winit_window.scale_factor() as f32;
+        let scale = f64_to_f32(winit_window.scale_factor());
         let mut size = winit_window.surface_size();
         if (size.width == 0 || size.height == 0)
             && let Some(requested) = requested_surface_size
         {
-            size = requested.to_physical(scale as f64);
+            size = requested.to_physical(f64::from(scale));
         }
         // On wasm, when the embedder didn't call `with_surface_size`, winit-web's
         // initial `surface_size()` is 0×0 — its ResizeObserver hasn't fired yet.
@@ -185,10 +195,10 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
         if size.width == 0 || size.height == 0 {
             use winit::platform::web::WindowExtWeb;
             if let Some(canvas) = winit_window.canvas() {
-                let css_w = canvas.offset_width().max(0) as u32;
-                let css_h = canvas.offset_height().max(0) as u32;
+                let css_w = u32::try_from(canvas.offset_width()).unwrap_or(0);
+                let css_h = u32::try_from(canvas.offset_height()).unwrap_or(0);
                 if css_w > 0 && css_h > 0 {
-                    size = winit::dpi::LogicalSize::new(css_w, css_h).to_physical(scale as f64);
+                    size = winit::dpi::LogicalSize::new(css_w, css_h).to_physical(f64::from(scale));
                 }
             }
         }
@@ -206,7 +216,7 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
 
         // Create shell provider
         let shell_provider =
-            PageframeShellProvider::new(winit_window.clone(), proxy.clone(), config.doc.id());
+            PageframeShellProvider::new(Arc::clone(&winit_window), proxy.clone(), config.doc.id());
 
         let mut doc = config.doc;
         let mut inner = doc.inner_mut();
@@ -216,12 +226,16 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
         // If the document title is set prior to the window being created then it will
         // have been sent to a dummy ShellProvider and won't get picked up.
         // So we look for it here and set it if present.
-        let title = inner.find_title_node().map(|node| node.text_content());
+        let title = inner
+            .find_title_node()
+            .map(pageframe_dom::Node::text_content);
         if let Some(title) = title {
             winit_window.set_title(&title);
         }
 
         drop(inner);
+
+        let is_visible = winit_window.is_visible().unwrap_or(true);
 
         Self {
             renderer: config.renderer,
@@ -229,9 +243,9 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
             animation_timer: None,
             retry_redraw_at: None,
             surfaces_available: false,
-            keyboard_modifiers: Default::default(),
+            keyboard_modifiers: Modifiers::default(),
             proxy: proxy.clone(),
-            window: winit_window.clone(),
+            window: winit_window,
             doc,
             theme_override: None,
             buttons: MouseEventButtons::None,
@@ -243,8 +257,8 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
             last_resize_at: None,
             #[cfg(target_arch = "wasm32")]
             resize_timer_scheduled: false,
-            pointer_pos: Default::default(),
-            is_visible: winit_window.is_visible().unwrap_or(true),
+            pointer_pos: PhysicalPosition::default(),
+            is_visible,
             #[cfg(feature = "accessibility")]
             accessibility,
 
@@ -257,7 +271,7 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
         let inner = self.doc.inner();
         let scroll = inner.viewport_scroll();
         let viewport = inner.viewport().clone();
-        let shell_provider = inner.shell_provider.clone();
+        let shell_provider = Arc::clone(&inner.shell_provider);
         drop(inner);
 
         self.doc = new_doc;
@@ -286,22 +300,21 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
     pub fn set_theme_override(&mut self, theme: Option<Theme>) {
         self.theme_override = theme;
         let theme = theme.or(self.window.theme()).unwrap_or(Theme::Light);
-        self.with_viewport(|v| v.color_scheme = theme_to_color_scheme(theme));
+        self.with_viewport(|viewport| viewport.color_scheme = theme_to_color_scheme(theme));
     }
 
     pub fn downcast_doc_mut<T: 'static>(&mut self) -> &mut T {
-        (&mut *self.doc as &mut dyn Any)
-            .downcast_mut::<T>()
-            .unwrap()
+        let doc: &mut dyn Any = &mut *self.doc;
+        doc.downcast_mut::<T>()
+            .expect("document does not match requested concrete type")
     }
 
     pub fn current_animation_time(&mut self) -> f64 {
-        match &self.animation_timer {
-            Some(start) => Instant::now().duration_since(*start).as_secs_f64(),
-            None => {
-                self.animation_timer = Some(Instant::now());
-                0.0
-            }
+        if let Some(start) = &self.animation_timer {
+            Instant::now().duration_since(*start).as_secs_f64()
+        } else {
+            self.animation_timer = Some(Instant::now());
+            0.0
         }
     }
 }
@@ -333,7 +346,7 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
 
         let proxy = self.proxy.clone();
         self.renderer.resume(
-            Arc::new(self.window.clone()),
+            Arc::new(Arc::clone(&self.window)),
             width.max(1),
             height.max(1),
             move || {
@@ -370,7 +383,7 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
         let insets = self.safe_area_insets;
 
         #[cfg(feature = "custom-widget")]
-        inner.can_create_surfaces(&mut self.renderer as _);
+        inner.can_create_surfaces(&mut self.renderer);
 
         // The render surface covers the entire window, including the safe area
         self.renderer.set_size(
@@ -479,15 +492,18 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
         insets: PhysicalInsets<u32>,
     ) -> FrameOutcome {
         #[cfg(feature = "vello")]
-        if let Some(vello) = (renderer as &mut dyn Any).downcast_mut::<VelloWindowRenderer>() {
-            return match vello.render_frame(|scene| {
-                paint_scene(scene, doc, scale, width, height, insets.left, insets.top);
-            }) {
-                FrameStatus::Presented => FrameOutcome::Presented,
-                FrameStatus::Retry => FrameOutcome::Retry(FRAME_RETRY),
-                FrameStatus::Occluded => FrameOutcome::Retry(Duration::from_millis(100)),
-                FrameStatus::DeviceLost => FrameOutcome::DeviceLost,
-            };
+        {
+            let renderer_any: &mut dyn Any = renderer;
+            if let Some(vello) = renderer_any.downcast_mut::<VelloWindowRenderer>() {
+                return match vello.render_frame(|scene| {
+                    paint_scene(scene, doc, scale, width, height, insets.left, insets.top);
+                }) {
+                    FrameStatus::Presented => FrameOutcome::Presented,
+                    FrameStatus::Retry => FrameOutcome::Retry(FRAME_RETRY),
+                    FrameStatus::Occluded => FrameOutcome::Retry(Duration::from_millis(100)),
+                    FrameStatus::DeviceLost => FrameOutcome::DeviceLost,
+                };
+            }
         }
         let mut outcome = FrameOutcome::Retry(FRAME_RETRY);
         renderer.render(|scene| {
@@ -527,17 +543,18 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
     }
 
     pub fn pointer_coords(&self, position: PhysicalPosition<f64>) -> PointerCoords {
-        let inner = self.doc.inner();
-        let scale = inner.viewport().scale_f64();
+        let (scale, viewport_scroll_offset) = {
+            let inner = self.doc.inner();
+            (inner.viewport().scale_f64(), inner.viewport_scroll())
+        };
         let LogicalPosition::<f32> {
             x: screen_x,
             y: screen_y,
         } = position.to_logical(scale);
-        let viewport_scroll_offset = inner.viewport_scroll();
-        let client_x = screen_x - (self.safe_area_insets.left as f64 / scale) as f32;
-        let client_y = screen_y - (self.safe_area_insets.top as f64 / scale) as f32;
-        let page_x = client_x + viewport_scroll_offset.x as f32;
-        let page_y = client_y + viewport_scroll_offset.y as f32;
+        let client_x = screen_x - f64_to_f32(f64::from(self.safe_area_insets.left) / scale);
+        let client_y = screen_y - f64_to_f32(f64::from(self.safe_area_insets.top) / scale);
+        let page_x = client_x + f64_to_f32(viewport_scroll_offset.x);
+        let page_y = client_y + f64_to_f32(viewport_scroll_offset.y);
 
         PointerCoords {
             screen_x,
@@ -558,10 +575,10 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
     /// reference cycle.
     fn set_active_pointer(&self, event: &PageframePointerEvent) {
         let mut stored = event.clone();
-        stored.active_pointers = Default::default();
+        stored.active_pointers = Arc::default();
 
         let mut active = self.active_events.borrow_mut();
-        if let Some(existing) = active.iter_mut().find(|e| e.id == stored.id) {
+        if let Some(existing) = active.iter_mut().find(|entry| entry.id == stored.id) {
             *existing = stored;
         } else {
             active.push(stored);
@@ -572,9 +589,9 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
     /// nothing if the pointer is not currently active (e.g. a hovering pen).
     fn update_active_pointer(&self, event: &PageframePointerEvent) {
         let mut active = self.active_events.borrow_mut();
-        if let Some(existing) = active.iter_mut().find(|e| e.id == event.id) {
+        if let Some(existing) = active.iter_mut().find(|entry| entry.id == event.id) {
             let mut stored = event.clone();
-            stored.active_pointers = Default::default();
+            stored.active_pointers = Arc::default();
             *existing = stored;
         }
     }
@@ -583,7 +600,7 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
     fn remove_active_pointer(&self, id: PageframePointerId) -> bool {
         let mut active = self.active_events.borrow_mut();
         let len_before = active.len();
-        active.retain(|e| e.id != id);
+        active.retain(|entry| entry.id != id);
         active.len() != len_before
     }
 
@@ -625,9 +642,10 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
             proxy.send_event(PageframeShellEvent::ResizeSettleCheck { window_id });
         });
         if let Some(win) = web_sys::window() {
+            let timeout_ms = i32::try_from(delay_ms).unwrap_or(i32::MAX);
             let _ = win.set_timeout_with_callback_and_timeout_and_arguments_0(
                 cb.unchecked_ref(),
-                delay_ms as i32,
+                timeout_ms,
             );
             self.resize_timer_scheduled = true;
         }
@@ -642,11 +660,11 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
         let Some(last) = self.last_resize_at else {
             return;
         };
-        let debounce = std::time::Duration::from_millis(Self::RESIZE_DEBOUNCE_MS as u64);
-        let elapsed = web_time::Instant::now().saturating_duration_since(last);
+        let debounce = Duration::from_millis(u64::from(Self::RESIZE_DEBOUNCE_MS));
+        let elapsed = Instant::now().saturating_duration_since(last);
         if elapsed < debounce {
             // Motion ongoing — wait out the rest of the window before re-checking.
-            let remaining_ms = (debounce - elapsed).as_millis() as u32;
+            let remaining_ms = u32::try_from((debounce - elapsed).as_millis()).unwrap_or(u32::MAX);
             self.schedule_resize_settle_check(remaining_ms);
             return;
         }
@@ -658,7 +676,7 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
         let insets = self.safe_area_insets;
         let width = size.width.saturating_sub(insets.left + insets.right);
         let height = size.height.saturating_sub(insets.top + insets.bottom);
-        self.with_viewport(|v| v.window_size = (width, height));
+        self.with_viewport(|viewport| viewport.window_size = (width, height));
         self.request_redraw();
     }
 
@@ -676,45 +694,20 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
             .process_window_event(&*self.window, &event);
 
         match event {
-            WindowEvent::Destroyed => {}
-            WindowEvent::ActivationTokenDone { .. } => {},
-            WindowEvent::CloseRequested => {
-                // Currently handled at the level above in application.rs
-            }
             WindowEvent::RedrawRequested => {
                 self.redraw();
             }
-            WindowEvent::Moved(_) => {}
             WindowEvent::Occluded(is_occluded) => {
                 self.is_visible = !is_occluded;
                 if self.is_visible {
                     self.request_redraw();
                 }
-            },
+            }
             WindowEvent::SurfaceResized(physical_size) => {
-                self.safe_area_insets = get_safe_area_insets(&*self.window);
-                // On WASM, defer the apply: wgpu's surface.configure clears the canvas,
-                // so running it every frame flickers during a drag. The browser stretches
-                // the stale backing store until the debounce timer settles.
-                #[cfg(target_arch = "wasm32")]
-                {
-                    self.pending_resize = Some(physical_size);
-                    self.last_resize_at = Some(web_time::Instant::now());
-                    if !self.resize_timer_scheduled {
-                        self.schedule_resize_settle_check(Self::RESIZE_DEBOUNCE_MS);
-                    }
-                }
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    let insets = self.safe_area_insets;
-                    let width = physical_size.width - insets.left - insets.right;
-                    let height = physical_size.height - insets.top - insets.bottom;
-                    self.with_viewport(|v| v.window_size = (width, height));
-                    self.request_redraw();
-                }
+                self.handle_surface_resized(physical_size);
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                self.with_viewport(|v| v.set_hidpi_scale(scale_factor as f32));
+                self.with_viewport(|viewport| viewport.set_hidpi_scale(f64_to_f32(scale_factor)));
                 self.request_redraw();
             }
             WindowEvent::ThemeChanged(theme) => {
@@ -723,244 +716,312 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
                 inner.viewport_mut().color_scheme = color_scheme;
             }
             WindowEvent::Ime(ime_event) => {
-                self.doc.handle_ui_event(UiEvent::Ime(winit_ime_to_pageframe(ime_event)));
+                self.doc
+                    .handle_ui_event(UiEvent::Ime(winit_ime_to_pageframe(ime_event)));
                 self.request_redraw();
-            },
+            }
             WindowEvent::ModifiersChanged(new_state) => {
                 // Store new keyboard modifier (ctrl, shift, etc) state for later use
                 self.keyboard_modifiers = new_state;
             }
             WindowEvent::KeyboardInput { event, .. } => {
-                if let PhysicalKey::Code(key_code) = event.physical_key && event.state.is_pressed() {
-                        let ctrl = self.keyboard_modifiers.state().control_key();
-                        let meta = self.keyboard_modifiers.state().meta_key();
-                        let alt = self.keyboard_modifiers.state().alt_key();
-
-                        // Ctrl/Super keyboard shortcuts
-                        if ctrl | meta {
-                            match key_code {
-                                KeyCode::Equal => {
-                                    self.doc.inner_mut().viewport_mut().zoom_by(0.1);
-                                },
-                                KeyCode::Minus => {
-                                    self.doc.inner_mut().viewport_mut().zoom_by(-0.1);
-                                },
-                                KeyCode::Digit0 => {
-                                    self.doc.inner_mut().viewport_mut().set_zoom(1.0);
-                                }
-                                _ => {}
-                            };
-                        }
-
-                        // Alt keyboard shortcuts
-                        if alt {
-                            match key_code {
-                                KeyCode::KeyD => {
-                                    let mut inner = self.doc.inner_mut();
-                                    inner.devtools_mut().toggle_show_layout();
-                                    drop(inner);
-                                    self.request_redraw();
-                                }
-                                KeyCode::KeyH => {
-                                    let mut inner = self.doc.inner_mut();
-                                    inner.devtools_mut().toggle_highlight_hover();
-                                    drop(inner);
-                                    self.request_redraw();
-                                }
-                                KeyCode::KeyT => self.doc.inner_mut().print_taffy_tree(),
-                                _ => {}
-                            };
-                        }
-
-                }
-
-                // Unmodified keypresses
-                let key_event_data = winit_key_event_to_pageframe(&event, self.keyboard_modifiers.state());
-                let event = if event.state.is_pressed() {
-                    UiEvent::KeyDown(key_event_data)
-                } else {
-                    UiEvent::KeyUp(key_event_data)
-                };
-
-                self.doc.handle_ui_event(event);
+                self.handle_keyboard_input(&event);
             }
-            WindowEvent::PointerEntered { /*device_id*/.. } => {}
-            WindowEvent::PointerLeft { position, primary, kind, .. } => {
-                let id = pointer_kind_to_pageframe(&kind);
-
-                // A `PointerLeft` for a non-mouse pointer that is still pressed
-                // (i.e. we never saw a `PointerButton` with `Released` for it)
-                // means the system cancelled tracking of this touch/pen. Emit a
-                // pointercancel in that case. A mouse simply leaving the window,
-                // or a touch that was already released, is not a cancellation.
-                // Remove from the active list first so the cancelled pointer is
-                // excluded from this event's `touches`. `remove_active_pointer`
-                // reports whether the pointer was actually active.
-                if id != PageframePointerId::Mouse && self.remove_active_pointer(id) {
-                    let position = position.unwrap_or(self.pointer_pos);
-                    self.pointer_pos = position;
-
-                    // The pointer is no longer pressed.
-                    self.buttons ^= MouseEventButton::Main.into();
-
-                    let event = PageframePointerEvent {
-                        id,
-                        is_primary: primary,
-                        coords: self.pointer_coords(position),
-                        button: MouseEventButton::Main,
-                        buttons: self.buttons,
-                        mods: winit_modifiers_to_kbt_modifiers(self.keyboard_modifiers.state()),
-                        details: PointerDetails::default(),
-                        element: Default::default(),
-                        active_pointers: Arc::clone(&self.active_events),
-                    };
-
-                    self.doc.handle_ui_event(UiEvent::PointerCancel(event));
-                }
-
-                // The pointer left the window: end hover
-                let position = position.unwrap_or(self.pointer_pos);
-                let event = PageframePointerEvent {
-                    id,
-                    is_primary: primary,
-                    coords: self.pointer_coords(position),
-                    button: Default::default(),
-                    buttons: self.buttons,
-                    mods: winit_modifiers_to_kbt_modifiers(self.keyboard_modifiers.state()),
-                    details: PointerDetails::default(),
-                    element: Default::default(),
-                    active_pointers: Arc::clone(&self.active_events),
-                };
-
-                self.doc.handle_ui_event(UiEvent::PointerLeave(event));
-                self.request_redraw();
+            WindowEvent::PointerLeft {
+                position,
+                primary,
+                kind,
+                ..
+            } => {
+                self.handle_pointer_left(position, primary, &kind);
             }
-            WindowEvent::PointerMoved { position, source, primary, .. } => {
-                self.pointer_pos = position;
-                let id = pointer_source_to_pageframe(&source);
-                let event = PageframePointerEvent {
-                    id,
-                    is_primary: primary,
-                    coords: self.pointer_coords(position),
-                    button: Default::default(),
-                    buttons: self.buttons,
-                    mods: winit_modifiers_to_kbt_modifiers(self.keyboard_modifiers.state()),
-                    details: pointer_source_to_pageframe_details(&source),
-                    element: Default::default(),
-                    active_pointers: Arc::clone(&self.active_events),
-                };
-                // Keep multi-touch positions current (no-op for non-active pointers).
-                if id != PageframePointerId::Mouse {
-                    self.update_active_pointer(&event);
-                }
-                self.doc.handle_ui_event(UiEvent::PointerMove(event));
+            WindowEvent::PointerMoved {
+                position,
+                source,
+                primary,
+                ..
+            } => {
+                self.handle_pointer_moved(position, &source, primary);
             }
-            WindowEvent::PointerButton { button, state, primary, position, .. } => {
-                let id = button_source_to_pageframe(&button);
-                let coords = self.pointer_coords(position);
-                self.pointer_pos = position;
-                let button = match &button {
-                    ButtonSource::Mouse(mouse_button) => match mouse_button {
-                        MouseButton::Left => MouseEventButton::Main,
-                        MouseButton::Right => MouseEventButton::Secondary,
-                        MouseButton::Middle => MouseEventButton::Auxiliary,
-                        // TODO: handle other button types
-                        _ => MouseEventButton::Auxiliary,
-                    }
-                    _ => MouseEventButton::Main,
-                };
-
-                match state {
-                    ElementState::Pressed => self.buttons |= button.into(),
-                    ElementState::Released => self.buttons ^= button.into(),
-                }
-
-                let pointer_event = PageframePointerEvent {
-                    id,
-                    is_primary: primary,
-                    coords,
-                    button,
-                    buttons: self.buttons,
-                    mods: winit_modifiers_to_kbt_modifiers(self.keyboard_modifiers.state()),
-
-                    // TODO: details for pointer up/down events
-                    details: PointerDetails::default(),
-                    element: Default::default(),
-                    active_pointers: Arc::clone(&self.active_events),
-                };
-
-                // Maintain the list of active (pressed) non-mouse pointers. A
-                // press adds the pointer *before* dispatch (so touchstart's
-                // `touches` includes it). A release is handled after the
-                // synthetic move below so the move still sees it, but before the
-                // pointerup so touchend's `touches` excludes it.
-                if id != PageframePointerId::Mouse && state == ElementState::Pressed {
-                    self.set_active_pointer(&pointer_event);
-                }
-
-                // Touch input doesn't emit a `PointerMoved` before the button
-                // event the way a mouse does, so synthesise a move to update the
-                // hover/hit position to the touch location.
-                if id != PageframePointerId::Mouse {
-                    let event = PageframePointerEvent {
-                        id,
-                        is_primary: primary,
-                        coords,
-                        button: Default::default(),
-                        buttons: self.buttons,
-                        mods: winit_modifiers_to_kbt_modifiers(self.keyboard_modifiers.state()),
-                        details: PointerDetails::default(),
-                        element: Default::default(),
-                        active_pointers: Arc::clone(&self.active_events),
-                    };
-                    self.doc.handle_ui_event(UiEvent::PointerMove(event));
-                }
-
-                if id != PageframePointerId::Mouse && state == ElementState::Released {
-                    self.remove_active_pointer(id);
-                }
-
-                let event = pointer_event;
-
-                let event = match state {
-                    ElementState::Pressed => UiEvent::PointerDown(event),
-                    ElementState::Released => UiEvent::PointerUp(event),
-                };
-
-                self.doc.handle_ui_event(event);
-                self.request_redraw();
+            WindowEvent::PointerButton {
+                button,
+                state,
+                primary,
+                position,
+                ..
+            } => {
+                self.handle_pointer_button(&button, state, primary, position);
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                let pageframe_delta = match delta {
-                    winit::event::MouseScrollDelta::LineDelta(x, y) => PageframeWheelDelta::Lines(x as f64, y as f64),
-                    winit::event::MouseScrollDelta::PixelDelta(pos) => PageframeWheelDelta::Pixels(pos.x, pos.y),
-                    _ =>  {
-                        #[cfg(feature = "tracing")]
-                        tracing::error!("unsupported MouseScrollDelta variant: {delta:?}");
-                        PageframeWheelDelta::Pixels(0., 0.)
-                    }
-                };
-
-                let event = PageframeWheelEvent {
-                    delta: pageframe_delta,
-                    coords: self.pointer_coords(self.pointer_pos),
-                    buttons: self.buttons,
-                    mods: winit_modifiers_to_kbt_modifiers(self.keyboard_modifiers.state()),
-                    element: Default::default()
-                };
-
-                self.doc.handle_ui_event(UiEvent::Wheel(event));
+                self.handle_mouse_wheel(delta);
             }
-            WindowEvent::Focused(_) => {}
-            WindowEvent::TouchpadPressure { .. } => {}
-            WindowEvent::PinchGesture { .. } => {},
-            WindowEvent::PanGesture { .. } => {},
-            WindowEvent::DoubleTapGesture { .. } => {},
-            WindowEvent::RotationGesture { .. } => {},
-            WindowEvent::DragEntered { .. } => {},
-            WindowEvent::DragDropped { .. } => {},
-            WindowEvent::DragLeft { .. } => {},
+            // CloseRequested is handled at the level above in application.rs;
+            // remaining window events are intentionally ignored.
             _ => {}
         }
+    }
+
+    fn handle_surface_resized(&mut self, physical_size: PhysicalSize<u32>) {
+        self.safe_area_insets = get_safe_area_insets(&*self.window);
+        // On WASM, defer the apply: wgpu's surface.configure clears the canvas,
+        // so running it every frame flickers during a drag. The browser stretches
+        // the stale backing store until the debounce timer settles.
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.pending_resize = Some(physical_size);
+            self.last_resize_at = Some(web_time::Instant::now());
+            if !self.resize_timer_scheduled {
+                self.schedule_resize_settle_check(Self::RESIZE_DEBOUNCE_MS);
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let insets = self.safe_area_insets;
+            let width = physical_size.width - insets.left - insets.right;
+            let height = physical_size.height - insets.top - insets.bottom;
+            self.with_viewport(|viewport| viewport.window_size = (width, height));
+            self.request_redraw();
+        }
+    }
+
+    fn handle_keyboard_input(&mut self, event: &KeyEvent) {
+        if let PhysicalKey::Code(key_code) = event.physical_key
+            && event.state.is_pressed()
+        {
+            let ctrl = self.keyboard_modifiers.state().control_key();
+            let meta = self.keyboard_modifiers.state().meta_key();
+            let alt = self.keyboard_modifiers.state().alt_key();
+
+            // Ctrl/Super keyboard shortcuts
+            if ctrl || meta {
+                match key_code {
+                    KeyCode::Equal => {
+                        self.doc.inner_mut().viewport_mut().zoom_by(0.1);
+                    }
+                    KeyCode::Minus => {
+                        self.doc.inner_mut().viewport_mut().zoom_by(-0.1);
+                    }
+                    KeyCode::Digit0 => {
+                        self.doc.inner_mut().viewport_mut().set_zoom(1.0);
+                    }
+                    _ => {}
+                }
+            }
+
+            // Alt keyboard shortcuts
+            if alt {
+                match key_code {
+                    KeyCode::KeyD => {
+                        let mut inner = self.doc.inner_mut();
+                        inner.devtools_mut().toggle_show_layout();
+                        drop(inner);
+                        self.request_redraw();
+                    }
+                    KeyCode::KeyH => {
+                        let mut inner = self.doc.inner_mut();
+                        inner.devtools_mut().toggle_highlight_hover();
+                        drop(inner);
+                        self.request_redraw();
+                    }
+                    KeyCode::KeyT => self.doc.inner_mut().print_taffy_tree(),
+                    _ => {}
+                }
+            }
+        }
+
+        // Unmodified keypresses
+        let key_event_data = winit_key_event_to_pageframe(event, self.keyboard_modifiers.state());
+        let ui_event = if event.state.is_pressed() {
+            UiEvent::KeyDown(key_event_data)
+        } else {
+            UiEvent::KeyUp(key_event_data)
+        };
+
+        self.doc.handle_ui_event(ui_event);
+    }
+
+    fn handle_pointer_left(
+        &mut self,
+        position: Option<PhysicalPosition<f64>>,
+        primary: bool,
+        kind: &PointerKind,
+    ) {
+        let id = pointer_kind_to_pageframe(kind);
+
+        // A `PointerLeft` for a non-mouse pointer that is still pressed
+        // (i.e. we never saw a `PointerButton` with `Released` for it)
+        // means the system cancelled tracking of this touch/pen. Emit a
+        // pointercancel in that case. A mouse simply leaving the window,
+        // or a touch that was already released, is not a cancellation.
+        // Remove from the active list first so the cancelled pointer is
+        // excluded from this event's `touches`. `remove_active_pointer`
+        // reports whether the pointer was actually active.
+        if id != PageframePointerId::Mouse && self.remove_active_pointer(id) {
+            let position = position.unwrap_or(self.pointer_pos);
+            self.pointer_pos = position;
+
+            // The pointer is no longer pressed.
+            self.buttons ^= MouseEventButton::Main.into();
+
+            let event = PageframePointerEvent {
+                id,
+                is_primary: primary,
+                coords: self.pointer_coords(position),
+                button: MouseEventButton::Main,
+                buttons: self.buttons,
+                mods: winit_modifiers_to_kbt_modifiers(self.keyboard_modifiers.state()),
+                details: PointerDetails::default(),
+                element: Point::default(),
+                active_pointers: Arc::clone(&self.active_events),
+            };
+
+            self.doc.handle_ui_event(UiEvent::PointerCancel(event));
+        }
+
+        // The pointer left the window: end hover
+        let position = position.unwrap_or(self.pointer_pos);
+        let event = PageframePointerEvent {
+            id,
+            is_primary: primary,
+            coords: self.pointer_coords(position),
+            button: MouseEventButton::default(),
+            buttons: self.buttons,
+            mods: winit_modifiers_to_kbt_modifiers(self.keyboard_modifiers.state()),
+            details: PointerDetails::default(),
+            element: Point::default(),
+            active_pointers: Arc::clone(&self.active_events),
+        };
+
+        self.doc.handle_ui_event(UiEvent::PointerLeave(event));
+        self.request_redraw();
+    }
+
+    fn handle_pointer_moved(
+        &mut self,
+        position: PhysicalPosition<f64>,
+        source: &PointerSource,
+        primary: bool,
+    ) {
+        self.pointer_pos = position;
+        let id = pointer_source_to_pageframe(source);
+        let event = PageframePointerEvent {
+            id,
+            is_primary: primary,
+            coords: self.pointer_coords(position),
+            button: MouseEventButton::default(),
+            buttons: self.buttons,
+            mods: winit_modifiers_to_kbt_modifiers(self.keyboard_modifiers.state()),
+            details: pointer_source_to_pageframe_details(source),
+            element: Point::default(),
+            active_pointers: Arc::clone(&self.active_events),
+        };
+        // Keep multi-touch positions current (no-op for non-active pointers).
+        if id != PageframePointerId::Mouse {
+            self.update_active_pointer(&event);
+        }
+        self.doc.handle_ui_event(UiEvent::PointerMove(event));
+    }
+
+    fn handle_pointer_button(
+        &mut self,
+        button: &ButtonSource,
+        state: ElementState,
+        primary: bool,
+        position: PhysicalPosition<f64>,
+    ) {
+        let id = button_source_to_pageframe(button);
+        let coords = self.pointer_coords(position);
+        self.pointer_pos = position;
+        let button = match button {
+            ButtonSource::Mouse(mouse_button) => match mouse_button {
+                MouseButton::Left => MouseEventButton::Main,
+                MouseButton::Right => MouseEventButton::Secondary,
+                // Middle and other button types
+                _ => MouseEventButton::Auxiliary,
+            },
+            _ => MouseEventButton::Main,
+        };
+
+        match state {
+            ElementState::Pressed => self.buttons |= button.into(),
+            ElementState::Released => self.buttons ^= button.into(),
+        }
+
+        let pointer_event = PageframePointerEvent {
+            id,
+            is_primary: primary,
+            coords,
+            button,
+            buttons: self.buttons,
+            mods: winit_modifiers_to_kbt_modifiers(self.keyboard_modifiers.state()),
+
+            // TODO: details for pointer up/down events
+            details: PointerDetails::default(),
+            element: Point::default(),
+            active_pointers: Arc::clone(&self.active_events),
+        };
+
+        // Maintain the list of active (pressed) non-mouse pointers. A
+        // press adds the pointer *before* dispatch (so touchstart's
+        // `touches` includes it). A release is handled after the
+        // synthetic move below so the move still sees it, but before the
+        // pointerup so touchend's `touches` excludes it.
+        if id != PageframePointerId::Mouse && state == ElementState::Pressed {
+            self.set_active_pointer(&pointer_event);
+        }
+
+        // Touch input doesn't emit a `PointerMoved` before the button
+        // event the way a mouse does, so synthesise a move to update the
+        // hover/hit position to the touch location.
+        if id != PageframePointerId::Mouse {
+            let event = PageframePointerEvent {
+                id,
+                is_primary: primary,
+                coords,
+                button: MouseEventButton::default(),
+                buttons: self.buttons,
+                mods: winit_modifiers_to_kbt_modifiers(self.keyboard_modifiers.state()),
+                details: PointerDetails::default(),
+                element: Point::default(),
+                active_pointers: Arc::clone(&self.active_events),
+            };
+            self.doc.handle_ui_event(UiEvent::PointerMove(event));
+        }
+
+        if id != PageframePointerId::Mouse && state == ElementState::Released {
+            self.remove_active_pointer(id);
+        }
+
+        let event = match state {
+            ElementState::Pressed => UiEvent::PointerDown(pointer_event),
+            ElementState::Released => UiEvent::PointerUp(pointer_event),
+        };
+
+        self.doc.handle_ui_event(event);
+        self.request_redraw();
+    }
+
+    fn handle_mouse_wheel(&mut self, delta: MouseScrollDelta) {
+        let pageframe_delta = match delta {
+            MouseScrollDelta::LineDelta(delta_x, delta_y) => {
+                PageframeWheelDelta::Lines(f64::from(delta_x), f64::from(delta_y))
+            }
+            MouseScrollDelta::PixelDelta(pos) => PageframeWheelDelta::Pixels(pos.x, pos.y),
+            _ => {
+                #[cfg(feature = "tracing")]
+                tracing::error!("unsupported MouseScrollDelta variant: {delta:?}");
+                PageframeWheelDelta::Pixels(0.0, 0.0)
+            }
+        };
+
+        let event = PageframeWheelEvent {
+            delta: pageframe_delta,
+            coords: self.pointer_coords(self.pointer_pos),
+            buttons: self.buttons,
+            mods: winit_modifiers_to_kbt_modifiers(self.keyboard_modifiers.state()),
+            element: Point::default(),
+        };
+
+        self.doc.handle_ui_event(UiEvent::Wheel(event));
     }
 }

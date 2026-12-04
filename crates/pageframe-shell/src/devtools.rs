@@ -1,8 +1,9 @@
-//! Chrome DevTools Protocol integration (the `devtools` feature): starting
+//! Chrome `DevTools` Protocol integration (the `devtools` feature): starting
 //! the CDP server, giving it access to the application's documents, and
 //! routing element-picker input to it.
 
 use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,7 +28,7 @@ pub(crate) struct DevtoolsState {
 
 impl DevtoolsWaker for PageframeShellProxy {
     fn wake(&self) {
-        self.send_event(PageframeShellEvent::DevtoolsPoll)
+        self.send_event(PageframeShellEvent::DevtoolsPoll);
     }
 }
 
@@ -55,23 +56,23 @@ impl<Rend: WindowRenderer> DocumentProvider for WindowsDocumentProvider<'_, Rend
 }
 
 impl<Rend: WindowRenderer + 'static> PageframeApplication<Rend> {
-    /// Opt-in Chrome DevTools Protocol server: enabled by setting the
-    /// PAGEFRAME_CDP_PORT environment variable to the port to listen on
+    /// Opt-in Chrome `DevTools` Protocol server: enabled by setting the
+    /// `PAGEFRAME_CDP_PORT` environment variable to the port to listen on
     pub(crate) fn start_cdp_server_from_env(&mut self) {
         if let Ok(port) = std::env::var("PAGEFRAME_CDP_PORT") {
             if let Ok(port) = port.parse::<u16>() {
                 self.start_cdp_server(port);
             } else {
-                eprintln!("CDP: invalid PAGEFRAME_CDP_PORT: {port}");
+                let _ = writeln!(std::io::stderr(), "CDP: invalid PAGEFRAME_CDP_PORT: {port}");
             }
         }
     }
 
-    /// Start a Chrome DevTools Protocol server listening on localhost at
+    /// Start a Chrome `DevTools` Protocol server listening on localhost at
     /// the given port (`0` picks a free port). Connect to it with
     /// [`open_devtools`](Self::open_devtools), or by opening
     /// `devtools://devtools/bundled/devtools_app.html?ws=127.0.0.1:PORT/devtools/page/DOC_ID`
-    /// in Chrome, or via chrome://inspect (note: chrome://inspect opens the
+    /// in Chrome, or via `chrome://inspect` (note: `chrome://inspect` opens the
     /// "screencast" devtools app, which routes element picking and node
     /// highlighting to its screencast pane — toggle the screencast off to
     /// use them on the Pageframe window directly).
@@ -85,7 +86,7 @@ impl<Rend: WindowRenderer + 'static> PageframeApplication<Rend> {
         self.devtools.cdp = Some(server);
     }
 
-    /// Open a Chrome DevTools frontend inspecting the document with the given
+    /// Open a Chrome `DevTools` frontend inspecting the document with the given
     /// id (in Chrome if it is installed, otherwise in the default browser),
     /// first starting the CDP server on a free port if it isn't running. If
     /// the CDP server doesn't embed a frontend, print a URL to open instead.
@@ -98,24 +99,40 @@ impl<Rend: WindowRenderer + 'static> PageframeApplication<Rend> {
         let mut target_id = None;
         self.with_cdp(|_, docs| target_id = pageframe_devtools::target_id(docs, doc_id));
         let Some(target_id) = target_id else {
-            eprintln!("CDP: can't open devtools: no document {doc_id}");
+            let _ = writeln!(
+                std::io::stderr(),
+                "CDP: can't open devtools: no document {doc_id}"
+            );
             return;
         };
-        let cdp = self.devtools.cdp.as_ref().unwrap();
+        let cdp = self
+            .devtools
+            .cdp
+            .as_ref()
+            .expect("CDP server was started above");
         let Some(addr) = cdp.wait_for_local_addr(Duration::from_secs(1)) else {
-            eprintln!("CDP: can't open devtools: the server isn't listening");
+            let _ = writeln!(
+                std::io::stderr(),
+                "CDP: can't open devtools: the server isn't listening"
+            );
             return;
         };
         let url = pageframe_devtools::frontend_url(addr, &target_id);
         // Browsers can't be launched with Chrome's bundled frontend
         if url.starts_with("devtools://") {
-            eprintln!("CDP: to open devtools, paste this URL into Chrome: {url}");
+            let _ = writeln!(
+                std::io::stderr(),
+                "CDP: to open devtools, paste this URL into Chrome: {url}"
+            );
             return;
         }
         if webbrowser::open_browser(Browser::Chrome, &url).is_err()
             && let Err(err) = webbrowser::open(&url)
         {
-            eprintln!("CDP: failed to open devtools at {url}: {err}");
+            let _ = writeln!(
+                std::io::stderr(),
+                "CDP: failed to open devtools at {url}: {err}"
+            );
         }
     }
 
@@ -161,16 +178,22 @@ impl<Rend: WindowRenderer + 'static> PageframeApplication<Rend> {
         };
         // Pointer events outside the picking document (e.g. over the browser
         // toolbar around a sub-document) are delivered as usual
-        let find_picking =
-            |x: f32, y: f32| documents::find_picking_document(&window.doc.inner(), x, y);
+        let find_picking = |pos_x: f32, pos_y: f32| {
+            documents::find_picking_document(&window.doc.inner(), pos_x, pos_y)
+        };
 
         let picker_event = match event {
             WindowEvent::PointerMoved { position, .. } => {
                 let coords = window.pointer_coords(*position);
-                let Some((doc_id, x, y)) = find_picking(coords.page_x, coords.page_y) else {
+                let Some((doc_id, pos_x, pos_y)) = find_picking(coords.page_x, coords.page_y)
+                else {
                     return false;
                 };
-                PickerEvent::Hovered { doc_id, x, y }
+                PickerEvent::Hovered {
+                    doc_id,
+                    x: pos_x,
+                    y: pos_y,
+                }
             }
             WindowEvent::PointerButton {
                 state, position, ..
@@ -179,11 +202,16 @@ impl<Rend: WindowRenderer + 'static> PageframeApplication<Rend> {
                     return true;
                 }
                 let coords = window.pointer_coords(*position);
-                let Some((doc_id, x, y)) = find_picking(coords.page_x, coords.page_y) else {
+                let Some((doc_id, pos_x, pos_y)) = find_picking(coords.page_x, coords.page_y)
+                else {
                     return false;
                 };
                 self.devtools.picker_pressed_windows.insert(window_id);
-                PickerEvent::Picked { doc_id, x, y }
+                PickerEvent::Picked {
+                    doc_id,
+                    x: pos_x,
+                    y: pos_y,
+                }
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state != ElementState::Pressed

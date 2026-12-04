@@ -11,8 +11,5 @@ edition = "2021"
 [features]
 enable = []
 
-[lints.rust]
-unknown_lints = "deny"
-
-[lints.clippy]
-all = { level = "deny", priority = -1 }
+[lints]
+workspace = true

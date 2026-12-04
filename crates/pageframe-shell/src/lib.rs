@@ -10,6 +10,7 @@
 mod application;
 mod convert_events;
 mod event;
+#[cfg(feature = "data-uri")]
 mod net;
 mod window;
 
@@ -53,6 +54,7 @@ pub struct Config {
 }
 
 /// Build an event loop for the application
+#[must_use]
 pub fn create_default_event_loop() -> EventLoop {
     let mut ev_builder = EventLoop::builder();
     #[cfg(target_os = "android")]
@@ -61,7 +63,9 @@ pub fn create_default_event_loop() -> EventLoop {
         ev_builder.with_android_app(current_android_app());
     }
 
-    let event_loop = ev_builder.build().unwrap();
+    let event_loop = ev_builder
+        .build()
+        .expect("failed to build winit event loop");
     event_loop.set_control_flow(ControlFlow::Wait);
 
     event_loop
@@ -74,15 +78,21 @@ static ANDROID_APP: std::sync::OnceLock<android_activity::AndroidApp> = std::syn
 #[cfg_attr(docsrs, doc(cfg(target_os = "android")))]
 /// Set the current [`AndroidApp`](android_activity::AndroidApp).
 pub fn set_android_app(app: android_activity::AndroidApp) {
-    ANDROID_APP.set(app).unwrap()
+    ANDROID_APP
+        .set(app)
+        .expect("AndroidApp was already initialized");
 }
 
 #[cfg(target_os = "android")]
 #[cfg_attr(docsrs, doc(cfg(target_os = "android")))]
 /// Get the current [`AndroidApp`](android_activity::AndroidApp).
 /// This will panic if the android activity has not been setup with [`set_android_app`].
+#[must_use]
 pub fn current_android_app() -> android_activity::AndroidApp {
-    ANDROID_APP.get().unwrap().clone()
+    ANDROID_APP
+        .get()
+        .expect("AndroidApp has not been initialized with set_android_app")
+        .clone()
 }
 
 pub struct PageframeShellProvider {
@@ -107,15 +117,12 @@ impl ShellProvider for PageframeShellProvider {
         });
     }
     fn set_cursor(&self, icon: Option<CursorIcon>) {
-        match icon {
-            Some(icon) => {
-                self.window.set_cursor_visible(true);
-                self.window.set_cursor(Cursor::Icon(icon));
-            }
-            None => {
-                self.window.set_cursor(Cursor::Icon(CursorIcon::Default));
-                self.window.set_cursor_visible(false)
-            }
+        if let Some(icon) = icon {
+            self.window.set_cursor_visible(true);
+            self.window.set_cursor(Cursor::Icon(icon));
+        } else {
+            self.window.set_cursor(Cursor::Icon(CursorIcon::Default));
+            self.window.set_cursor_visible(false);
         }
     }
     fn set_window_title(&self, title: String) {
@@ -123,17 +130,17 @@ impl ShellProvider for PageframeShellProvider {
     }
     fn set_ime_enabled(&self, is_enabled: bool) {
         if is_enabled {
-            let _ = self.window.request_ime_update(ImeRequest::Enable(
-                ImeEnableRequest::new(ImeCapabilities::new(), ImeRequestData::default()).unwrap(),
-            ));
+            let request = ImeEnableRequest::new(ImeCapabilities::new(), ImeRequestData::default())
+                .expect("default IME capabilities and request data are valid");
+            let _ = self.window.request_ime_update(ImeRequest::Enable(request));
         } else {
             let _ = self.window.request_ime_update(ImeRequest::Disable);
         }
     }
-    fn set_ime_cursor_area(&self, x: f32, y: f32, width: f32, height: f32) {
+    fn set_ime_cursor_area(&self, pos_x: f32, pos_y: f32, width: f32, height: f32) {
         let _ = self.window.request_ime_update(ImeRequest::Update(
             ImeRequestData::default().with_cursor_area(
-                LogicalPosition::new(x, y).into(),
+                LogicalPosition::new(pos_x, pos_y).into(),
                 LogicalSize::new(width, height).into(),
             ),
         ));

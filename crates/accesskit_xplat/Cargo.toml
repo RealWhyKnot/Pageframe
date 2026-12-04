@@ -35,8 +35,5 @@ android-activity = { version = "0.6.0" }
 winit-core = { version = "0.31.0-beta.2"}
 raw-window-handle = { version = "0.6"}
 
-[lints.rust]
-unknown_lints = "deny"
-
-[lints.clippy]
-all = { level = "deny", priority = -1 }
+[lints]
+workspace = true

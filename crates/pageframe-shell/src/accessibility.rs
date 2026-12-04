@@ -36,7 +36,10 @@ impl AccessibilityState {
                 #[cfg(target_os = "android")]
                 &crate::current_android_app(),
                 #[cfg(not(target_os = "android"))]
-                window.window_handle().unwrap().as_raw(),
+                window
+                    .window_handle()
+                    .expect("window has a valid raw window handle")
+                    .as_raw(),
                 Arc::new(Handler { window_id, proxy }),
             ),
         }
@@ -69,7 +72,7 @@ impl AccessibilityState {
                 self.adapter.set_window_bounds(
                     Rect::from_origin_size(outer_position, outer_size),
                     Rect::from_origin_size(inner_position, inner_size),
-                )
+                );
             }
             _ => (),
         }

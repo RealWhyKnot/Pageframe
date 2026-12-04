@@ -10,6 +10,7 @@ use crate::Harness;
 
 /// An axis-aligned rectangle in page coordinates
 #[derive(Copy, Clone, Debug, PartialEq)]
+#[expect(clippy::min_ident_chars, reason = "public Rect API coordinate fields")]
 pub struct Rect {
     pub x: f32,
     pub y: f32,
@@ -18,6 +19,7 @@ pub struct Rect {
 }
 
 impl Rect {
+    #[must_use]
     pub fn center(&self) -> (f32, f32) {
         (self.x + self.width / 2.0, self.y + self.height / 2.0)
     }
@@ -57,13 +59,13 @@ impl<D: Document> Harness<D> {
     pub fn layout_rect_of(&self, node_id: NodeId) -> Rect {
         let doc = self.base();
         let node = doc.get_node(node_id).expect("node does not exist");
-        let pos = node.absolute_position(0.0, 0.0);
-        let layout = node.final_layout();
+        let (pos, size) = (node.absolute_position(0.0, 0.0), node.final_layout().size);
+        drop(doc);
         Rect {
             x: pos.x,
             y: pos.y,
-            width: layout.size.width,
-            height: layout.size.height,
+            width: size.width,
+            height: size.height,
         }
     }
 
@@ -77,30 +79,32 @@ impl<D: Document> Harness<D> {
     pub fn text_content(&self, selector: &str) -> String {
         let node_id = self.node(selector);
         let doc = self.base();
-        doc.get_node(node_id).unwrap().text_content()
+        doc.get_node(node_id)
+            .expect("node returned by selector exists")
+            .text_content()
     }
 
     /// The value of attribute `attr` on the first element matching `selector`
     pub fn attr(&self, selector: &str, attr: &str) -> Option<String> {
         let node_id = self.node(selector);
         let doc = self.base();
-        let node = doc.get_node(node_id).unwrap();
-        let attrs = node.attrs()?;
-        attrs
+        doc.get_node(node_id)
+            .expect("node returned by selector exists")
+            .attrs()?
             .iter()
-            .find(|a| *a.name.local == *attr)
-            .map(|a| a.value.clone())
+            .find(|attribute| *attribute.name.local == *attr)
+            .map(|attribute| attribute.value.clone())
     }
 
-    /// Hit-test page coordinates `(x, y)`
-    pub fn hit(&self, x: f32, y: f32) -> Option<HitResult> {
-        self.base().hit(x, y)
+    /// Hit-test page coordinates `(pos_x, pos_y)`
+    pub fn hit(&self, pos_x: f32, pos_y: f32) -> Option<HitResult> {
+        self.base().hit(pos_x, pos_y)
     }
 
-    /// The node currently targeted by a hit-test at `(x, y)`, panicking on miss
-    pub fn hit_node(&self, x: f32, y: f32) -> NodeId {
-        self.hit(x, y)
-            .unwrap_or_else(|| panic!("hit test at ({x}, {y}) did not land on a node"))
+    /// The node currently targeted by a hit-test at `(pos_x, pos_y)`, panicking on miss
+    pub fn hit_node(&self, pos_x: f32, pos_y: f32) -> NodeId {
+        self.hit(pos_x, pos_y)
+            .unwrap_or_else(|| panic!("hit test at ({pos_x}, {pos_y}) did not land on a node"))
             .node_id
     }
 
@@ -127,6 +131,7 @@ impl<D: Document> Harness<D> {
         let doc = self.base();
         let root = doc.root_node();
         write_node(&mut out, &doc, root, 0);
+        drop(doc);
         out
     }
 }
@@ -150,42 +155,46 @@ fn write_node(out: &mut String, doc: &pageframe_dom::BaseDocument, node: &Node, 
     };
 
     match &node.data {
-        NodeData::Document(_) => writeln!(out, "#document").unwrap(),
-        NodeData::AnonymousBlock(_) => writeln!(out, "#anonymous{geometry}").unwrap(),
+        NodeData::Document(_) => {
+            let _ = writeln!(out, "#document");
+        }
+        NodeData::AnonymousBlock(_) => {
+            let _ = writeln!(out, "#anonymous{geometry}");
+        }
         NodeData::Text(data) => {
             let content = data.content.trim();
             if content.is_empty() {
                 return;
             }
-            writeln!(out, "{:?}", truncate(content, 60)).unwrap();
+            let _ = writeln!(out, "{:?}", truncate(content, 60));
         }
         NodeData::Comment { contents } => {
-            writeln!(out, "<!-- {:?} -->", truncate(contents.trim(), 60)).unwrap();
+            let _ = writeln!(out, "<!-- {:?} -->", truncate(contents.trim(), 60));
         }
         NodeData::Element(data) => {
-            write!(out, "<{}", data.name.local).unwrap();
+            let _ = write!(out, "<{}", data.name.local);
             if let Some(id) = node.attr(pageframe_dom::local_name!("id")) {
-                write!(out, " #{id}").unwrap();
+                let _ = write!(out, " #{id}");
             }
             if let Some(class) = node.attr(pageframe_dom::local_name!("class")) {
                 for class in class.split_ascii_whitespace() {
-                    write!(out, " .{class}").unwrap();
+                    let _ = write!(out, " .{class}");
                 }
             }
-            writeln!(out, ">{geometry}").unwrap();
+            let _ = writeln!(out, ">{geometry}");
         }
     }
 
-    for child_id in node.children.iter() {
+    for child_id in &node.children {
         if let Some(child) = doc.get_node(*child_id) {
             write_node(out, doc, child, depth + 1);
         }
     }
 }
 
-fn truncate(s: &str, max_chars: usize) -> &str {
-    match s.char_indices().nth(max_chars) {
-        Some((idx, _)) => &s[..idx],
-        None => s,
+fn truncate(text: &str, max_chars: usize) -> &str {
+    match text.char_indices().nth(max_chars) {
+        Some((idx, _)) => &text[..idx],
+        None => text,
     }
 }

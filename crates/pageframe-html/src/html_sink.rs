@@ -27,12 +27,7 @@ fn html5ever_to_pageframe_attr(attr: html5ever::Attribute) -> Attribute {
 pub struct HtmlProvider;
 
 impl HtmlParserProvider for HtmlProvider {
-    fn parse_inner_html<'m2, 'doc2>(
-        &self,
-        mutr: &'m2 mut DocumentMutator<'doc2>,
-        element_id: NodeId,
-        html: &str,
-    ) {
+    fn parse_inner_html(&self, mutr: &mut DocumentMutator<'_>, element_id: NodeId, html: &str) {
         DocumentHtmlParser::parse_inner_html_into_mutator(mutr, element_id, html);
     }
 
@@ -58,7 +53,7 @@ pub struct DocumentHtmlParser<'m, 'doc> {
 
 impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
     #[track_caller]
-    /// Get a mutable borrow of the DocumentMutator
+    /// Get a mutable borrow of the `DocumentMutator`
     fn mutr(&self) -> RefMut<'_, &'m mut DocumentMutator<'doc>> {
         self.document_mutator.borrow_mut()
     }
@@ -88,12 +83,12 @@ impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
             || rest[..tag_end].contains("xmlns='http://www.w3.org/1999/xhtml'")
     }
 
-    pub fn parse_into_mutator<'a, 'd>(mutr: &'a mut DocumentMutator<'d>, html: &str) {
+    pub fn parse_into_mutator(mutr: &mut DocumentMutator<'_>, html: &str) {
         let is_xhtml_doc = html.starts_with("<?xml")
-            || html.starts_with("<!DOCTYPE") && {
-                let first_line = html.lines().next().unwrap();
-                first_line.contains("XHTML") || first_line.contains("xhtml")
-            }
+            || (html.starts_with("<!DOCTYPE")
+                && html.lines().next().is_some_and(|first_line| {
+                    first_line.contains("XHTML") || first_line.contains("xhtml")
+                }))
             || Self::root_element_has_xhtml_namespace(html);
 
         if is_xhtml_doc {
@@ -115,7 +110,7 @@ impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
             html5ever::parse_document(sink, opts)
                 .from_utf8()
                 .read_from(&mut html.as_bytes())
-                .unwrap();
+                .expect("in-memory HTML slice read is infallible");
         }
     }
 
@@ -126,17 +121,17 @@ impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
     /// `<!DOCTYPE html>` doctype). Callers which know the document is XHTML from out-of-band
     /// information (a `Content-Type` header or an `.xht`/`.xhtml` file extension) should use
     /// this method instead.
-    pub fn parse_xml_into_mutator<'a, 'd>(mutr: &'a mut DocumentMutator<'d>, xml: &str) {
+    pub fn parse_xml_into_mutator(mutr: &mut DocumentMutator<'_>, xml: &str) {
         let mut sink = DocumentHtmlParser::new(mutr);
         sink.is_xml = true;
-        xml5ever::driver::parse_document(sink, Default::default())
+        xml5ever::driver::parse_document(sink, xml5ever::driver::XmlParseOpts::default())
             .from_utf8()
             .read_from(&mut xml.as_bytes())
-            .unwrap();
+            .expect("in-memory XML slice read is infallible");
     }
 
-    pub fn parse_inner_html_into_mutator<'a, 'd>(
-        mutr: &'a mut DocumentMutator<'d>,
+    pub fn parse_inner_html_into_mutator(
+        mutr: &mut DocumentMutator<'_>,
         element_id: NodeId,
         html: &str,
     ) {
@@ -155,19 +150,21 @@ impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
         html5ever::driver::parse_fragment_for_element(sink, opts, element_id, false, None)
             .from_utf8()
             .read_from(&mut html.as_bytes())
-            .unwrap();
+            .expect("in-memory HTML fragment slice read is infallible");
 
         // html5ever creates a new fragment root node under the document node and parses the nodes into that fragment root.
         // So here we move the children of the fragment root to element_id and then drop the fragment root.
         let document_id = mutr.doc.root_node().id;
-        let fragment_root_id = mutr.last_child_id(document_id).unwrap();
+        let fragment_root_id = mutr
+            .last_child_id(document_id)
+            .expect("html5ever fragment parse creates a fragment root under the document");
         let child_ids = mutr.child_ids(fragment_root_id);
         mutr.append_children(element_id, &child_ids);
         mutr.remove_and_drop_node(fragment_root_id);
     }
 }
 
-impl<'m, 'doc> TreeSink for DocumentHtmlParser<'m, 'doc> {
+impl TreeSink for DocumentHtmlParser<'_, '_> {
     type Output = ();
 
     // we use the ID of the nodes in the tree as the handle
@@ -258,7 +255,7 @@ impl<'m, 'doc> TreeSink for DocumentHtmlParser<'m, 'doc> {
                         .insert_nodes_before(*sibling_id, &[new_child_id]);
                 }
             }
-        };
+        }
     }
 
     fn append_based_on_parent_node(
@@ -322,13 +319,13 @@ fn parses_some_html() {
     let mut mutr = doc.mutate();
     let sink = DocumentHtmlParser::new(&mut mutr);
 
-    html5ever::parse_document(sink, Default::default())
+    html5ever::parse_document(sink, ParseOpts::default())
         .from_utf8()
         .read_from(&mut html.as_bytes())
-        .unwrap();
+        .expect("in-memory HTML slice read is infallible");
 
     drop(mutr);
-    doc.print_tree()
+    doc.print_tree();
 
     // Now our tree should have some nodes in it
 }

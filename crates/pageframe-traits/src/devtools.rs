@@ -25,12 +25,12 @@ pub struct DevtoolSettings {
 impl DevtoolSettings {
     /// Toggle the [`show_layout`](Self::show_layout) setting
     pub fn toggle_show_layout(&mut self) {
-        self.show_layout = !self.show_layout
+        self.show_layout = !self.show_layout;
     }
 
     /// Toggle the [`highlight_hover`](Self::highlight_hover) setting
     pub fn toggle_highlight_hover(&mut self) {
-        self.highlight_hover = !self.highlight_hover
+        self.highlight_hover = !self.highlight_hover;
     }
 }
 
@@ -45,6 +45,7 @@ pub enum MutationRecord {
 
 /// `node_id` was inserted into the child list of `parent_id`
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::struct_field_names, reason = "public DOM mutation API fields")]
 pub struct NodeInserted {
     pub parent_id: NodeId,
     pub node_id: NodeId,

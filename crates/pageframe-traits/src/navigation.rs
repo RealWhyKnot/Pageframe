@@ -36,6 +36,7 @@ pub struct NavigationOptions {
 }
 
 impl NavigationOptions {
+    #[must_use]
     pub fn new(url: Url, content_type: Option<String>, source_document: usize) -> Self {
         Self {
             url,
@@ -45,11 +46,13 @@ impl NavigationOptions {
             document_resource: Body::Empty,
         }
     }
+    #[must_use]
     pub fn set_document_resource(mut self, document_resource: Body) -> Self {
         self.document_resource = document_resource;
         self
     }
 
+    #[must_use]
     pub fn set_method(mut self, method: Method) -> Self {
         self.method = method;
         self

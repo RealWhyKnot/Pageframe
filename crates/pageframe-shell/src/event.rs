@@ -78,19 +78,20 @@ pub enum PageframeShellEvent {
 }
 impl PageframeShellEvent {
     pub fn embedder_event<T: Any + Send + Sync>(value: T) -> Self {
-        let boxed = Arc::new(value) as Arc<dyn Any + Send + Sync>;
+        let boxed: Arc<dyn Any + Send + Sync> = Arc::new(value);
         Self::Embedder(boxed)
     }
 }
 
 #[derive(Clone)]
 pub struct PageframeShellProxy(Arc<PageframeShellProxyInner>);
-pub struct PageframeShellProxyInner {
+pub(crate) struct PageframeShellProxyInner {
     winit_proxy: EventLoopProxy,
     sender: Sender<PageframeShellEvent>,
 }
 
 impl PageframeShellProxy {
+    #[must_use]
     pub fn new(winit_proxy: EventLoopProxy) -> (Self, Receiver<PageframeShellEvent>) {
         let (sender, receiver) = channel();
         let proxy = Self(Arc::new(PageframeShellProxyInner {
@@ -114,16 +115,16 @@ impl PageframeShellProxy {
 
 impl NetWaker for PageframeShellProxy {
     fn wake(&self, client_id: usize) {
-        self.send_event_impl(PageframeShellEvent::RequestRedraw { doc_id: client_id })
+        self.send_event_impl(PageframeShellEvent::RequestRedraw { doc_id: client_id });
     }
 }
 
 /// Create a waker that will send a poll event to the event loop.
 ///
-/// This lets the VirtualDom "come up for air" and process events while the main thread is blocked by the WebView.
+/// This lets the `VirtualDom` "come up for air" and process events while the main thread is blocked by the `WebView`.
 ///
 /// All other IO lives in the Tokio runtime,
-pub fn create_waker(proxy: &PageframeShellProxy, id: WindowId) -> std::task::Waker {
+pub(crate) fn create_waker(proxy: &PageframeShellProxy, id: WindowId) -> std::task::Waker {
     struct DomHandle {
         proxy: PageframeShellProxy,
         id: WindowId,
@@ -133,10 +134,10 @@ pub fn create_waker(proxy: &PageframeShellProxy, id: WindowId) -> std::task::Wak
             let event = PageframeShellEvent::Poll {
                 window_id: arc_self.id,
             };
-            arc_self.proxy.send_event(event)
+            arc_self.proxy.send_event(event);
         }
     }
 
     let proxy = proxy.clone();
-    futures_util::task::waker(Arc::new(DomHandle { id, proxy }))
+    futures_util::task::waker(Arc::new(DomHandle { proxy, id }))
 }

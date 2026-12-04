@@ -4,10 +4,10 @@
 
 //! Cross-platform [AccessKit](github.com/AccessKit/accesskit) adapter similar to [accesskit_winit](https://docs.rs/accesskit_winit), but without depending on Winit.
 //! This allows this crate to be used with any version of Winit without needing a version of crate that matches the version of Winit
-//! that you are using (this is particularly helpful for beta or git versions of Winit that don't usually get an accesskit_winit release).
+//! that you are using (this is particularly helpful for beta or git versions of Winit that don't usually get an `accesskit_winit` release).
 //!
-//! **WARNING:** The AccessKit developers [have noted](https://github.com/AccessKit/accesskit/pull/656#issuecomment-3706315306) that the approaches used by both this crates and accesskit_winit may not be the
-//! optimal way to implement AccessKit, so use this crate at your own risk. But if you would otherwise be using accesskit_winit then
+//! **WARNING:** The AccessKit developers [have noted](https://github.com/AccessKit/accesskit/pull/656#issuecomment-3706315306) that the approaches used by both this crates and `accesskit_winit` may not be the
+//! optimal way to implement AccessKit, so use this crate at your own risk. But if you would otherwise be using `accesskit_winit` then
 //! this crate has no additional caveats (except that it requires little bit of extra boilerplate code.)
 //!
 //! ## Example usage

@@ -6,12 +6,12 @@ use accesskit::{ActionHandler, ActivationHandler, DeactivationHandler, Rect, Tre
 use accesskit_unix::Adapter as UnixAdapter;
 use raw_window_handle::RawWindowHandle;
 
-pub struct Adapter {
+pub(crate) struct Adapter {
     adapter: UnixAdapter,
 }
 
 impl Adapter {
-    pub fn new(
+    pub(crate) fn new(
         _window_handle: RawWindowHandle,
         activation_handler: impl 'static + ActivationHandler + Send,
         action_handler: impl 'static + ActionHandler + Send,
@@ -25,7 +25,7 @@ impl Adapter {
         self.adapter.set_root_window_bounds(outer, inner);
     }
 
-    pub fn update_if_active(&mut self, updater: impl FnOnce() -> TreeUpdate) {
+    pub(crate) fn update_if_active(&mut self, updater: impl FnOnce() -> TreeUpdate) {
         self.adapter.update_if_active(updater);
     }
 
@@ -33,11 +33,11 @@ impl Adapter {
         self.adapter.update_window_focus_state(is_focused);
     }
 
-    pub fn set_focus(&mut self, is_focused: bool) {
+    pub(crate) fn set_focus(&mut self, is_focused: bool) {
         self.update_window_focus_state(is_focused);
     }
 
-    pub fn set_window_bounds(&mut self, outer_bounds: Rect, inner_bounds: Rect) {
-        self.set_root_window_bounds(outer_bounds, inner_bounds)
+    pub(crate) fn set_window_bounds(&mut self, outer_bounds: Rect, inner_bounds: Rect) {
+        self.set_root_window_bounds(outer_bounds, inner_bounds);
     }
 }

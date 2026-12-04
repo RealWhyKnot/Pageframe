@@ -4,7 +4,7 @@
 
 // Based loosely on winit's src/platform_impl/mod.rs.
 
-pub use self::platform::*;
+pub(crate) use self::platform::*;
 
 #[cfg(target_os = "windows")]
 #[path = "windows.rs"]

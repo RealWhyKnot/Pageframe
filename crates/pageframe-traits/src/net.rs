@@ -30,7 +30,7 @@ pub trait NetProvider: Send + Sync + 'static {
 }
 
 /// A type that parses raw bytes from a network request into a Data and then calls
-/// the NetCallack with the result.
+/// the `NetCallack` with the result.
 pub trait NetHandler: Send + Sync + 'static {
     fn bytes(self: Box<Self>, resolved_url: String, bytes: Bytes);
 
@@ -46,7 +46,7 @@ pub trait NetWaker: Send + Sync + 'static {
 
 impl<F: Fn(usize) + Send + Sync + 'static> NetWaker for F {
     fn wake(&self, doc_id: usize) {
-        self(doc_id)
+        self(doc_id);
     }
 }
 
@@ -63,6 +63,7 @@ pub struct Request {
 }
 impl Request {
     /// A get request to the specified Url and an empty body
+    #[must_use]
     pub fn get(url: Url) -> Self {
         Self {
             url,
@@ -74,6 +75,7 @@ impl Request {
         }
     }
 
+    #[must_use]
     pub fn signal(mut self, signal: AbortSignal) -> Self {
         self.signal = Some(signal);
         self
@@ -91,7 +93,8 @@ pub enum Body {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct FormData(pub Vec<Entry>);
 impl FormData {
-    /// Creates a new empty FormData
+    /// Creates a new empty `FormData`
+    #[must_use]
     pub fn new() -> Self {
         FormData(Vec::new())
     }
@@ -130,8 +133,10 @@ impl Serialize for Entry {
         let mut serializer = serializer.serialize_tuple(2)?;
         serializer.serialize_element(&self.name)?;
         match &self.value {
-            EntryValue::String(s) => serializer.serialize_element(s)?,
-            EntryValue::File(p) => serializer.serialize_element(p.to_str().unwrap_or_default())?,
+            EntryValue::String(text) => serializer.serialize_element(text)?,
+            EntryValue::File(path) => {
+                serializer.serialize_element(path.to_str().unwrap_or_default())?;
+            }
             EntryValue::EmptyFile => serializer.serialize_element("")?,
         }
         serializer.end()
@@ -147,8 +152,8 @@ pub enum EntryValue {
 impl AsRef<str> for EntryValue {
     fn as_ref(&self) -> &str {
         match self {
-            EntryValue::String(s) => s,
-            EntryValue::File(p) => p.to_str().unwrap_or_default(),
+            EntryValue::String(text) => text,
+            EntryValue::File(path) => path.to_str().unwrap_or_default(),
             EntryValue::EmptyFile => "",
         }
     }
@@ -165,7 +170,7 @@ impl From<PathBuf> for EntryValue {
     }
 }
 
-/// A default noop NetProvider
+/// A default noop `NetProvider`
 #[derive(Default)]
 pub struct DummyNetProvider;
 impl NetProvider for DummyNetProvider {
@@ -175,7 +180,7 @@ impl NetProvider for DummyNetProvider {
     }
 }
 
-/// The AbortController interface represents a controller object that
+/// The `AbortController` interface represents a controller object that
 /// allows you to abort one or more Web requests as and when desired.
 ///
 /// <https://developer.mozilla.org/en-US/docs/Web/API/AbortController>
@@ -185,7 +190,7 @@ pub struct AbortController {
 }
 
 impl AbortController {
-    /// The abort() method of the AbortController interface aborts
+    /// The `abort()` method of the `AbortController` interface aborts
     /// an asynchronous operation before it has completed.
     /// This is able to abort fetch requests.
     ///
@@ -195,9 +200,9 @@ impl AbortController {
     }
 }
 
-/// The AbortSignal interface represents a signal object that allows you to
+/// The `AbortSignal` interface represents a signal object that allows you to
 /// communicate with an asynchronous operation (such as a fetch request) and
-/// abort it if required via an AbortController object.
+/// abort it if required via an `AbortController` object.
 ///
 /// <https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal>
 #[derive(Debug, Default, Clone)]
@@ -209,6 +214,7 @@ impl AbortSignal {
     /// aborted (true) or not (false).
     ///
     /// <https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal/aborted>
+    #[must_use]
     pub fn aborted(&self) -> bool {
         self.0.load(Ordering::SeqCst)
     }

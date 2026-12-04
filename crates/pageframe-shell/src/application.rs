@@ -43,18 +43,20 @@ fn document_contains_id(doc: &pageframe_dom::BaseDocument, doc_id: usize) -> boo
 }
 
 impl<Rend: WindowRenderer + 'static> PageframeApplication<Rend> {
+    #[must_use]
     pub fn new(proxy: PageframeShellProxy, event_queue: Receiver<PageframeShellEvent>) -> Self {
-        #[allow(unused_mut)]
-        let mut app = PageframeApplication {
+        let app = PageframeApplication {
             windows: HashMap::new(),
             pending_windows: Vec::new(),
             proxy,
             event_queue,
             pending_clipboard: HashMap::new(),
             #[cfg(feature = "devtools")]
-            devtools: Default::default(),
+            devtools: crate::devtools::DevtoolsState::default(),
         };
 
+        #[cfg(feature = "devtools")]
+        let mut app = app;
         #[cfg(feature = "devtools")]
         app.start_cdp_server_from_env();
 
@@ -68,7 +70,7 @@ impl<Rend: WindowRenderer + 'static> PageframeApplication<Rend> {
     fn window_mut_by_doc_id(&mut self, doc_id: usize) -> Option<&mut View<Rend>> {
         self.windows
             .values_mut()
-            .find(|w| document_contains_id(&w.doc.inner(), doc_id))
+            .find(|view| document_contains_id(&view.doc.inner(), doc_id))
     }
 
     pub fn handle_pageframe_shell_event(
@@ -81,9 +83,11 @@ impl<Rend: WindowRenderer + 'static> PageframeApplication<Rend> {
                 let data = DataTransferSendBuilder::new(text)
                     .with_type(TypeHint::Plaintext, |text, _| Some(text.clone()))
                     .build();
-                if let Err(_error) = event_loop.set_clipboard(data) {
+                if let Err(error) = event_loop.set_clipboard(data) {
                     #[cfg(feature = "tracing")]
-                    tracing::error!("Failed to set clipboard: {_error}");
+                    tracing::error!("Failed to set clipboard: {error}");
+                    #[cfg(not(feature = "tracing"))]
+                    let _ = error;
                 }
             }
             PageframeShellEvent::RequestClipboardText { window_id } => {
@@ -96,7 +100,7 @@ impl<Rend: WindowRenderer + 'static> PageframeApplication<Rend> {
             PageframeShellEvent::Poll { window_id } => {
                 if let Some(window) = self.windows.get_mut(&window_id) {
                     window.poll();
-                };
+                }
             }
             PageframeShellEvent::CloseWindow { window_id } => {
                 // Drop window before exiting event loop

@@ -47,7 +47,7 @@ pub(crate) fn winit_key_event_to_pageframe(
 ) -> PageframeKeyEvent {
     PageframeKeyEvent {
         key: winit_key_to_kbt_key(&event.logical_key),
-        code: winit_physical_key_to_kbt_code(&event.physical_key),
+        code: winit_physical_key_to_kbt_code(event.physical_key),
         modifiers: winit_modifiers_to_kbt_modifiers(mods),
         location: event.location,
         is_auto_repeating: event.repeat,
@@ -62,14 +62,14 @@ pub(crate) fn winit_key_event_to_pageframe(
 
 pub(crate) fn pointer_source_to_pageframe(source: &PointerSource) -> PageframePointerId {
     match source {
-        PointerSource::Mouse => PageframePointerId::Mouse,
-        PointerSource::Touch { finger_id, .. } => {
-            PageframePointerId::Finger(finger_id.into_raw() as u64)
-        }
+        // TODO: Unknown events
+        PointerSource::Mouse | PointerSource::Unknown => PageframePointerId::Mouse,
+        PointerSource::Touch { finger_id, .. } => PageframePointerId::Finger(
+            u64::try_from(finger_id.into_raw()).expect("finger id fits in u64"),
+        ),
 
-        // TODO: TabletTool and Unknown events
+        // TODO: TabletTool events
         PointerSource::TabletTool { .. } => PageframePointerId::Pen,
-        PointerSource::Unknown => PageframePointerId::Mouse,
         _ => {
             #[cfg(feature = "tracing")]
             tracing::error!("unsupported PointerSource variant: {source:?}");
@@ -80,12 +80,14 @@ pub(crate) fn pointer_source_to_pageframe(source: &PointerSource) -> PageframePo
 
 pub(crate) fn pointer_kind_to_pageframe(kind: &PointerKind) -> PageframePointerId {
     match kind {
-        PointerKind::Mouse => PageframePointerId::Mouse,
-        PointerKind::Touch(finger_id) => PageframePointerId::Finger(finger_id.into_raw() as u64),
+        // TODO: Unknown events
+        PointerKind::Mouse | PointerKind::Unknown => PageframePointerId::Mouse,
+        PointerKind::Touch(finger_id) => PageframePointerId::Finger(
+            u64::try_from(finger_id.into_raw()).expect("finger id fits in u64"),
+        ),
 
-        // TODO: TabletTool and Unknown events
+        // TODO: TabletTool events
         PointerKind::TabletTool(_) => PageframePointerId::Pen,
-        PointerKind::Unknown => PageframePointerId::Mouse,
         _ => {
             #[cfg(feature = "tracing")]
             tracing::error!("unsupported PointerKind variant: {kind:?}");
@@ -96,14 +98,12 @@ pub(crate) fn pointer_kind_to_pageframe(kind: &PointerKind) -> PageframePointerI
 
 pub(crate) fn button_source_to_pageframe(source: &ButtonSource) -> PageframePointerId {
     match source {
-        ButtonSource::Mouse(_) => PageframePointerId::Mouse,
-        ButtonSource::TabletTool { .. } => PageframePointerId::Pen,
-        ButtonSource::Touch { finger_id, .. } => {
-            PageframePointerId::Finger(finger_id.into_raw() as u64)
-        }
-
         // TODO: Unknown events
-        ButtonSource::Unknown(_) => PageframePointerId::Mouse,
+        ButtonSource::Mouse(_) | ButtonSource::Unknown(_) => PageframePointerId::Mouse,
+        ButtonSource::TabletTool { .. } => PageframePointerId::Pen,
+        ButtonSource::Touch { finger_id, .. } => PageframePointerId::Finger(
+            u64::try_from(finger_id.into_raw()).expect("finger id fits in u64"),
+        ),
         _ => {
             #[cfg(feature = "tracing")]
             tracing::error!("unsupported ButtonSource variant: {source:?}");
@@ -114,23 +114,19 @@ pub(crate) fn button_source_to_pageframe(source: &ButtonSource) -> PageframePoin
 
 pub(crate) fn pointer_source_to_pageframe_details(source: &PointerSource) -> PointerDetails {
     match source {
-        PointerSource::Mouse => PointerDetails::default(),
-        PointerSource::Unknown => PointerDetails::default(),
+        PointerSource::Mouse | PointerSource::Unknown => PointerDetails::default(),
         PointerSource::Touch { force, .. } => PointerDetails {
-            pressure: force.map(|force| force.normalized(None)).unwrap_or(0.0),
+            pressure: force.map_or(0.0, |force| force.normalized(None)),
             ..PointerDetails::default()
         },
         PointerSource::TabletTool { data, .. } => PointerDetails {
-            pressure: data
-                .force
-                .map(|force| force.normalized(data.angle))
-                .unwrap_or(0.0),
+            pressure: data.force.map_or(0.0, |force| force.normalized(data.angle)),
             tangential_pressure: data.tangential_force.unwrap_or(0.0),
-            tilt_x: data.tilt.map(|tilt| tilt.x).unwrap_or(0),
-            tilt_y: data.tilt.map(|tilt| tilt.y).unwrap_or(0),
+            tilt_x: data.tilt.map_or(0, |tilt| tilt.x),
+            tilt_y: data.tilt.map_or(0, |tilt| tilt.y),
             twist: data.twist.unwrap_or(0),
-            altitude: data.angle.map(|angle| angle.altitude).unwrap_or(0.0),
-            azimuth: data.angle.map(|angle| angle.azimuth).unwrap_or(0.0),
+            altitude: data.angle.map_or(0.0, |angle| angle.altitude),
+            azimuth: data.angle.map_or(0.0, |angle| angle.azimuth),
         },
         _ => {
             #[cfg(feature = "tracing")]
@@ -157,9 +153,9 @@ pub(crate) fn winit_modifiers_to_kbt_modifiers(winit_modifiers: WinitModifiers) 
     modifiers
 }
 
-pub(crate) fn winit_physical_key_to_kbt_code(physical_key: &WinitPhysicalKey) -> Code {
+pub(crate) fn winit_physical_key_to_kbt_code(physical_key: WinitPhysicalKey) -> Code {
     match physical_key {
-        WinitPhysicalKey::Code(code) => *code,
+        WinitPhysicalKey::Code(code) => code,
         WinitPhysicalKey::Unidentified(_) => Code::Unidentified,
     }
 }
@@ -167,7 +163,7 @@ pub(crate) fn winit_physical_key_to_kbt_code(physical_key: &WinitPhysicalKey) ->
 pub(crate) fn winit_key_to_kbt_key(winit_key: &WinitKey) -> Key {
     match winit_key {
         WinitKey::Named(named_key) => Key::Named(*named_key),
-        WinitKey::Character(c) => Key::Character(c.to_string()),
+        WinitKey::Character(ch) => Key::Character(ch.to_string()),
         WinitKey::Unidentified(_) => Key::Named(NamedKey::Unidentified),
         WinitKey::Dead(_) => Key::Named(NamedKey::Dead),
     }

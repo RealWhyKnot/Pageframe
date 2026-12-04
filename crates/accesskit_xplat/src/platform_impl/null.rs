@@ -9,22 +9,34 @@ use android_activity::AndroidApp;
 #[cfg(not(target_os = "android"))]
 use raw_window_handle::RawWindowHandle;
 
-pub struct Adapter;
+pub(crate) struct Adapter;
 
 impl Adapter {
-    pub fn new(
+    pub(crate) fn new(
         #[cfg(target_os = "android")] _android_app: &AndroidApp,
         #[cfg(not(target_os = "android"))] _window_handle: RawWindowHandle,
         _activation_handler: impl 'static + ActivationHandler,
         _action_handler: impl 'static + ActionHandler,
         _deactivation_handler: impl 'static + DeactivationHandler,
     ) -> Self {
-        Self {}
+        Self
     }
 
-    pub fn update_if_active(&mut self, _updater: impl FnOnce() -> TreeUpdate) {}
+    #[expect(
+        clippy::unused_self,
+        reason = "no-op adapter matches cross-platform Adapter API"
+    )]
+    pub(crate) fn update_if_active(&mut self, _updater: impl FnOnce() -> TreeUpdate) {}
 
-    pub fn set_focus(&mut self, _is_focused: bool) {}
+    #[expect(
+        clippy::unused_self,
+        reason = "no-op adapter matches cross-platform Adapter API"
+    )]
+    pub(crate) fn set_focus(&mut self, _is_focused: bool) {}
 
-    pub fn set_window_bounds(&mut self, _outer_bounds: Rect, _inner_bounds: Rect) {}
+    #[expect(
+        clippy::unused_self,
+        reason = "no-op adapter matches cross-platform Adapter API"
+    )]
+    pub(crate) fn set_window_bounds(&mut self, _outer_bounds: Rect, _inner_bounds: Rect) {}
 }

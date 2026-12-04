@@ -6,20 +6,22 @@ use accesskit::{ActionHandler, ActivationHandler, DeactivationHandler, Rect, Tre
 use accesskit_windows::{HWND, SubclassingAdapter};
 use raw_window_handle::RawWindowHandle;
 
-pub struct Adapter {
+pub(crate) struct Adapter {
     adapter: SubclassingAdapter,
 }
 
 impl Adapter {
-    pub fn new(
+    pub(crate) fn new(
         window_handle: RawWindowHandle,
         activation_handler: impl 'static + ActivationHandler,
         action_handler: impl 'static + ActionHandler + Send,
         _deactivation_handler: impl 'static + DeactivationHandler,
     ) -> Self {
         let hwnd = match window_handle {
-            RawWindowHandle::Win32(handle) => handle.hwnd.get() as *mut _,
-            RawWindowHandle::WinRt(_) => unimplemented!(),
+            RawWindowHandle::Win32(handle) => {
+                std::ptr::without_provenance_mut(handle.hwnd.get().cast_unsigned())
+            }
+            RawWindowHandle::WinRt(_) => panic!("WinRt window handles are not supported"),
             _ => unreachable!(),
         };
 
@@ -27,13 +29,21 @@ impl Adapter {
         Self { adapter }
     }
 
-    pub fn update_if_active(&mut self, updater: impl FnOnce() -> TreeUpdate) {
+    pub(crate) fn update_if_active(&mut self, updater: impl FnOnce() -> TreeUpdate) {
         if let Some(events) = self.adapter.update_if_active(updater) {
             events.raise();
         }
     }
 
-    pub fn set_focus(&mut self, _is_focused: bool) {}
+    #[expect(
+        clippy::unused_self,
+        reason = "no-op on Windows; matches cross-platform Adapter API"
+    )]
+    pub(crate) fn set_focus(&mut self, _is_focused: bool) {}
 
-    pub fn set_window_bounds(&mut self, _outer_bounds: Rect, _inner_bounds: Rect) {}
+    #[expect(
+        clippy::unused_self,
+        reason = "no-op on Windows; matches cross-platform Adapter API"
+    )]
+    pub(crate) fn set_window_bounds(&mut self, _outer_bounds: Rect, _inner_bounds: Rect) {}
 }

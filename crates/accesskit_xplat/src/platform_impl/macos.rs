@@ -6,12 +6,12 @@ use accesskit::{ActionHandler, ActivationHandler, DeactivationHandler, Rect, Tre
 use accesskit_macos::SubclassingAdapter;
 use raw_window_handle::RawWindowHandle;
 
-pub struct Adapter {
+pub(crate) struct Adapter {
     adapter: SubclassingAdapter,
 }
 
 impl Adapter {
-    pub fn new(
+    pub(crate) fn new(
         window_handle: RawWindowHandle,
         activation_handler: impl 'static + ActivationHandler,
         action_handler: impl 'static + ActionHandler,
@@ -19,25 +19,30 @@ impl Adapter {
     ) -> Self {
         let view = match window_handle {
             RawWindowHandle::AppKit(handle) => handle.ns_view.as_ptr(),
-            RawWindowHandle::UiKit(_) => unimplemented!(),
+            RawWindowHandle::UiKit(_) => panic!("UiKit window handles are not supported"),
             _ => unreachable!(),
         };
 
+        // SAFETY: `window_handle` is a valid AppKit `NSView` handle owned by the caller's window.
         let adapter = unsafe { SubclassingAdapter::new(view, activation_handler, action_handler) };
         Self { adapter }
     }
 
-    pub fn update_if_active(&mut self, updater: impl FnOnce() -> TreeUpdate) {
+    pub(crate) fn update_if_active(&mut self, updater: impl FnOnce() -> TreeUpdate) {
         if let Some(events) = self.adapter.update_if_active(updater) {
             events.raise();
         }
     }
 
-    pub fn set_focus(&mut self, is_focused: bool) {
+    pub(crate) fn set_focus(&mut self, is_focused: bool) {
         if let Some(events) = self.adapter.update_view_focus_state(is_focused) {
             events.raise();
         }
     }
 
-    pub fn set_window_bounds(&mut self, _outer_bounds: Rect, _inner_bounds: Rect) {}
+    #[expect(
+        clippy::unused_self,
+        reason = "no-op on macOS; matches cross-platform Adapter API"
+    )]
+    pub(crate) fn set_window_bounds(&mut self, _outer_bounds: Rect, _inner_bounds: Rect) {}
 }

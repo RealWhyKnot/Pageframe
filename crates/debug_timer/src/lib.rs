@@ -11,19 +11,20 @@ mod real_debug_timer {
         recorded_times: Vec<(&'static str, Instant)>,
     }
 
-    fn value_and_units(duration: Duration) -> (f32, &'static str) {
+    fn value_and_units(duration: Duration) -> (f64, &'static str) {
         if duration < MICROSECOND {
-            (duration.subsec_nanos() as f32, "ns")
+            (f64::from(duration.subsec_nanos()), "ns")
         } else if duration < MILLISECOND {
-            (duration.subsec_nanos() as f32 / 1000.0, "us")
+            (f64::from(duration.subsec_nanos()) / 1000.0, "us")
         } else if duration < SECOND {
-            (duration.subsec_micros() as f32 / 1000.0, "ms")
+            (f64::from(duration.subsec_micros()) / 1000.0, "ms")
         } else {
-            (duration.as_millis() as f32 / 1000.0, "s")
+            (duration.as_secs_f64(), "s")
         }
     }
 
     impl DebugTimer {
+        #[must_use]
         pub fn init() -> Self {
             Self {
                 recorded_times: vec![("start", Instant::now())],
@@ -40,9 +41,11 @@ mod real_debug_timer {
 
             let mut out = stdout().lock();
             if overall_val < 10.0 {
-                write!(out, "{message}{overall_val:.1}{overall_unit} (").unwrap();
+                write!(out, "{message}{overall_val:.1}{overall_unit} (")
+                    .expect("failed to write debug timings to stdout");
             } else {
-                write!(out, "{message}{overall_val:.0}{overall_unit} (").unwrap();
+                write!(out, "{message}{overall_val:.0}{overall_unit} (")
+                    .expect("failed to write debug timings to stdout");
             }
 
             for (idx, times) in self.recorded_times.windows(2).enumerate() {
@@ -50,19 +53,21 @@ mod real_debug_timer {
                 let current = times[1];
 
                 if idx != 0 {
-                    write!(out, ", ").unwrap();
+                    write!(out, ", ").expect("failed to write debug timings to stdout");
                 }
 
                 let duration = current.1.duration_since(last.1);
 
                 let (val, unit) = value_and_units(duration);
                 if val < 10.0 {
-                    write!(out, "{}: {val:.1}{unit}", current.0).unwrap();
+                    write!(out, "{}: {val:.1}{unit}", current.0)
+                        .expect("failed to write debug timings to stdout");
                 } else {
-                    write!(out, "{}: {val:.0}{unit}", current.0).unwrap();
+                    write!(out, "{}: {val:.0}{unit}", current.0)
+                        .expect("failed to write debug timings to stdout");
                 }
             }
-            writeln!(out, ")").unwrap();
+            writeln!(out, ")").expect("failed to write debug timings to stdout");
         }
     }
 }
@@ -70,13 +75,22 @@ mod real_debug_timer {
 mod dummy_debug_timer {
     pub struct DebugTimer;
     impl DebugTimer {
-        #[inline(always)]
+        #[inline]
+        #[must_use]
         pub fn init() -> Self {
             Self
         }
-        #[inline(always)]
+        #[inline]
+        #[expect(
+            clippy::unused_self,
+            reason = "no-op stub matches enabled DebugTimer API"
+        )]
         pub fn record_time(&mut self, _message: &'static str) {}
-        #[inline(always)]
+        #[inline]
+        #[expect(
+            clippy::unused_self,
+            reason = "no-op stub matches enabled DebugTimer API"
+        )]
         pub fn print_times(&self, _message: &str) {}
     }
 }

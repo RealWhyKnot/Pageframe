@@ -42,7 +42,7 @@ impl HarnessOptions {
             )),
             base_url: self.base_url,
             net_provider: self.net_provider,
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             ..Default::default()
         }
     }
@@ -56,10 +56,12 @@ pub struct Harness<D: Document = HtmlDocument> {
 
 impl Harness<HtmlDocument> {
     /// Parse `html` into a document with default options (800x600 viewport, scale 1, light mode)
+    #[must_use]
     pub fn from_html(html: &str) -> Self {
         Self::from_html_with(html, HarnessOptions::default())
     }
 
+    #[must_use]
     pub fn from_html_with(html: &str, options: HarnessOptions) -> Self {
         let doc = HtmlDocument::from_html(html, options.into_config());
         let mut harness = Self::wrap(doc);
@@ -142,7 +144,7 @@ impl<D: Document> Harness<D> {
         }
 
         let handler = RecordingHandler::default();
-        let recorded = handler.events.clone();
+        let recorded = Rc::clone(&handler.events);
         let mut doc = self.doc.inner_mut();
         let mut driver = EventDriver::new(&mut *doc, handler);
         for event in events {

@@ -19,9 +19,9 @@ pub trait ShellProvider: Send + Sync + 'static {
     fn set_ime_enabled(&self, is_enabled: bool) {
         let _ = is_enabled;
     }
-    fn set_ime_cursor_area(&self, x: f32, y: f32, width: f32, height: f32) {
-        let _ = x;
-        let _ = y;
+    fn set_ime_cursor_area(&self, pos_x: f32, pos_y: f32, width: f32, height: f32) {
+        let _ = pos_x;
+        let _ = pos_y;
         let _ = width;
         let _ = height;
     }
@@ -100,6 +100,7 @@ impl Default for Viewport {
 }
 
 impl Viewport {
+    #[must_use]
     pub fn new(
         physical_width: u32,
         physical_height: u32,
@@ -115,16 +116,24 @@ impl Viewport {
     }
 
     /// Total scaling, computed as `hidpi_scale_factor * zoom`
+    #[must_use]
     pub fn scale(&self) -> f32 {
         self.hidpi_scale * self.zoom
     }
     /// Same as [`scale`](Self::scale) but `f64` instead of `f32`
+    #[must_use]
     pub fn scale_f64(&self) -> f64 {
-        self.scale() as f64
+        f64::from(self.scale())
     }
 
     /// The viewport size in CSS pixels (physical window size divided by the
     /// total scale factor)
+    #[must_use]
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "window pixel dimensions fit well within f32 mantissa"
+    )]
     pub fn logical_size(&self) -> (f32, f32) {
         let scale = self.scale();
         (
@@ -139,6 +148,7 @@ impl Viewport {
     }
 
     /// Get document zoom level
+    #[must_use]
     pub fn zoom(&self) -> f32 {
         self.zoom
     }

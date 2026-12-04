@@ -24,8 +24,5 @@ xml5ever = { workspace = true }
 
 tracing = { workspace = true, optional = true }
 
-[lints.rust]
-unknown_lints = "deny"
-
-[lints.clippy]
-all = { level = "deny", priority = -1 }
+[lints]
+workspace = true

@@ -17,37 +17,41 @@ pub struct EventState {
     redraw_requested: bool,
 }
 impl EventState {
-    #[inline(always)]
+    #[inline]
     pub fn prevent_default(&mut self) {
         self.cancelled = true;
     }
 
-    #[inline(always)]
+    #[inline]
     pub fn stop_propagation(&mut self) {
         self.propagation_stopped = true;
     }
 
-    #[inline(always)]
+    #[inline]
     pub fn request_redraw(&mut self) {
         self.redraw_requested = true;
     }
 
-    #[inline(always)]
+    #[inline]
+    #[must_use]
     pub fn is_cancelled(&self) -> bool {
         self.cancelled
     }
 
-    #[inline(always)]
+    #[inline]
+    #[must_use]
     pub fn propagation_is_stopped(&self) -> bool {
         self.propagation_stopped
     }
 
-    #[inline(always)]
+    #[inline]
+    #[must_use]
     pub fn redraw_is_requested(&self) -> bool {
         self.redraw_requested
     }
 
     #[inline]
+    #[must_use]
     pub fn merge(&self, other: &EventState) -> EventState {
         EventState {
             cancelled: self.cancelled | other.cancelled,
@@ -74,6 +78,7 @@ pub enum UiEvent {
     Paste(String),
 }
 impl UiEvent {
+    #[must_use]
     pub fn discriminant(&self) -> u8 {
         // SAFETY: Because `Self` is marked `repr(u8)`, its layout is a `repr(C)` `union`
         // between `repr(C)` structs, each of which has the `u8` discriminant as its first
@@ -96,6 +101,7 @@ pub struct DomEvent {
 }
 
 impl DomEvent {
+    #[must_use]
     pub fn new(target: NodeId, data: DomEventData) -> Self {
         Self {
             target,
@@ -107,6 +113,7 @@ impl DomEvent {
     }
 
     /// Returns the name of the event ("click", "mouseover", "keypress", etc)
+    #[must_use]
     pub fn name(&self) -> &'static str {
         self.data.name()
     }
@@ -159,6 +166,11 @@ pub enum DomEventKind {
     AppleStandardKeybinding,
 }
 impl DomEventKind {
+    #[must_use]
+    #[expect(
+        clippy::as_conversions,
+        reason = "fieldless repr(u8) enum discriminant"
+    )]
     pub fn discriminant(self) -> u8 {
         self as u8
     }
@@ -259,6 +271,7 @@ pub enum DomEventData {
     AppleStandardKeybinding(SmolStr),
 }
 impl DomEventData {
+    #[must_use]
     pub fn discriminant(&self) -> u8 {
         // SAFETY: Because `Self` is marked `repr(u8)`, its layout is a `repr(C)` `union`
         // between `repr(C)` structs, each of which has the `u8` discriminant as its first
@@ -269,6 +282,7 @@ impl DomEventData {
 }
 
 impl DomEventData {
+    #[must_use]
     pub fn name(&self) -> &'static str {
         match self {
             Self::PointerMove { .. } => "pointermove",
@@ -316,6 +330,7 @@ impl DomEventData {
         }
     }
 
+    #[must_use]
     pub fn kind(&self) -> DomEventKind {
         match self {
             Self::PointerMove { .. } => DomEventKind::PointerMove,
@@ -363,110 +378,102 @@ impl DomEventData {
         }
     }
 
+    #[must_use]
     pub fn cancelable(&self) -> bool {
         match self {
-            Self::PointerMove { .. } => true,
-            Self::PointerDown { .. } => true,
-            Self::PointerUp { .. } => true,
-            Self::PointerCancel { .. } => false,
-            Self::PointerEnter { .. } => false,
-            Self::PointerLeave { .. } => false,
-            Self::PointerOver { .. } => true,
-            Self::PointerOut { .. } => true,
+            Self::PointerMove { .. }
+            | Self::PointerDown { .. }
+            | Self::PointerUp { .. }
+            | Self::PointerOver { .. }
+            | Self::PointerOut { .. }
+            | Self::MouseMove { .. }
+            | Self::MouseDown { .. }
+            | Self::MouseUp { .. }
+            | Self::MouseOver { .. }
+            | Self::MouseOut { .. }
+            | Self::TouchStart { .. }
+            | Self::TouchMove { .. }
+            | Self::TouchEnd { .. }
+            | Self::Wheel { .. }
+            | Self::Click { .. }
+            | Self::ContextMenu { .. }
+            | Self::DoubleClick { .. }
+            | Self::KeyDown { .. }
+            | Self::KeyUp { .. }
+            | Self::KeyPress { .. }
+            | Self::Ime { .. }
+            | Self::AppleStandardKeybinding { .. } => true,
 
-            Self::MouseMove { .. } => true,
-            Self::MouseDown { .. } => true,
-            Self::MouseUp { .. } => true,
-            Self::MouseEnter { .. } => false,
-            Self::MouseLeave { .. } => false,
-            Self::MouseOver { .. } => true,
-            Self::MouseOut { .. } => true,
-
-            Self::TouchStart { .. } => true,
-            Self::TouchMove { .. } => true,
-            Self::TouchEnd { .. } => true,
-            Self::TouchCancel { .. } => false,
-
-            Self::Scroll { .. } => false,
-            Self::Wheel { .. } => true,
-
-            Self::Click { .. } => true,
-            Self::ContextMenu { .. } => true,
-            Self::DoubleClick { .. } => true,
-
-            Self::KeyDown { .. } => true,
-            Self::KeyUp { .. } => true,
-            Self::KeyPress { .. } => true,
-            Self::Ime { .. } => true,
-            Self::Input { .. } => false,
-            Self::Change { .. } => false,
-
-            Self::Focus { .. } => false,
-            Self::Blur { .. } => false,
-            Self::FocusIn { .. } => false,
-            Self::FocusOut { .. } => false,
-
-            Self::AppleStandardKeybinding { .. } => true,
+            Self::PointerCancel { .. }
+            | Self::PointerEnter { .. }
+            | Self::PointerLeave { .. }
+            | Self::MouseEnter { .. }
+            | Self::MouseLeave { .. }
+            | Self::TouchCancel { .. }
+            | Self::Scroll { .. }
+            | Self::Input { .. }
+            | Self::Change { .. }
+            | Self::Focus { .. }
+            | Self::Blur { .. }
+            | Self::FocusIn { .. }
+            | Self::FocusOut { .. } => false,
         }
     }
 
+    #[must_use]
     pub fn bubbles(&self) -> bool {
         match self {
-            Self::PointerMove { .. } => true,
-            Self::PointerDown { .. } => true,
-            Self::PointerUp { .. } => true,
-            Self::PointerCancel { .. } => true,
-            Self::PointerEnter { .. } => false,
-            Self::PointerLeave { .. } => false,
-            Self::PointerOver { .. } => true,
-            Self::PointerOut { .. } => true,
+            Self::PointerMove { .. }
+            | Self::PointerDown { .. }
+            | Self::PointerUp { .. }
+            | Self::PointerCancel { .. }
+            | Self::PointerOver { .. }
+            | Self::PointerOut { .. }
+            | Self::MouseMove { .. }
+            | Self::MouseDown { .. }
+            | Self::MouseUp { .. }
+            | Self::MouseOver { .. }
+            | Self::MouseOut { .. }
+            | Self::TouchStart { .. }
+            | Self::TouchMove { .. }
+            | Self::TouchEnd { .. }
+            | Self::TouchCancel { .. }
+            | Self::Wheel { .. }
+            | Self::Click { .. }
+            | Self::ContextMenu { .. }
+            | Self::DoubleClick { .. }
+            | Self::KeyDown { .. }
+            | Self::KeyUp { .. }
+            | Self::KeyPress { .. }
+            | Self::Ime { .. }
+            | Self::Input { .. }
+            | Self::Change { .. }
+            | Self::FocusIn { .. }
+            | Self::FocusOut { .. } => true,
 
-            Self::MouseMove { .. } => true,
-            Self::MouseDown { .. } => true,
-            Self::MouseUp { .. } => true,
-            Self::MouseEnter { .. } => false,
-            Self::MouseLeave { .. } => false,
-            Self::MouseOver { .. } => true,
-            Self::MouseOut { .. } => true,
-
-            Self::TouchStart { .. } => true,
-            Self::TouchMove { .. } => true,
-            Self::TouchEnd { .. } => true,
-            Self::TouchCancel { .. } => true,
-
-            Self::Scroll { .. } => false,
-            Self::Wheel { .. } => true,
-
-            Self::Click { .. } => true,
-            Self::ContextMenu { .. } => true,
-            Self::DoubleClick { .. } => true,
-
-            Self::KeyDown { .. } => true,
-            Self::KeyUp { .. } => true,
-            Self::KeyPress { .. } => true,
-            Self::Ime { .. } => true,
-            Self::Input { .. } => true,
-            Self::Change { .. } => true,
-
-            Self::Focus { .. } => false,
-            Self::Blur { .. } => false,
-            Self::FocusIn { .. } => true,
-            Self::FocusOut { .. } => true,
-
-            Self::AppleStandardKeybinding { .. } => false,
+            Self::PointerEnter { .. }
+            | Self::PointerLeave { .. }
+            | Self::MouseEnter { .. }
+            | Self::MouseLeave { .. }
+            | Self::Scroll { .. }
+            | Self::Focus { .. }
+            | Self::Blur { .. }
+            | Self::AppleStandardKeybinding { .. } => false,
         }
     }
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct HitResult {
-    /// The node_id of the node identified as the hit target
+    /// The `node_id` of the node identified as the hit target
     pub node_id: NodeId,
     /// Whether the hit content is text
     pub is_text: bool,
     /// The x coordinate of the hit within the hit target's border-box
+    #[expect(clippy::min_ident_chars, reason = "public coordinate field")]
     pub x: f32,
     /// The y coordinate of the hit within the hit target's border-box
+    #[expect(clippy::min_ident_chars, reason = "public coordinate field")]
     pub y: f32,
 }
 
@@ -500,7 +507,9 @@ pub struct PointerDetails {
 
 #[derive(Copy, Clone, Debug, Default)]
 pub struct Point<T> {
+    #[expect(clippy::min_ident_chars, reason = "public coordinate field")]
     pub x: T,
+    #[expect(clippy::min_ident_chars, reason = "public coordinate field")]
     pub y: T,
 }
 
@@ -528,49 +537,60 @@ pub struct PageframePointerEvent {
 }
 
 impl PageframePointerEvent {
-    #[inline(always)]
+    #[inline]
+    #[must_use]
     pub fn is_mouse(&self) -> bool {
         matches!(self.id, PageframePointerId::Mouse)
     }
-    #[inline(always)]
+    #[inline]
+    #[must_use]
     pub fn is_pen(&self) -> bool {
         matches!(self.id, PageframePointerId::Pen)
     }
-    #[inline(always)]
+    #[inline]
+    #[must_use]
     pub fn is_finger(&self) -> bool {
         matches!(self.id, PageframePointerId::Finger(_))
     }
 
-    #[inline(always)]
+    #[inline]
+    #[must_use]
     pub fn page_x(&self) -> f32 {
         self.coords.page_x
     }
-    #[inline(always)]
+    #[inline]
+    #[must_use]
     pub fn page_y(&self) -> f32 {
         self.coords.page_y
     }
-    #[inline(always)]
+    #[inline]
+    #[must_use]
     pub fn client_x(&self) -> f32 {
         self.coords.client_x
     }
-    #[inline(always)]
+    #[inline]
+    #[must_use]
     pub fn client_y(&self) -> f32 {
         self.coords.client_y
     }
-    #[inline(always)]
+    #[inline]
+    #[must_use]
     pub fn screen_x(&self) -> f32 {
         self.coords.screen_x
     }
-    #[inline(always)]
+    #[inline]
+    #[must_use]
     pub fn screen_y(&self) -> f32 {
         self.coords.screen_y
     }
 
-    #[inline(always)]
+    #[inline]
+    #[must_use]
     pub fn element_x(&self) -> f32 {
         self.element.x
     }
-    #[inline(always)]
+    #[inline]
+    #[must_use]
     pub fn element_y(&self) -> f32 {
         self.element.y
     }
@@ -592,35 +612,43 @@ pub struct PageframeWheelEvent {
 }
 
 impl PageframeWheelEvent {
-    #[inline(always)]
+    #[inline]
+    #[must_use]
     pub fn page_x(&self) -> f32 {
         self.coords.page_x
     }
-    #[inline(always)]
+    #[inline]
+    #[must_use]
     pub fn page_y(&self) -> f32 {
         self.coords.page_y
     }
-    #[inline(always)]
+    #[inline]
+    #[must_use]
     pub fn client_x(&self) -> f32 {
         self.coords.client_x
     }
-    #[inline(always)]
+    #[inline]
+    #[must_use]
     pub fn client_y(&self) -> f32 {
         self.coords.client_y
     }
-    #[inline(always)]
+    #[inline]
+    #[must_use]
     pub fn screen_x(&self) -> f32 {
         self.coords.screen_x
     }
-    #[inline(always)]
+    #[inline]
+    #[must_use]
     pub fn screen_y(&self) -> f32 {
         self.coords.screen_y
     }
-    #[inline(always)]
+    #[inline]
+    #[must_use]
     pub fn element_x(&self) -> f32 {
         self.element.x
     }
-    #[inline(always)]
+    #[inline]
+    #[must_use]
     pub fn element_y(&self) -> f32 {
         self.element.y
     }
@@ -716,6 +744,7 @@ pub enum KeyState {
 }
 
 impl KeyState {
+    #[must_use]
     pub fn is_pressed(self) -> bool {
         matches!(self, Self::Pressed)
     }
