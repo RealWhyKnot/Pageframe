@@ -12,7 +12,7 @@ fn focussed_id(attr: &str) -> Option<String> {
     let doc = HtmlDocument::from_html(
         &html,
         DocumentConfig {
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             ..Default::default()
         },
     );

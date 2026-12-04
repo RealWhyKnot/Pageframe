@@ -101,8 +101,9 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
 
     /// Create a new [`TaffyStyloStyle`] expressed in the axes of `layout_wm`, the writing mode of
     /// the algorithm laying this box out. Without the `writing-mode` feature it is ignored.
-    #[cfg_attr(not(feature = "writing-mode"), allow(unused_variables))]
     pub fn new_in(style: T, flags: StyleFlags, layout_wm: WritingMode) -> Self {
+        #[cfg(not(feature = "writing-mode"))]
+        let _ = layout_wm;
         Self {
             style,
             flags,
@@ -118,7 +119,7 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
     }
 
     /// The writing mode the getters are expressed in (the style's own without the feature)
-    #[inline(always)]
+    #[inline]
     fn layout_wm(&self) -> WritingMode {
         #[cfg(feature = "writing-mode")]
         {
@@ -130,32 +131,34 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
         }
     }
 
-    #[inline(always)]
-    fn align_axis_is_inline(&self) -> bool {
+    #[inline]
+    fn align_axis_is_inline(this: &Self) -> bool {
         #[cfg(feature = "writing-mode")]
         {
-            self.align_axis_is_inline
+            this.align_axis_is_inline
         }
         #[cfg(not(feature = "writing-mode"))]
         {
+            let _ = this;
             false
         }
     }
 
-    #[inline(always)]
-    fn percent_basis(&self) -> Option<f32> {
+    #[inline]
+    fn percent_basis(this: &Self) -> Option<f32> {
         #[cfg(feature = "writing-mode")]
         {
-            self.percent_basis
+            this.percent_basis
         }
         #[cfg(not(feature = "writing-mode"))]
         {
+            let _ = this;
             None
         }
     }
 
     /// Map a physical rect into the layout writing mode's axes
-    #[inline(always)]
+    #[inline]
     fn rect<U>(&self, physical: taffy::Rect<U>) -> taffy::Rect<U> {
         self.layout_wm().logical_rect(physical)
     }
@@ -188,7 +191,7 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
     }
 
     /// Map a physical size into the layout writing mode's axes
-    #[inline(always)]
+    #[inline]
     fn size<U>(&self, physical: taffy::Size<U>) -> taffy::Size<U> {
         self.layout_wm().logical_size(physical)
     }
@@ -389,7 +392,7 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
             return taffy::style_helpers::zero();
         }
         let padding_styles = self.style.get_padding();
-        if let Some(basis) = self.percent_basis() {
+        if let Some(basis) = Self::percent_basis(self) {
             let resolve = |value: &stylo::LengthPercentage| {
                 taffy::LengthPercentage::length(
                     convert::length_percentage(value)
@@ -558,18 +561,19 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
     fn oof_inline_item_alignment(&self, input: stylo::AlignFlags) -> Option<taffy::AlignItems> {
         let layout_wm = self.layout_wm();
         let own_is_rtl = layout_wm.direction_of(self.style.writing_mode) == taffy::Direction::Rtl;
-        convert::oof_item_alignment(input, true, own_is_rtl != layout_wm.line_left_is_bottom())
+        convert::oof_item_alignment(input, Some(own_is_rtl != layout_wm.line_left_is_bottom()))
     }
 
     /// Resolve percentage padding against `basis` instead of the parent's inline size (a box laid
     /// out in an orthogonal flow). No-op without the `writing-mode` feature.
     #[inline]
-    #[cfg_attr(not(feature = "writing-mode"), allow(unused_variables))]
     pub fn set_percent_basis(&mut self, basis: Option<f32>) {
         #[cfg(feature = "writing-mode")]
         {
             self.percent_basis = basis;
         }
+        #[cfg(not(feature = "writing-mode"))]
+        let _ = (self, basis);
     }
 
     /// Item alignment in the layout writing mode's block axis. With the feature on, `self-start`/`self-end`
@@ -580,7 +584,7 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
         let mut align = if self.layout_wm().swaps_axes() {
             convert::item_alignment(input, self.layout_wm().block_left_is_end())?
         } else {
-            convert::oof_item_alignment(input, false, false)?
+            convert::oof_item_alignment(input, None)?
         };
         if cfg!(feature = "writing-mode") {
             let reversed = self
@@ -610,7 +614,7 @@ impl<T: Deref<Target = ComputedValues>> taffy::BlockItemStyle for TaffyStyloStyl
     fn align_self(&self) -> Option<taffy::AlignSelf> {
         self.oof_self_alignment(
             self.style.get_position().align_self.0,
-            !self.align_axis_is_inline(),
+            !Self::align_axis_is_inline(self),
         )
     }
 
@@ -618,7 +622,7 @@ impl<T: Deref<Target = ComputedValues>> taffy::BlockItemStyle for TaffyStyloStyl
     fn justify_self(&self) -> Option<taffy::AlignSelf> {
         self.oof_self_alignment(
             self.style.get_position().justify_self.0,
-            self.align_axis_is_inline(),
+            Self::align_axis_is_inline(self),
         )
     }
 
@@ -723,13 +727,13 @@ impl<T: Deref<Target = ComputedValues>> taffy::FlexboxItemStyle for TaffyStyloSt
     fn align_self(&self) -> Option<taffy::AlignSelf> {
         self.self_alignment(
             self.style.get_position().align_self.0,
-            !self.align_axis_is_inline(),
+            !Self::align_axis_is_inline(self),
         )
     }
 }
 
 #[cfg(feature = "grid")]
-pub struct GridAreaWrapper<'a>(pub &'a [NamedArea]);
+pub(crate) struct GridAreaWrapper<'a>(pub &'a [NamedArea]);
 #[cfg(feature = "grid")]
 impl<'a> IntoIterator for GridAreaWrapper<'a> {
     type Item = taffy::GridTemplateArea<Atom>;
@@ -765,7 +769,7 @@ type LineNameIter<'a> = core::iter::Map<
 pub struct StyloLineNameIter<'a>(LineNameIter<'a>);
 #[cfg(feature = "grid")]
 impl<'a> StyloLineNameIter<'a> {
-    /// Create a new StyloLineNameIter
+    /// Create a new `StyloLineNameIter`
     pub fn new(names: &'a OwnedSlice<OwnedSlice<CustomIdent>>) -> Self {
         Self(names.iter().map(|names| names.iter().map(|ident| &ident.0)))
     }
@@ -954,28 +958,26 @@ impl<T: Deref<Target = ComputedValues>> taffy::GridContainerStyle for TaffyStylo
     #[inline]
     fn grid_template_rows(&self) -> Option<Self::TemplateTrackList<'_>> {
         match self.template_rows_source() {
-            stylo::GenericGridTemplateComponent::None => None,
+            // TODO: Implement subgrid
+            stylo::GenericGridTemplateComponent::None
+            | stylo::GenericGridTemplateComponent::Subgrid(_) => None,
             stylo::GenericGridTemplateComponent::TrackList(list) => Some(TemplateTracks {
                 values: list.values.iter(),
                 scale: self.device_scale,
             }),
-
-            // TODO: Implement subgrid
-            stylo::GenericGridTemplateComponent::Subgrid(_) => None,
         }
     }
 
     #[inline]
     fn grid_template_columns(&self) -> Option<Self::TemplateTrackList<'_>> {
         match self.template_columns_source() {
-            stylo::GenericGridTemplateComponent::None => None,
+            // TODO: Implement subgrid
+            stylo::GenericGridTemplateComponent::None
+            | stylo::GenericGridTemplateComponent::Subgrid(_) => None,
             stylo::GenericGridTemplateComponent::TrackList(list) => Some(TemplateTracks {
                 values: list.values.iter(),
                 scale: self.device_scale,
             }),
-
-            // TODO: Implement subgrid
-            stylo::GenericGridTemplateComponent::Subgrid(_) => None,
         }
     }
 
@@ -1020,23 +1022,23 @@ impl<T: Deref<Target = ComputedValues>> taffy::GridContainerStyle for TaffyStylo
 
     fn grid_template_column_names(&self) -> Option<Self::TemplateLineNames<'_>> {
         match self.template_columns_source() {
-            stylo::GenericGridTemplateComponent::None => None,
+            // TODO: Implement subgrid
+            stylo::GenericGridTemplateComponent::None
+            | stylo::GenericGridTemplateComponent::Subgrid(_) => None,
             stylo::GenericGridTemplateComponent::TrackList(list) => {
                 Some(StyloLineNameIter::new(&list.line_names))
             }
-            // TODO: Implement subgrid
-            stylo::GenericGridTemplateComponent::Subgrid(_) => None,
         }
     }
 
     fn grid_template_row_names(&self) -> Option<Self::TemplateLineNames<'_>> {
         match self.template_rows_source() {
-            stylo::GenericGridTemplateComponent::None => None,
+            // TODO: Implement subgrid
+            stylo::GenericGridTemplateComponent::None
+            | stylo::GenericGridTemplateComponent::Subgrid(_) => None,
             stylo::GenericGridTemplateComponent::TrackList(list) => {
                 Some(StyloLineNameIter::new(&list.line_names))
             }
-            // TODO: Implement subgrid
-            stylo::GenericGridTemplateComponent::Subgrid(_) => None,
         }
     }
 
@@ -1108,7 +1110,7 @@ impl<T: Deref<Target = ComputedValues>> taffy::GridItemStyle for TaffyStyloStyle
     fn align_self(&self) -> Option<taffy::AlignSelf> {
         self.self_alignment(
             self.style.get_position().align_self.0,
-            !self.align_axis_is_inline(),
+            !Self::align_axis_is_inline(self),
         )
     }
 
@@ -1116,7 +1118,7 @@ impl<T: Deref<Target = ComputedValues>> taffy::GridItemStyle for TaffyStyloStyle
     fn justify_self(&self) -> Option<taffy::AlignSelf> {
         self.self_alignment(
             self.style.get_position().justify_self.0,
-            self.align_axis_is_inline(),
+            Self::align_axis_is_inline(self),
         )
     }
 }
@@ -1126,7 +1128,7 @@ impl<T: Deref<Target = ComputedValues>> taffy::OofItemStyle for TaffyStyloStyle<
     fn align_self(&self) -> Option<taffy::AlignSelf> {
         self.oof_self_alignment(
             self.style.get_position().align_self.0,
-            !self.align_axis_is_inline(),
+            !Self::align_axis_is_inline(self),
         )
     }
 
@@ -1134,7 +1136,7 @@ impl<T: Deref<Target = ComputedValues>> taffy::OofItemStyle for TaffyStyloStyle<
     fn justify_self(&self) -> Option<taffy::AlignSelf> {
         self.oof_self_alignment(
             self.style.get_position().justify_self.0,
-            self.align_axis_is_inline(),
+            Self::align_axis_is_inline(self),
         )
     }
 

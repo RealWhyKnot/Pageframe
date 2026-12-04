@@ -94,7 +94,7 @@ fn taffy_left_side(wm: WritingMode) -> PhysicalSide {
 }
 
 impl WritingModeExt for WritingMode {
-    #[inline(always)]
+    #[inline]
     fn swaps_axes(self) -> bool {
         cfg!(feature = "writing-mode") && self.is_vertical()
     }
@@ -187,7 +187,7 @@ impl WritingModeExt for WritingMode {
         }
     }
 
-    #[inline(always)]
+    #[inline]
     fn logical_size<T>(self, physical: taffy::Size<T>) -> taffy::Size<T> {
         if self.swaps_axes() {
             physical.transpose()
@@ -196,7 +196,7 @@ impl WritingModeExt for WritingMode {
         }
     }
 
-    #[inline(always)]
+    #[inline]
     fn logical_point<T>(self, physical: taffy::Point<T>) -> taffy::Point<T> {
         if self.swaps_axes() {
             physical.transpose()
@@ -205,7 +205,7 @@ impl WritingModeExt for WritingMode {
         }
     }
 
-    #[inline(always)]
+    #[inline]
     fn logical_aspect_ratio(self, physical: Option<f32>) -> Option<f32> {
         if self.swaps_axes() {
             physical.map(|ratio| 1.0 / ratio)

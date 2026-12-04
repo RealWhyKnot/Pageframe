@@ -21,7 +21,7 @@ use tungstenite::{Message, WebSocket, stream::MaybeTlsStream};
 struct TestWaker(Mutex<Sender<()>>);
 impl DevtoolsWaker for TestWaker {
     fn wake(&self) {
-        let _ = self.0.lock().unwrap().send(());
+        let _ = self.0.lock().expect("test waker mutex poisoned").send(());
     }
 }
 
@@ -46,7 +46,7 @@ fn read_reply(ws: &mut Ws, id: u64, events: &mut Vec<serde_json::Value>) -> serd
         let msg = ws.read().expect("read ws message");
         let Message::Text(text) = msg else { continue };
         let parsed: serde_json::Value = serde_json::from_str(&text).expect("valid json");
-        if parsed.get("id").and_then(|i| i.as_u64()) == Some(id) {
+        if parsed.get("id").and_then(serde_json::Value::as_u64) == Some(id) {
             assert!(
                 parsed.get("error").is_none(),
                 "command {id} failed: {parsed}"
@@ -64,7 +64,7 @@ fn read_event(ws: &mut Ws, method: &str, events: &mut Vec<serde_json::Value>) ->
         let msg = ws.read().expect("read ws message");
         let Message::Text(text) = msg else { continue };
         let parsed: serde_json::Value = serde_json::from_str(&text).expect("valid json");
-        if parsed.get("method").and_then(|m| m.as_str()) == Some(method) {
+        if parsed.get("method").and_then(serde_json::Value::as_str) == Some(method) {
             return parsed["params"].clone();
         }
         if parsed.get("method").is_some() {
@@ -73,9 +73,19 @@ fn read_event(ws: &mut Ws, method: &str, events: &mut Vec<serde_json::Value>) ->
     }
 }
 
-fn send_command(ws: &mut Ws, id: u64, method: &str, params: serde_json::Value) {
+fn send_command(ws: &mut Ws, id: u64, method: &str, params: &serde_json::Value) {
     let msg = json!({ "id": id, "method": method, "params": params });
     ws.send(Message::text(msg.to_string())).expect("send ws");
+}
+
+fn find_node_by_id(node: &serde_json::Value, id: u64) -> Option<&serde_json::Value> {
+    if node["nodeId"].as_u64() == Some(id) {
+        return Some(node);
+    }
+    node["children"]
+        .as_array()?
+        .iter()
+        .find_map(|child| find_node_by_id(child, id))
 }
 
 fn make_doc(html: &str) -> BaseDocument {
@@ -105,7 +115,10 @@ fn make_doc_tree() -> (BaseDocument, usize) {
          </body></html>",
     );
     let sub_id = sub.id();
-    let host_id = parent.query_selector("#host").unwrap().unwrap();
+    let host_id = parent
+        .query_selector("#host")
+        .expect("valid #host selector")
+        .expect("#host element should exist");
     parent.set_sub_document(host_id, Box::new(sub));
     parent.resolve(0.0);
     (parent, sub_id)
@@ -187,11 +200,11 @@ fn sub_document_session() {
                     .expect("websocket connect");
             let mut events = Vec::new();
 
-            send_command(&mut ws, 1, "DOM.enable", json!({}));
+            send_command(&mut ws, 1, "DOM.enable", &json!({}));
             read_reply(&mut ws, 1, &mut events);
 
             // The session inspects the sub-document, not the parent
-            send_command(&mut ws, 2, "DOM.getDocument", json!({ "depth": -1 }));
+            send_command(&mut ws, 2, "DOM.getDocument", &json!({ "depth": -1 }));
             let result = read_reply(&mut ws, 2, &mut events);
             let html = result["root"].to_string();
             assert!(html.contains("inner"), "sub-document tree: {html}");
@@ -203,7 +216,7 @@ fn sub_document_session() {
                 &mut ws,
                 3,
                 "Overlay.setInspectMode",
-                json!({ "mode": "searchForNode", "highlightConfig": {} }),
+                &json!({ "mode": "searchForNode", "highlightConfig": {} }),
             );
             read_reply(&mut ws, 3, &mut events);
             picker_sender.send((10.0, 10.0)).unwrap();
@@ -213,23 +226,14 @@ fn sub_document_session() {
             let node = &events
                 .iter()
                 .rev()
-                .find_map(|e| {
-                    if e["method"] != "DOM.setChildNodes" {
+                .find_map(|event| {
+                    if event["method"] != "DOM.setChildNodes" {
                         return None;
                     }
-                    fn find(node: &serde_json::Value, id: u64) -> Option<&serde_json::Value> {
-                        if node["nodeId"].as_u64() == Some(id) {
-                            return Some(node);
-                        }
-                        node["children"]
-                            .as_array()?
-                            .iter()
-                            .find_map(|child| find(child, id))
-                    }
-                    e["params"]["nodes"]
+                    event["params"]["nodes"]
                         .as_array()?
                         .iter()
-                        .find_map(|n| find(n, hovered_id))
+                        .find_map(|node| find_node_by_id(node, hovered_id))
                 })
                 .cloned();
             if let Some(node) = node {
@@ -244,13 +248,18 @@ fn sub_document_session() {
             {
                 server.process_messages(&mut provider);
             }
-            while let Ok((x, y)) = picker_receiver.try_recv() {
+            while let Ok((pos_x, pos_y)) = picker_receiver.try_recv() {
                 // Simulate the shell: window coordinates translated into the
                 // picking (sub-)document's space by find_picking_document
                 let mut event = None;
                 provider.with_document(parent_id, &mut |doc| {
-                    event = find_picking_document(doc, x + 50.0, y + 100.0)
-                        .map(|(doc_id, x, y)| PickerEvent::Hovered { doc_id, x, y });
+                    event = find_picking_document(doc, pos_x + 50.0, pos_y + 100.0).map(
+                        |(doc_id, sub_x, sub_y)| PickerEvent::Hovered {
+                            doc_id,
+                            x: sub_x,
+                            y: sub_y,
+                        },
+                    );
                 });
                 if let Some(event) = event {
                     server.notify_picker_event(event, &mut provider);
@@ -266,7 +275,10 @@ fn sub_document_session() {
 fn target_ids_of_documents() {
     let (parent, sub_id) = make_doc_tree();
     let parent_id = parent.id();
-    let host_id = parent.query_selector("#host").unwrap().unwrap();
+    let host_id = parent
+        .query_selector("#host")
+        .expect("valid #host selector")
+        .expect("#host element should exist");
     let mut provider = DocTreeProvider(parent);
 
     assert_eq!(
@@ -288,7 +300,10 @@ fn sub_document_target_follows_navigation() {
     let (mut parent, _) = make_doc_tree();
     parent.set_devtools_title(Some("App UI".to_string()));
     let parent_id = parent.id();
-    let host_id = parent.query_selector("#host").unwrap().unwrap();
+    let host_id = parent
+        .query_selector("#host")
+        .expect("valid #host selector")
+        .expect("#host element should exist");
     let target_id = format!("{parent_id}.{}", host_id.as_u64());
     let mut provider = DocTreeProvider(parent);
 
@@ -329,7 +344,7 @@ fn sub_document_target_follows_navigation() {
                     .expect("websocket connect");
             let mut events = Vec::new();
 
-            send_command(&mut ws, 1, "DOM.getDocument", json!({ "depth": -1 }));
+            send_command(&mut ws, 1, "DOM.getDocument", &json!({ "depth": -1 }));
             let html = read_reply(&mut ws, 1, &mut events)["root"].to_string();
             assert!(html.contains("inner"), "first document: {html}");
 
@@ -338,14 +353,14 @@ fn sub_document_target_follows_navigation() {
                 &mut ws,
                 3,
                 "Overlay.setInspectMode",
-                json!({ "mode": "searchForNode", "highlightConfig": {} }),
+                &json!({ "mode": "searchForNode", "highlightConfig": {} }),
             );
             read_reply(&mut ws, 3, &mut events);
 
             navigate_sender.send(()).unwrap();
             read_event(&mut ws, "DOM.documentUpdated", &mut events);
 
-            send_command(&mut ws, 2, "DOM.getDocument", json!({ "depth": -1 }));
+            send_command(&mut ws, 2, "DOM.getDocument", &json!({ "depth": -1 }));
             let html = read_reply(&mut ws, 2, &mut events)["root"].to_string();
             assert!(html.contains("second"), "second document: {html}");
             assert!(!html.contains("inner"), "second document: {html}");
@@ -357,7 +372,7 @@ fn sub_document_target_follows_navigation() {
             // The navigation changes neither target id nor the parent's title
             assert_eq!(
                 list_targets(addr),
-                vec![parent_target, (target_id.clone(), String::new())]
+                vec![parent_target, (target_id, String::new())]
             );
         });
 
@@ -377,9 +392,14 @@ fn sub_document_target_follows_navigation() {
                 );
                 provider.0.set_sub_document(host_id, Box::new(next));
             }
-            while let Ok((x, y)) = picker_receiver.try_recv() {
-                let event = find_picking_document(&provider.0, x + 50.0, y + 100.0)
-                    .map(|(doc_id, x, y)| PickerEvent::Hovered { doc_id, x, y });
+            while let Ok((pos_x, pos_y)) = picker_receiver.try_recv() {
+                let event = find_picking_document(&provider.0, pos_x + 50.0, pos_y + 100.0).map(
+                    |(doc_id, sub_x, sub_y)| PickerEvent::Hovered {
+                        doc_id,
+                        x: sub_x,
+                        y: sub_y,
+                    },
+                );
                 assert!(event.is_some(), "no picking document after navigation");
                 server.notify_picker_event(event.unwrap(), &mut provider);
             }
@@ -392,17 +412,28 @@ fn list_targets(addr: std::net::SocketAddr) -> Vec<(String, String)> {
     let mut stream = TcpStream::connect(addr).expect("http connect");
     stream
         .write_all(b"GET /json/list HTTP/1.1\r\nHost: localhost\r\n\r\n")
-        .unwrap();
+        .expect("write /json/list request");
     let mut response = String::new();
-    stream.read_to_string(&mut response).unwrap();
-    let body = response.split_once("\r\n\r\n").unwrap().1;
-    let list: serde_json::Value = serde_json::from_str(body).unwrap();
+    stream
+        .read_to_string(&mut response)
+        .expect("read /json/list response");
+    let body = response
+        .split_once("\r\n\r\n")
+        .expect("HTTP response header separator")
+        .1;
+    let list: serde_json::Value = serde_json::from_str(body).expect("valid JSON target list");
     list.as_array()
-        .unwrap()
+        .expect("target list should be JSON array")
         .iter()
         .map(|target| {
-            let id = target["id"].as_str().unwrap().to_string();
-            let title = target["title"].as_str().unwrap().to_string();
+            let id = target["id"]
+                .as_str()
+                .expect("target id should be string")
+                .to_string();
+            let title = target["title"]
+                .as_str()
+                .expect("target title should be string")
+                .to_string();
             (id, title)
         })
         .collect()

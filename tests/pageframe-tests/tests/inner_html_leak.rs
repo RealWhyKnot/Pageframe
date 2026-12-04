@@ -6,14 +6,14 @@ use pageframe_traits::shell::{ColorScheme, Viewport};
 use std::sync::Arc;
 
 const HTML: &str = r#"<html><body><div id="target"></div></body></html>"#;
-const INNER_HTML: &str = r#"<span>one</span><span>two</span>"#;
+const INNER_HTML: &str = r"<span>one</span><span>two</span>";
 
 fn assert_inner_html_does_not_leak(incremental: bool) {
     let mut doc = HtmlDocument::from_html(
         HTML,
         DocumentConfig {
             viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             ..Default::default()
         },
     );

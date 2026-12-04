@@ -1,7 +1,7 @@
 use pageframe_dom::DocumentConfig;
 use pageframe_html::HtmlDocument;
 
-/// Regression test for https://github.com/DioxusLabs/blitz/issues/407
+/// Regression test for <https://github.com/DioxusLabs/blitz/issues/407>
 ///
 /// `resolve_stylist` used to panic with "invalid key" when a CSS-animated node
 /// was removed between two `resolve` calls. Verify the second resolve is safe.

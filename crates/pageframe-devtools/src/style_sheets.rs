@@ -2,7 +2,7 @@
 //! the rules of `<style>` and `<link>` sheets editable from the Styles pane.
 //!
 //! Like Chrome, each sheet's text is held here rather than in the document:
-//! edits made through DevTools splice this text and are applied to the
+//! edits made through `DevTools` splice this text and are applied to the
 //! document's CSSOM rule by rule, leaving the owner element unchanged.
 
 use cssparser::{ParseError, Parser, SourceLocation, ToCss as _, Token};
@@ -94,7 +94,10 @@ impl StyleSheets {
                 *owner == entry.owner && sheet_identity(sheet) == entry.sheet_ptr
             });
             if !kept {
-                writer.event("CSS.styleSheetRemoved", json!({ "styleSheetId": entry.id }));
+                writer.event(
+                    "CSS.styleSheetRemoved",
+                    &json!({ "styleSheetId": entry.id }),
+                );
             }
             kept
         });
@@ -114,7 +117,7 @@ impl StyleSheets {
             };
             writer.event(
                 "CSS.styleSheetAdded",
-                json!({ "header": header_json(doc, doc_id, &entry) }),
+                &json!({ "header": header_json(doc, doc_id, &entry) }),
             );
             self.sheets.push(entry);
         }
@@ -128,7 +131,7 @@ impl StyleSheets {
         self.sheets.iter_mut().find(|entry| entry.id == sheet_id)
     }
 
-    /// The DevTools text of a reported sheet
+    /// The `DevTools` text of a reported sheet
     pub(crate) fn text(&self, sheet_id: &str) -> Option<&str> {
         self.entry(sheet_id).map(|entry| entry.text.as_str())
     }
@@ -176,10 +179,9 @@ impl StyleSheets {
             .entry_mut(sheet_id)
             .ok_or("No style sheet with given id found")?;
         let owner = entry.owner;
-        if entry.rules.is_none() {
-            entry.rules = Some(index_rules(doc, &entry.text));
-        }
-        let old_rules = entry.rules.as_ref().unwrap();
+        let old_rules: &[_] = entry
+            .rules
+            .get_or_insert_with(|| index_rules(doc, &entry.text));
 
         // The rule each splice edits
         let mut edited = Vec::new();
@@ -224,16 +226,22 @@ impl StyleSheets {
                 continue;
             }
             applied.push(path);
-            let rule = new_rules.iter().find(|rule| &rule.path == path).unwrap();
+            let rule = new_rules
+                .iter()
+                .find(|rule| &rule.path == path)
+                .expect("validated rule path must exist in new_rules");
             let css = &new_text[rule.style.0..rule.style.1];
             doc.stylesheet_rule_style_set_css_text(owner, path, css)
-                .map_err(|_| "Could not edit rule")?;
+                .map_err(|_err| "Could not edit rule")?;
         }
 
         let result = edited
             .iter()
             .map(|path| {
-                let rule = new_rules.iter().find(|rule| &rule.path == path).unwrap();
+                let rule = new_rules
+                    .iter()
+                    .find(|rule| &rule.path == path)
+                    .expect("validated rule path must exist in new_rules");
                 (new_text.clone(), rule.style)
             })
             .collect();
@@ -255,10 +263,9 @@ impl StyleSheets {
             .entry_mut(sheet_id)
             .ok_or("No style sheet with given id found")?;
         let owner = entry.owner;
-        if entry.rules.is_none() {
-            entry.rules = Some(index_rules(doc, &entry.text));
-        }
-        let old_rules = entry.rules.as_ref().unwrap();
+        let old_rules: &[_] = entry
+            .rules
+            .get_or_insert_with(|| index_rules(doc, &entry.text));
         let index = old_rules
             .iter()
             .position(|rule| rule.selector_list() == Some(range))
@@ -280,8 +287,8 @@ impl StyleSheets {
                 .iter()
                 .zip(old_rules)
                 .enumerate()
-                .all(|(i, (new, old))| {
-                    new.path == old.path && (i == index || new.selector_text == old.selector_text)
+                .all(|(idx, (new, old))| {
+                    new.path == old.path && (idx == index || new.selector_text == old.selector_text)
                 });
         if !same_rules {
             return Err("Invalid selector");
@@ -290,7 +297,7 @@ impl StyleSheets {
         let new_rule = &new_rules[index];
         let (start, end) = new_rule.selector_list().ok_or("Invalid selector")?;
         doc.stylesheet_rule_set_selector_text(owner, &new_rule.path, &new_text[start..end])
-            .map_err(|_| "Could not set selector")?;
+            .map_err(|_err| "Could not set selector")?;
         if live_selector_text(doc, owner, &new_rule.path).as_deref()
             != Some(new_rule.selector_text.as_str())
         {
@@ -319,10 +326,9 @@ impl StyleSheets {
             .entry_mut(sheet_id)
             .ok_or("No style sheet with given id found")?;
         let owner = entry.owner;
-        if entry.rules.is_none() {
-            entry.rules = Some(index_rules(doc, &entry.text));
-        }
-        let old_rules = entry.rules.as_ref().unwrap();
+        let old_rules: &[_] = entry
+            .rules
+            .get_or_insert_with(|| index_rules(doc, &entry.text));
 
         let mut new_text = entry.text.clone();
         new_text.insert_str(location, rule_text);
@@ -336,7 +342,7 @@ impl StyleSheets {
             })
             .ok_or("Invalid rule")?;
         let new_path = &new_rules[index].path;
-        let (&new_index, parent) = new_path.split_last().unwrap();
+        let (&new_index, parent) = new_path.split_last().ok_or("Invalid rule")?;
 
         // The text must add just this rule, leaving the others as they were
         // (with the paths of its later siblings and their children shifted)
@@ -353,7 +359,7 @@ impl StyleSheets {
         let others = new_rules
             .iter()
             .enumerate()
-            .filter(|&(i, _)| i != index)
+            .filter(|&(idx, _)| idx != index)
             .map(|(_, rule)| rule);
         let same_rules = new_rules.len() == old_rules.len() + 1
             && new_rules[index].style.1 <= inserted.end
@@ -365,7 +371,7 @@ impl StyleSheets {
         }
 
         doc.stylesheet_insert_rule(owner, parent, rule_text, new_index)
-            .map_err(|_| "Could not add rule")?;
+            .map_err(|_err| "Could not add rule")?;
         if live_selector_text(doc, owner, new_path).as_deref()
             != Some(new_rules[index].selector_text.as_str())
         {
@@ -383,7 +389,7 @@ impl StyleSheets {
 }
 
 fn sheet_identity(sheet: &DocumentStyleSheet) -> usize {
-    &*sheet.0 as *const Stylesheet as usize
+    std::ptr::from_ref(&*sheet.0).addr()
 }
 
 /// The stylesheet owned by a `<style>` / `<link>` element
@@ -400,18 +406,20 @@ fn is_inline(doc: &BaseDocument, owner: NodeId) -> bool {
         .is_some_and(|element| &*element.name.local == "style")
 }
 
-/// The text DevTools starts from for a sheet: what a `<style>` element's
+/// The text `DevTools` starts from for a sheet: what a `<style>` element's
 /// sheet was parsed from, or for other (`<link>`) sheets, whose source is
 /// not kept, the sheet serialized by Stylo
 fn initial_sheet_text(doc: &BaseDocument, owner: NodeId, sheet: &DocumentStyleSheet) -> String {
     if is_inline(doc, owner) {
-        return doc.get_node(owner).unwrap().text_content();
+        return doc
+            .get_node(owner)
+            .map_or_default(pageframe_dom::Node::text_content);
     }
     let guard_holder = doc.guard();
     let guard = guard_holder.read();
     let rules = sheet.0.contents.read_with(&guard).rules.read_with(&guard);
     let mut text = String::new();
-    for rule in rules.0.iter() {
+    for rule in &rules.0 {
         let mut css = String::new();
         if ToCssWithGuard::to_css(rule, &guard, &mut css).is_ok() {
             text.push_str(&css);
@@ -430,8 +438,7 @@ fn header_json(doc: &BaseDocument, doc_id: usize, entry: &SheetEntry) -> JsonVal
         doc.get_node(entry.owner)
             .and_then(|node| node.attr(pageframe_dom::local_name!("href")))
             .and_then(|href| doc.url().join(href).ok())
-            .map(|url| url.to_string())
-            .unwrap_or_default()
+            .map_or_default(|url| url.to_string())
     };
     let (end_line, end_column) = crate::css::line_col(&entry.text, entry.text.len());
     json!({
@@ -461,15 +468,15 @@ fn child_rules(
     guard: &SharedRwLockReadGuard,
 ) -> Option<ServoArc<Locked<CssRules>>> {
     match rule {
-        CssRule::Style(r) => r.read_with(guard).rules.clone(),
-        CssRule::Media(r) => Some(r.rules.clone()),
-        CssRule::Supports(r) => Some(r.rules.clone()),
-        CssRule::Container(r) => Some(r.rules.clone()),
-        CssRule::Page(r) => Some(r.read_with(guard).rules.clone()),
-        CssRule::Document(r) => Some(r.rules.clone()),
-        CssRule::LayerBlock(r) => Some(r.rules.clone()),
-        CssRule::Scope(r) => Some(r.rules.clone()),
-        CssRule::StartingStyle(r) => Some(r.rules.clone()),
+        CssRule::Style(style_rule) => style_rule.read_with(guard).rules.clone(),
+        CssRule::Media(media_rule) => Some(media_rule.rules.clone()),
+        CssRule::Supports(supports_rule) => Some(supports_rule.rules.clone()),
+        CssRule::Container(container_rule) => Some(container_rule.rules.clone()),
+        CssRule::Page(page_rule) => Some(page_rule.read_with(guard).rules.clone()),
+        CssRule::Document(doc_rule) => Some(doc_rule.rules.clone()),
+        CssRule::LayerBlock(layer_rule) => Some(layer_rule.rules.clone()),
+        CssRule::Scope(scope_rule) => Some(scope_rule.rules.clone()),
+        CssRule::StartingStyle(starting_rule) => Some(starting_rule.rules.clone()),
         _ => None,
     }
 }
@@ -555,16 +562,18 @@ fn index_rules(doc: &BaseDocument, text: &str) -> Vec<RuleRanges> {
     );
     let guard = lock.read();
     let line_starts: Vec<usize> = std::iter::once(0)
-        .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+        .chain(text.match_indices('\n').map(|(idx, _)| idx + 1))
         .collect();
     let offset = |location: SourceLocation| -> Option<usize> {
-        let line_start = *line_starts.get(location.line as usize)?;
+        let line_index = usize::try_from(location.line).ok()?;
+        let col_target = usize::try_from(location.column).ok()?;
+        let line_start = *line_starts.get(line_index)?;
         let mut units = 1;
-        for (i, c) in text[line_start..].char_indices() {
-            if units >= location.column as usize {
-                return Some(line_start + i);
+        for (idx, ch) in text[line_start..].char_indices() {
+            if units >= col_target {
+                return Some(line_start + idx);
             }
-            units += c.len_utf16();
+            units += ch.len_utf16();
         }
         Some(text.len())
     };
@@ -582,7 +591,7 @@ fn index_rules(doc: &BaseDocument, text: &str) -> Vec<RuleRanges> {
         };
         // Nested rules are not part of the rule's own declarations
         if let Some(nested) = &rule.rules {
-            for nested_rule in nested.read_with(&guard).0.iter() {
+            for nested_rule in &nested.read_with(&guard).0 {
                 if let Some(nested_start) = rule_location(nested_rule, &guard).and_then(offset)
                     && nested_start > block_start
                 {
@@ -603,14 +612,14 @@ fn index_rules(doc: &BaseDocument, text: &str) -> Vec<RuleRanges> {
 /// The start location of rules that can be nested in a style rule
 fn rule_location(rule: &CssRule, guard: &SharedRwLockReadGuard) -> Option<SourceLocation> {
     Some(match rule {
-        CssRule::Style(r) => r.read_with(guard).source_location,
-        CssRule::NestedDeclarations(r) => r.read_with(guard).source_location,
-        CssRule::Media(r) => r.source_location,
-        CssRule::Supports(r) => r.source_location,
-        CssRule::Container(r) => r.source_location,
-        CssRule::LayerBlock(r) => r.source_location,
-        CssRule::Scope(r) => r.source_location,
-        CssRule::StartingStyle(r) => r.source_location,
+        CssRule::Style(style_rule) => style_rule.read_with(guard).source_location,
+        CssRule::NestedDeclarations(nested_rule) => nested_rule.read_with(guard).source_location,
+        CssRule::Media(media_rule) => media_rule.source_location,
+        CssRule::Supports(supports_rule) => supports_rule.source_location,
+        CssRule::Container(container_rule) => container_rule.source_location,
+        CssRule::LayerBlock(layer_rule) => layer_rule.source_location,
+        CssRule::Scope(scope_rule) => scope_rule.source_location,
+        CssRule::StartingStyle(starting_rule) => starting_rule.source_location,
         _ => return None,
     })
 }
@@ -621,8 +630,8 @@ fn scan_rule(text: &str, start: usize) -> Option<(Vec<TextRange>, TextRange)> {
     let mut parser = Parser::new(&text[start..]);
     let consume_block = |parser: &mut Parser| {
         parser
-            .parse_nested_block(|p| {
-                while p.next_including_whitespace_and_comments().is_ok() {}
+            .parse_nested_block(|nested| {
+                while nested.next_including_whitespace_and_comments().is_ok() {}
                 Ok::<_, ParseError<()>>(())
             })
             .ok()

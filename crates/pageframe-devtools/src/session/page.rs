@@ -60,7 +60,7 @@ pub(super) fn dispatch(
         "Page.startScreencast" => {
             writer.event(
                 "Page.screencastVisibilityChanged",
-                json!({ "visible": false }),
+                &json!({ "visible": false }),
             );
             Ok(json!({}))
         }

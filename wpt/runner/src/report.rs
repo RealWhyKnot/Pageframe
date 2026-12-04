@@ -26,22 +26,25 @@ fn get_git_hash(path: &Path) -> String {
         .args(["rev-parse", "HEAD"])
         .output()
         .expect("Failed to run git rev-parse HEAD");
-    if !output.status.success() {
-        panic!("Failed to run git rev-parse HEAD (command failed)")
-    }
+    assert!(
+        output.status.success(),
+        "Failed to run git rev-parse HEAD (command failed)"
+    );
     let hash = String::from_utf8(output.stdout)
         .expect("Failed to run git rev-parse HEAD (non-utf8 output)");
     // Remove trailing newline
     hash.trim().to_string()
 }
 
-pub fn generate_run_info(wpt_dir: &Path) -> WptRunInfo {
+pub(crate) fn generate_run_info(wpt_dir: &Path) -> WptRunInfo {
     let os_info = os_info::get();
 
     WptRunInfo {
         product: String::from("pageframe"),
         revision: get_git_hash(wpt_dir),
-        browser_version: Some(get_git_hash(&std::env::current_dir().unwrap())),
+        browser_version: Some(get_git_hash(
+            &std::env::current_dir().expect("Failed to determine current directory"),
+        )),
         automation: true,
         debug: cfg!(debug_assertions),
         display: None,
@@ -87,7 +90,7 @@ fn convert_subtest_status(status: TestStatus) -> wpt_report::SubtestStatus {
     }
 }
 
-pub fn generate_report(
+pub(crate) fn generate_report(
     wpt_dir: &Path,
     results: Vec<TestResult>,
     time_start: u64,
@@ -103,7 +106,7 @@ pub fn generate_report(
         .map(|test| wpt_report::TestResult {
             test: test.name,
             status: convert_status(test.status),
-            duration: test.duration.as_millis() as i64,
+            duration: i64::try_from(test.duration.as_millis()).unwrap_or(i64::MAX),
             message: test.panic_info.and_then(|info| info.message),
             known_intermittent: Vec::new(),
             subsuite: String::new(),
@@ -132,7 +135,7 @@ pub fn generate_report(
     }
 }
 
-pub fn generate_expectations(results: &[TestResult]) -> String {
+pub(crate) fn generate_expectations(results: &[TestResult]) -> String {
     let mut out = String::with_capacity(10 * 1024 * 1024); // 10MB
 
     for test in results {
@@ -142,14 +145,14 @@ pub fn generate_expectations(results: &[TestResult]) -> String {
         out.push(' ');
 
         for subtest in &test.subtest_results {
-            let c = match subtest.status {
+            let status_char = match subtest.status {
                 TestStatus::Pass => 'Y',
                 TestStatus::Fail => 'N',
                 TestStatus::Timeout => 'T',
                 TestStatus::Skip => '.',
                 TestStatus::Crash => unreachable!(),
             };
-            out.push(c);
+            out.push(status_char);
         }
 
         out.push('\n');

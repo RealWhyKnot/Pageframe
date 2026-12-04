@@ -15,17 +15,23 @@ const BLUE: [u8; 3] = [0, 0, 255];
 
 /// Renders `html`, scrolling the `#scroller` element by (dx, dy) first,
 /// and returns the pixel at (x, y).
-fn pixel(html: &str, scroll: (f64, f64), x: usize, y: usize) -> [u8; 3] {
-    pixel_in(html, scroll, x, y, ColorScheme::Light)
+fn pixel(html: &str, scroll: (f64, f64), px_x: usize, px_y: usize) -> [u8; 3] {
+    pixel_in(html, scroll, px_x, px_y, ColorScheme::Light)
 }
 
 /// [`pixel`], with the viewport's color scheme chosen by the caller.
-fn pixel_in(html: &str, scroll: (f64, f64), x: usize, y: usize, scheme: ColorScheme) -> [u8; 3] {
+fn pixel_in(
+    html: &str,
+    scroll: (f64, f64),
+    px_x: usize,
+    px_y: usize,
+    scheme: ColorScheme,
+) -> [u8; 3] {
     let mut doc = HtmlDocument::from_html(
         html,
         DocumentConfig {
             viewport: Some(Viewport::new(100, 100, 1.0, scheme)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             ..Default::default()
         },
     );
@@ -39,7 +45,7 @@ fn pixel_in(html: &str, scroll: (f64, f64), x: usize, y: usize, scheme: ColorSch
         100,
         100,
     );
-    let idx = (y * 100 + x) * 4;
+    let idx = (px_y * 100 + px_x) * 4;
     [buffer[idx], buffer[idx + 1], buffer[idx + 2]]
 }
 
@@ -90,7 +96,7 @@ fn stale_scroll_offset_alone_paints_no_thumb() {
         &scroller("auto", 1000),
         DocumentConfig {
             viewport: Some(Viewport::new(100, 100, 1.0, ColorScheme::Light)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             ..Default::default()
         },
     );

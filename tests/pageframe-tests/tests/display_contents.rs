@@ -11,7 +11,7 @@ fn layout_doc(html: &str) -> HtmlDocument {
         html,
         DocumentConfig {
             viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             ..Default::default()
         },
     );
@@ -31,10 +31,10 @@ fn contents_block_children_stack_and_fill_width() {
             </div>
         </body></html>"#,
     );
-    let a = doc.query_selector("#a").unwrap().expect("#a not found");
-    let b = doc.query_selector("#b").unwrap().expect("#b not found");
-    let la = doc.get_node(a).unwrap().final_layout();
-    let lb = doc.get_node(b).unwrap().final_layout();
+    let node_a = doc.query_selector("#a").unwrap().expect("#a not found");
+    let node_b = doc.query_selector("#b").unwrap().expect("#b not found");
+    let la = doc.get_node(node_a).unwrap().final_layout();
+    let lb = doc.get_node(node_b).unwrap().final_layout();
     assert_eq!(
         (la.size.width, la.size.height),
         (300.0, 50.0),
@@ -101,10 +101,10 @@ fn contents_in_flex_container_hoists_children_as_flex_items() {
             </div>
         </body></html>"#,
     );
-    let x = doc.query_selector("#x").unwrap().expect("#x not found");
-    let y = doc.query_selector("#y").unwrap().expect("#y not found");
-    let lx = doc.get_node(x).unwrap().final_layout();
-    let ly = doc.get_node(y).unwrap().final_layout();
+    let node_x = doc.query_selector("#x").unwrap().expect("#x not found");
+    let node_y = doc.query_selector("#y").unwrap().expect("#y not found");
+    let lx = doc.get_node(node_x).unwrap().final_layout();
+    let ly = doc.get_node(node_y).unwrap().final_layout();
     assert_eq!(
         (lx.size.width, lx.size.height),
         (300.0, 40.0),

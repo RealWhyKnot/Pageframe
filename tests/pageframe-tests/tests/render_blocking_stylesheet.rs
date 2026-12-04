@@ -1,4 +1,4 @@
-//! Regression test for https://github.com/DioxusLabs/blitz/issues/689
+//! Regression test for <https://github.com/DioxusLabs/blitz/issues/689>
 //!
 //! Style resolution must not run while render-blocking stylesheets are still
 //! loading. If it does, elements get computed styles from an incomplete
@@ -44,7 +44,7 @@ fn failed_stylesheet_unblocks_rendering() {
         HTML,
         DocumentConfig {
             base_url: Some("http://example.com/".to_string()),
-            net_provider: Some(net.clone()),
+            net_provider: Some(Arc::<ManualNetProvider>::clone(&net)),
             ..Default::default()
         },
     );
@@ -74,7 +74,7 @@ fn empty_or_non_css_stylesheet_unblocks_rendering() {
             HTML,
             DocumentConfig {
                 base_url: Some("http://example.com/".to_string()),
-                net_provider: Some(net.clone()),
+                net_provider: Some(Arc::<ManualNetProvider>::clone(&net)),
                 ..Default::default()
             },
         );
@@ -97,7 +97,7 @@ fn invalid_stylesheet_url_does_not_block_rendering() {
         &HTML.replace("case.css", "http://[invalid"),
         DocumentConfig {
             base_url: Some("http://example.com/".to_string()),
-            net_provider: Some(net.clone()),
+            net_provider: Some(Arc::<ManualNetProvider>::clone(&net)),
             ..Default::default()
         },
     );
@@ -114,7 +114,7 @@ fn transition_does_not_start_from_pre_stylesheet_styles() {
         HTML,
         DocumentConfig {
             base_url: Some("http://example.com/".to_string()),
-            net_provider: Some(Arc::clone(&net) as _),
+            net_provider: Some(Arc::<ManualNetProvider>::clone(&net)),
             ..Default::default()
         },
     );

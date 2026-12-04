@@ -1,11 +1,11 @@
-//! Interaction state (hover/active/focus/mousedown) must never retain NodeIds
+//! Interaction state (hover/active/focus/mousedown) must never retain `NodeIds`
 //! for layout-generated nodes (anonymous boxes, pseudo-elements), and must not
-//! retain NodeIds for DOM nodes that have been removed from the node tree.
+//! retain `NodeIds` for DOM nodes that have been removed from the node tree.
 //!
-//! Regression test for https://github.com/DioxusLabs/blitz/issues/545: the
+//! Regression test for <https://github.com/DioxusLabs/blitz/issues/545>: the
 //! hovered/active/focused node could be a pseudo-element or anonymous block
 //! dropped during box reconstruction (or a removed DOM subtree). The stale
-//! NodeId then panics with "invalid SlotMap key used" on the next
+//! `NodeId` then panics with "invalid `SlotMap` key used" on the next
 //! hover/active/focus update.
 //!
 //! Interaction state is canonicalized when stored: hits on layout-generated
@@ -13,6 +13,7 @@
 //! originating element), whose id is stable across box-tree reconstruction.
 //! State referencing genuinely removed DOM nodes is cleared.
 
+use keyboard_types::Modifiers;
 use markup5ever::{QualName, local_name, ns};
 use pageframe_dom::{Document, DocumentConfig};
 use pageframe_html::{HtmlDocument, HtmlProvider};
@@ -25,24 +26,24 @@ use pageframe_traits::{
 };
 use std::sync::Arc;
 
-fn pointer_event(x: f32, y: f32, buttons: MouseEventButtons) -> PageframePointerEvent {
+fn pointer_event(pos_x: f32, pos_y: f32, buttons: MouseEventButtons) -> PageframePointerEvent {
     PageframePointerEvent {
         id: PageframePointerId::Mouse,
         is_primary: true,
         coords: PointerCoords {
-            page_x: x,
-            page_y: y,
-            screen_x: x,
-            screen_y: y,
-            client_x: x,
-            client_y: y,
+            page_x: pos_x,
+            page_y: pos_y,
+            screen_x: pos_x,
+            screen_y: pos_y,
+            client_x: pos_x,
+            client_y: pos_y,
         },
         button: MouseEventButton::Main,
         buttons,
-        mods: Default::default(),
+        mods: Modifiers::default(),
         details: PointerDetails::default(),
         element: Point::default(),
-        active_pointers: Default::default(),
+        active_pointers: Arc::default(),
     }
 }
 
@@ -60,7 +61,7 @@ fn make_doc() -> HtmlDocument {
         HTML,
         DocumentConfig {
             viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             ..Default::default()
         },
     );
@@ -68,7 +69,7 @@ fn make_doc() -> HtmlDocument {
     doc
 }
 
-/// Hover the ::before pseudo-element of #target. The stored hover target must
+/// Hover the `::before` pseudo-element of #target. The stored hover target must
 /// be the *originating element* (#target), not the pseudo-element node itself.
 fn hover_pseudo_region(doc: &mut HtmlDocument) -> pageframe_traits::node_id::NodeId {
     let target_id = doc.query_selector("#target").unwrap().unwrap();
@@ -94,7 +95,7 @@ fn hover_pseudo_region(doc: &mut HtmlDocument) -> pageframe_traits::node_id::Nod
     hover_id
 }
 
-/// Remove the class that generates the ::before pseudo-element so that the
+/// Remove the class that generates the `::before` pseudo-element so that the
 /// pseudo node is dropped on the next resolve.
 fn remove_pseudo(doc: &mut HtmlDocument) {
     let target_id = doc.query_selector("#target").unwrap().unwrap();

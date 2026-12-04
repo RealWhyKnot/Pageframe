@@ -58,15 +58,15 @@ fn the_sign_of_the_axis_turns_the_rotation_around() {
 #[test]
 fn a_rotation_leaving_the_plane_is_flattened_onto_it() {
     let harness = page();
-    let [a, b, c, d, e, f] =
+    let [m11, m12, m21, m22, m31, m32] =
         transform_coeffs(&harness, "#x").expect("rotate: x <angle> must apply");
-    assert_eq!([a, b, c, e], [1.0, 0.0, 0.0, 0.0]);
+    assert_eq!([m11, m12, m21, m31], [1.0, 0.0, 0.0, 0.0]);
     assert!(
-        d.abs() < 1e-9,
-        "a quarter turn about x leaves no height, got {d}"
+        m22.abs() < 1e-9,
+        "a quarter turn about x leaves no height, got {m22}"
     );
     assert!(
-        (f - 10.0).abs() < 1e-9,
-        "the box collapses onto its centre line, got {f}"
+        (m32 - 10.0).abs() < 1e-9,
+        "the box collapses onto its centre line, got {m32}"
     );
 }

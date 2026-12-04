@@ -3,6 +3,8 @@
 //! `WindowHandler` in wpt's `tools/serve/serve.py`. This lets the runner
 //! execute these tests through the regular testharness path without a server.
 
+use std::fmt::Write as _;
+
 /// The maximum set of `// META:` directives at the top of a JS test file,
 /// in file order. Parsing stops at the first non-META line (matching
 /// upstream's `read_script_metadata`).
@@ -24,7 +26,7 @@ fn parse_metas(js_source: &str) -> Vec<(&str, &str)> {
     metas
 }
 
-pub fn js_test_variants(js_source: &str) -> Vec<String> {
+pub(crate) fn js_test_variants(js_source: &str) -> Vec<String> {
     parse_metas(js_source)
         .into_iter()
         .filter(|(key, _)| *key == "variant")
@@ -44,12 +46,12 @@ fn globals_include_window(metas: &[(&str, &str)]) -> bool {
 /// Whether the runner can run this `.any.js` / `.window.js` test, i.e.
 /// whether it has a window variant. `.any.js` tests whose `// META: global=`
 /// list excludes the `window` global (worker-only tests) cannot be run.
-pub fn js_test_has_window_variant(relative_path: &str, js_source: &str) -> bool {
+pub(crate) fn js_test_has_window_variant(relative_path: &str, js_source: &str) -> bool {
     !relative_path.ends_with(".any.js") || globals_include_window(&parse_metas(js_source))
 }
 
 /// Build the wrapper HTML for a `.any.js` or `.window.js` test.
-pub fn wrapper_html_for_js_test(relative_path: &str, js_source: &str) -> String {
+pub(crate) fn wrapper_html_for_js_test(relative_path: &str, js_source: &str) -> String {
     let is_any = relative_path.ends_with(".any.js");
     let metas = parse_metas(js_source);
 
@@ -61,16 +63,18 @@ pub fn wrapper_html_for_js_test(relative_path: &str, js_source: &str) -> String 
                 meta_tags.push_str("<meta name=\"timeout\" content=\"long\">\n");
             }
             "title" => {
-                meta_tags.push_str(&format!(
-                    "<title>{}</title>\n",
+                let _ = writeln!(
+                    meta_tags,
+                    "<title>{}</title>",
                     html_escape::encode_text(value)
-                ));
+                );
             }
             "script" => {
-                script_tags.push_str(&format!(
-                    "<script src=\"{}\"></script>\n",
+                let _ = writeln!(
+                    script_tags,
+                    "<script src=\"{}\"></script>",
                     html_escape::encode_double_quoted_attribute(value)
-                ));
+                );
             }
             _ => {}
         }

@@ -1,18 +1,19 @@
 //! When a node referenced by interaction state is removed, the usual teardown
-//! steps must still run (matching browser semantics — WebKit
+//! steps must still run (matching browser semantics — `WebKit`
 //! `hoveredElementDidDetach`/`elementInActiveChainDidDetach`, Blink
 //! `HoveredElementDetached`/`ActiveChainNodeDetached`):
 //!
 //! - hover/active retarget to the nearest surviving element ancestor as a
 //!   transient bridge, so the `:hover`/`:active` styling on the surviving
 //!   chain never gaps; hover is then re-resolved against the (cached) pointer
-//!   position at the end of the next resolve pass (the analogue of WebKit's
+//!   position at the end of the next resolve pass (the analogue of `WebKit`'s
 //!   "fake mouse move"), correcting the bridge value. Simply nulling the ids
 //!   would orphan the element-state bits set along the ancestor chain,
 //!   leaving stale `:hover`/`:active` styling.
 //! - focus: resets to the body (encoded as `None`), running blur side-effects
 //!   (in particular disabling IME for text inputs).
 
+use keyboard_types::Modifiers;
 use pageframe_dom::{Document, DocumentConfig, NodeId};
 use pageframe_html::{HtmlDocument, HtmlProvider};
 use pageframe_traits::{
@@ -39,8 +40,8 @@ fn make_doc(html: &str, shell: Option<Arc<RecordingShell>>) -> HtmlDocument {
         html,
         DocumentConfig {
             viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
-            shell_provider: shell.map(|s| s as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
+            shell_provider: shell.map(|provider| -> Arc<dyn ShellProvider> { provider }),
             ..Default::default()
         },
     );
@@ -52,24 +53,24 @@ fn node_id(doc: &HtmlDocument, selector: &str) -> NodeId {
     doc.query_selector(selector).unwrap().expect(selector)
 }
 
-fn pointer_event(x: f32, y: f32, buttons: MouseEventButtons) -> PageframePointerEvent {
+fn pointer_event(pos_x: f32, pos_y: f32, buttons: MouseEventButtons) -> PageframePointerEvent {
     PageframePointerEvent {
         id: PageframePointerId::Mouse,
         is_primary: true,
         coords: PointerCoords {
-            page_x: x,
-            page_y: y,
-            screen_x: x,
-            screen_y: y,
-            client_x: x,
-            client_y: y,
+            page_x: pos_x,
+            page_y: pos_y,
+            screen_x: pos_x,
+            screen_y: pos_y,
+            client_x: pos_x,
+            client_y: pos_y,
         },
         button: MouseEventButton::Main,
         buttons,
-        mods: Default::default(),
+        mods: Modifiers::default(),
         details: PointerDetails::default(),
         element: Point::default(),
-        active_pointers: Default::default(),
+        active_pointers: Arc::default(),
     }
 }
 
@@ -194,7 +195,7 @@ fn ime_is_disabled_when_focused_text_input_is_removed() {
 <html><head><style> body { margin: 0; } </style></head>
 <body><input type="text" id="input"></body></html>
 "#,
-        Some(shell.clone()),
+        Some(Arc::clone(&shell)),
     );
     let input = node_id(&doc, "#input");
 

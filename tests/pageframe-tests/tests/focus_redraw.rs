@@ -44,8 +44,8 @@ fn make_doc() -> (HtmlDocument, Arc<RecordingShell>) {
         HTML,
         DocumentConfig {
             viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
-            shell_provider: Some(shell.clone() as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
+            shell_provider: Some(Arc::<RecordingShell>::clone(&shell)),
             ..Default::default()
         },
     );

@@ -5,7 +5,7 @@ use pageframe_dom::util::Color;
 use pageframe_dom::{BaseDocument, Document as _};
 use pageframe_paint::paint_scene;
 use peniko::Fill;
-use peniko::kurbo::Rect;
+use peniko::kurbo::{Affine, Rect};
 
 use super::{parse_and_resolve_document, pump_net_provider, pump_timers, run_document_scripts};
 use crate::{BufferKind, HEIGHT, SCALE, SubtestCounts, TestFlags, ThreadCtx, WIDTH};
@@ -17,7 +17,7 @@ const TIMER_BUDGET: Duration = Duration::from_millis(100);
 /// Runs a crashtest: the test passes if the document parses, executes its
 /// scripts, resolves style/layout, and renders without panicking. No image
 /// comparison is performed.
-pub fn process_crash_test(
+pub(crate) fn process_crash_test(
     ctx: &mut ThreadCtx,
     relative_path: &str,
     html: &str,
@@ -39,15 +39,18 @@ pub fn process_crash_test(
         // misattributed elsewhere
         let _ = script_document.take_js_errors();
 
-        let mut doc = script_document.inner_mut();
-        doc.resolve(0.0);
-        pump_net_provider(ctx, &mut doc);
-        render_to_buffer(ctx, &mut doc);
+        resolve_and_render(ctx, &mut script_document.inner_mut());
     } else {
         render_to_buffer(ctx, &mut document);
     }
 
     SubtestCounts::ONE_OF_ONE
+}
+
+fn resolve_and_render(ctx: &mut ThreadCtx, document: &mut BaseDocument) {
+    document.resolve(0.0);
+    pump_net_provider(ctx, document);
+    render_to_buffer(ctx, document);
 }
 
 fn render_to_buffer(ctx: &mut ThreadCtx, document: &mut BaseDocument) {
@@ -59,10 +62,10 @@ fn render_to_buffer(ctx: &mut ThreadCtx, document: &mut BaseDocument) {
             // Render white background
             scene.fill(
                 Fill::NonZero,
-                Default::default(),
+                Affine::default(),
                 Color::WHITE,
-                Default::default(),
-                &Rect::new(0.0, 0.0, WIDTH as f64, HEIGHT as f64),
+                None,
+                &Rect::new(0.0, 0.0, f64::from(WIDTH), f64::from(HEIGHT)),
             );
 
             paint_scene(scene, document, SCALE, WIDTH, HEIGHT, 0, 0);

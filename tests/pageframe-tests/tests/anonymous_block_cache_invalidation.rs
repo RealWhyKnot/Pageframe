@@ -19,7 +19,7 @@ fn make_doc(html: &str, incremental: bool) -> HtmlDocument {
         html,
         DocumentConfig {
             viewport: Some(Viewport::new(400, 400, 1.0, ColorScheme::Light)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             ..Default::default()
         },
     );
@@ -32,7 +32,7 @@ fn id(doc: &HtmlDocument, selector: &str) -> NodeId {
     doc.query_selector(selector).unwrap().unwrap()
 }
 
-fn y(doc: &HtmlDocument, selector: &str) -> f32 {
+fn pos_y(doc: &HtmlDocument, selector: &str) -> f32 {
     doc.get_node(id(doc, selector))
         .unwrap()
         .final_layout()
@@ -40,7 +40,7 @@ fn y(doc: &HtmlDocument, selector: &str) -> f32 {
         .y
 }
 
-fn w(doc: &HtmlDocument, selector: &str) -> f32 {
+fn width(doc: &HtmlDocument, selector: &str) -> f32 {
     doc.get_node(id(doc, selector))
         .unwrap()
         .final_layout()
@@ -48,7 +48,7 @@ fn w(doc: &HtmlDocument, selector: &str) -> f32 {
         .width
 }
 
-fn h(doc: &HtmlDocument, selector: &str) -> f32 {
+fn height(doc: &HtmlDocument, selector: &str) -> f32 {
     doc.get_node(id(doc, selector))
         .unwrap()
         .final_layout()
@@ -56,9 +56,9 @@ fn h(doc: &HtmlDocument, selector: &str) -> f32 {
         .height
 }
 
-/// Hover (a pure restyle) the node at `(x, y)` and re-resolve.
-fn hover(doc: &mut HtmlDocument, x: f32, y: f32, expected: &str, incremental: bool) {
-    let changed = doc.set_hover_to(x, y);
+/// Hover (a pure restyle) the node at `(pos_x, pos_y)` and re-resolve.
+fn hover(doc: &mut HtmlDocument, pos_x: f32, pos_y: f32, expected: &str, incremental: bool) {
+    let changed = doc.set_hover_to(pos_x, pos_y);
     assert!(
         changed,
         "hover should land on {expected} (incremental={incremental})"
@@ -91,13 +91,25 @@ const SIMPLE: &str = r#"<html><head><style>
 fn inline_block_resize_inside_anonymous_block() {
     for incremental in [false, true] {
         let mut doc = make_doc(SIMPLE, incremental);
-        let blk_y = y(&doc, "#blk");
+        let blk_y = pos_y(&doc, "#blk");
         assert!(blk_y >= 20.0, "incremental={incremental}");
-        assert_eq!(h(&doc, "#c"), blk_y + 10.0, "incremental={incremental}");
+        assert_eq!(
+            height(&doc, "#c"),
+            blk_y + 10.0,
+            "incremental={incremental}"
+        );
 
         hover(&mut doc, 60.0, 10.0, "#ib", incremental);
-        assert_eq!(y(&doc, "#blk"), blk_y + 40.0, "incremental={incremental}");
-        assert_eq!(h(&doc, "#c"), blk_y + 50.0, "incremental={incremental}");
+        assert_eq!(
+            pos_y(&doc, "#blk"),
+            blk_y + 40.0,
+            "incremental={incremental}"
+        );
+        assert_eq!(
+            height(&doc, "#c"),
+            blk_y + 50.0,
+            "incremental={incremental}"
+        );
     }
 }
 
@@ -129,17 +141,41 @@ fn inline_block_resize_inside_nested_anonymous_blocks() {
     for incremental in [false, true] {
         let mut doc = make_doc(NESTED, incremental);
         // lead(10) + item(line + 10) + trail(10)
-        let item_h = h(&doc, "#item");
+        let item_h = height(&doc, "#item");
         assert!(item_h >= 30.0, "incremental={incremental}");
-        assert_eq!(h(&doc, "#flex"), item_h, "incremental={incremental}");
-        assert_eq!(y(&doc, "#blk"), item_h + 20.0, "incremental={incremental}");
-        assert_eq!(h(&doc, "#c"), item_h + 30.0, "incremental={incremental}");
+        assert_eq!(height(&doc, "#flex"), item_h, "incremental={incremental}");
+        assert_eq!(
+            pos_y(&doc, "#blk"),
+            item_h + 20.0,
+            "incremental={incremental}"
+        );
+        assert_eq!(
+            height(&doc, "#c"),
+            item_h + 30.0,
+            "incremental={incremental}"
+        );
 
         hover(&mut doc, 60.0, 20.0, "#ib", incremental);
-        assert_eq!(h(&doc, "#item"), item_h + 40.0, "incremental={incremental}");
-        assert_eq!(h(&doc, "#flex"), item_h + 40.0, "incremental={incremental}");
-        assert_eq!(y(&doc, "#blk"), item_h + 60.0, "incremental={incremental}");
-        assert_eq!(h(&doc, "#c"), item_h + 70.0, "incremental={incremental}");
+        assert_eq!(
+            height(&doc, "#item"),
+            item_h + 40.0,
+            "incremental={incremental}"
+        );
+        assert_eq!(
+            height(&doc, "#flex"),
+            item_h + 40.0,
+            "incremental={incremental}"
+        );
+        assert_eq!(
+            pos_y(&doc, "#blk"),
+            item_h + 60.0,
+            "incremental={incremental}"
+        );
+        assert_eq!(
+            height(&doc, "#c"),
+            item_h + 70.0,
+            "incremental={incremental}"
+        );
     }
 }
 
@@ -162,11 +198,11 @@ const MAX_CONTENT: &str = r#"<html><head><style>
 fn inline_block_resize_updates_container_max_content_width() {
     for incremental in [false, true] {
         let mut doc = make_doc(MAX_CONTENT, incremental);
-        assert_eq!(w(&doc, "#c"), 50.0, "incremental={incremental}");
-        assert_eq!(w(&doc, "#blk"), 50.0, "incremental={incremental}");
+        assert_eq!(width(&doc, "#c"), 50.0, "incremental={incremental}");
+        assert_eq!(width(&doc, "#blk"), 50.0, "incremental={incremental}");
 
         hover(&mut doc, 25.0, 5.0, "#ib", incremental);
-        assert_eq!(w(&doc, "#c"), 150.0, "incremental={incremental}");
-        assert_eq!(w(&doc, "#blk"), 150.0, "incremental={incremental}");
+        assert_eq!(width(&doc, "#c"), 150.0, "incremental={incremental}");
+        assert_eq!(width(&doc, "#blk"), 150.0, "incremental={incremental}");
     }
 }

@@ -5,28 +5,29 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use html5ever::tokenizer::{
-    BufferQueue, StartTag, Token, TokenSink, TokenSinkResult, Tokenizer, states::RawKind,
+    BufferQueue, StartTag, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts,
+    states::RawKind,
 };
 
 use crate::test_runners::js_test_variants;
 
-pub struct Test {
+pub(crate) struct Test {
     pub path: PathBuf,
     pub url: String,
 }
 
-pub fn split_test_url(url: &str) -> (&str, &str) {
+pub(crate) fn split_test_url(url: &str) -> (&str, &str) {
     let index = url.find(['?', '#']).unwrap_or(url.len());
     url.split_at(index)
 }
 
-pub fn is_xml(path: &str) -> bool {
+pub(crate) fn is_xml(path: &str) -> bool {
     [".xht", ".xhtm", ".xhtml", ".xml", ".svg"]
         .iter()
         .any(|ext| split_test_url(path).0.ends_with(ext))
 }
 
-pub fn test_url(path: &str, variant: &str) -> String {
+pub(crate) fn test_url(path: &str, variant: &str) -> String {
     let path = if let Some(stem) = path.strip_suffix(".any.js") {
         format!("{stem}.any.html")
     } else if let Some(stem) = path.strip_suffix(".window.js") {
@@ -38,7 +39,7 @@ pub fn test_url(path: &str, variant: &str) -> String {
 }
 
 /// Keep variant screenshots distinct without unsafe or overlong filenames.
-pub fn artifact_name(url: &str) -> String {
+pub(crate) fn artifact_name(url: &str) -> String {
     let (path, suffix) = split_test_url(url);
     if suffix.is_empty() {
         return path.to_string();
@@ -48,8 +49,11 @@ pub fn artifact_name(url: &str) -> String {
     format!("{path}-variant-{:016x}", hasher.finish())
 }
 
-pub fn test_variants(path: &str, source: &str) -> Vec<String> {
-    let mut variants = if path.ends_with(".js") {
+pub(crate) fn test_variants(path: &str, source: &str) -> Vec<String> {
+    let mut variants = if Path::new(path)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("js"))
+    {
         js_test_variants(source)
     } else if !source.contains("variant") {
         Vec::new()
@@ -61,7 +65,7 @@ pub fn test_variants(path: &str, source: &str) -> Vec<String> {
                 ..Default::default()
             },
         )
-        .map(|doc| {
+        .map_or_default(|doc| {
             doc.descendants()
                 .filter(|node| {
                     node.has_tag_name(("http://www.w3.org/1999/xhtml", "meta"))
@@ -70,11 +74,10 @@ pub fn test_variants(path: &str, source: &str) -> Vec<String> {
                 .filter_map(|node| node.attribute("content").map(str::to_string))
                 .collect()
         })
-        .unwrap_or_default()
     } else {
         let input = BufferQueue::default();
         input.push_back(source.into());
-        let tokenizer = Tokenizer::new(VariantSink::default(), Default::default());
+        let tokenizer = Tokenizer::new(VariantSink::default(), TokenizerOpts::default());
         let _ = tokenizer.feed(&input);
         tokenizer.end();
         tokenizer.sink.0.into_inner()
@@ -95,23 +98,24 @@ pub fn test_variants(path: &str, source: &str) -> Vec<String> {
     variants
 }
 
-pub fn expand_test(wpt_dir: &Path, path: PathBuf, suffix: &str) -> Vec<Test> {
+pub(crate) fn expand_test(wpt_dir: &Path, path: &Path, suffix: &str) -> Vec<Test> {
     let relative_path = path
         .strip_prefix(wpt_dir)
-        .unwrap()
+        .expect("test path should be inside WPT_DIR")
         .to_string_lossy()
         .replace('\\', "/");
     let variants = if suffix.is_empty() {
-        std::fs::read_to_string(&path)
-            .map(|source| test_variants(&relative_path, &source))
-            .unwrap_or_else(|_| vec![String::new()])
+        std::fs::read_to_string(path).map_or_else(
+            |_| vec![String::new()],
+            |source| test_variants(&relative_path, &source),
+        )
     } else {
         vec![suffix.to_string()]
     };
     variants
         .into_iter()
         .map(|variant| Test {
-            path: path.clone(),
+            path: path.to_path_buf(),
             url: test_url(&relative_path, &variant),
         })
         .collect()
@@ -269,7 +273,7 @@ mod tests {
         doc.eval(
             "__pageframe_send_message([location.pathname, location.search, location.hash].join('|'));",
         );
-        assert!(doc.take_js_errors().is_empty());
+        assert_eq!(doc.take_js_errors(), Vec::<String>::new());
         assert_eq!(doc.take_messages(), ["/dom/test.any.html|?a=1&b=2|#part"]);
     }
 

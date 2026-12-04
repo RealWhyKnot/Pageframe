@@ -7,6 +7,7 @@ use pageframe_dom::traversal::TreeTraverser;
 use pageframe_dom::{BaseDocument, Document as _, DocumentConfig};
 use pageframe_html::{HtmlDocument, HtmlProvider};
 use pageframe_script::ScriptDocument;
+use pageframe_traits::net::NetProvider;
 use regex::Regex;
 use tracing::{debug, warn};
 
@@ -22,11 +23,13 @@ mod harness_test;
 mod js_wrapper;
 mod ref_test;
 
-pub use attr_test::process_attr_test;
-pub use crash_test::process_crash_test;
-pub use harness_test::process_harness_test;
-pub use js_wrapper::{js_test_has_window_variant, js_test_variants, wrapper_html_for_js_test};
-pub use ref_test::process_ref_test;
+pub(crate) use attr_test::process_attr_test;
+pub(crate) use crash_test::process_crash_test;
+pub(crate) use harness_test::process_harness_test;
+pub(crate) use js_wrapper::{
+    js_test_has_window_variant, js_test_variants, wrapper_html_for_js_test,
+};
+pub(crate) use ref_test::process_ref_test;
 
 static TIMEOUT_QUARANTINE: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
     let mut tests = HashMap::new();
@@ -67,7 +70,7 @@ fn as_js_script_element(node: &pageframe_dom::Node) -> Option<&pageframe_dom::no
 /// either a JavaScript-typed `<script>` element with a `src` attribute or
 /// inline content, or a `<body onload="...">` handler (which the script
 /// runtime installs as the window's `load` handler)?
-pub fn document_has_scripts(doc: &BaseDocument) -> bool {
+pub(crate) fn document_has_scripts(doc: &BaseDocument) -> bool {
     TreeTraverser::new(doc).any(|node_id| {
         let Some(node) = doc.get_node(node_id) else {
             return false;
@@ -91,13 +94,13 @@ pub fn document_has_scripts(doc: &BaseDocument) -> bool {
 /// natively by the attr test runner) and testharness `setup()` calls
 static TRIVIAL_ATTR_SCRIPT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"checkLayout\(\s*['"][^'"]*['"]\s*(,\s*(true|false))?\s*\)\s*;?|setup\(\s*\{[^{}]*\}\s*\)\s*;?"#)
-        .unwrap()
+        .expect("valid trivial attr script regex")
 });
 
 /// Does a checkLayout (attr) test's inline script do anything beyond calling
 /// `checkLayout()` (e.g. generate the test DOM)? If so, scripts must be
 /// executed before the native layout checks can see the full test DOM.
-pub fn attr_test_needs_scripts(doc: &BaseDocument) -> bool {
+pub(crate) fn attr_test_needs_scripts(doc: &BaseDocument) -> bool {
     TreeTraverser::new(doc).any(|node_id| {
         let Some(node) = doc.get_node(node_id) else {
             return false;
@@ -118,7 +121,7 @@ pub fn attr_test_needs_scripts(doc: &BaseDocument) -> bool {
 
 /// Wrap a parsed document in a [`ScriptDocument`] with the WPT script fetcher
 /// and execute its scripts
-pub fn run_document_scripts(ctx: &ThreadCtx, document: BaseDocument) -> ScriptDocument {
+pub(crate) fn run_document_scripts(ctx: &ThreadCtx, document: BaseDocument) -> ScriptDocument {
     // The runner drives timers manually via `pump_timers`, so the background
     // timer wakeup thread is unnecessary. Timers run on virtual time: there is
     // no external event source, so `pump_timers` fast-forwards the clock to
@@ -140,7 +143,7 @@ pub fn run_document_scripts(ctx: &ThreadCtx, document: BaseDocument) -> ScriptDo
 /// it, so timers fire in deadline order without wall-clock waiting. `budget`
 /// bounds both virtual time and (as a backstop for timer callbacks which
 /// reschedule themselves indefinitely, e.g. rAF loops) real time.
-pub fn pump_timers<T>(
+pub(crate) fn pump_timers<T>(
     document: &mut ScriptDocument,
     budget: Duration,
     mut check: impl FnMut(&mut ScriptDocument) -> Option<T>,
@@ -164,13 +167,32 @@ pub fn pump_timers<T>(
     }
 }
 
-pub struct SubtestResult {
+pub(crate) struct SubtestResult {
     pub name: String,
     pub status: TestStatus,
     pub errors: Vec<String>,
 }
 
-pub fn process_test_file(
+fn skip_result(
+    kind: TestKind,
+    flags: TestFlags,
+) -> (
+    TestKind,
+    TestFlags,
+    TestStatus,
+    SubtestCounts,
+    Vec<SubtestResult>,
+) {
+    (
+        kind,
+        flags,
+        TestStatus::Skip,
+        SubtestCounts::ZERO_OF_ZERO,
+        Vec::new(),
+    )
+}
+
+pub(crate) fn process_test_file(
     ctx: &mut ThreadCtx,
     relative_path: &str,
     test_url: &str,
@@ -187,13 +209,7 @@ pub fn process_test_file(
         && let Some(reason) = TIMEOUT_QUARANTINE.get(relative_path)
     {
         debug!("Skipping quarantined test {relative_path}: {reason}");
-        return (
-            TestKind::TestHarness,
-            TestFlags::empty(),
-            TestStatus::Skip,
-            SubtestCounts::ZERO_OF_ZERO,
-            Vec::new(),
-        );
+        return skip_result(TestKind::TestHarness, TestFlags::empty());
     }
 
     let file_contents = match fs::read_to_string(ctx.wpt_dir.join(relative_path)) {
@@ -201,43 +217,12 @@ pub fn process_test_file(
         Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
             // Tests encoded as UTF-16 or a legacy encoding are not supported: skip them.
             warn!("Skipping {relative_path}: not valid UTF-8");
-            return (
-                TestKind::Unknown,
-                TestFlags::empty(),
-                TestStatus::Skip,
-                SubtestCounts::ZERO_OF_ZERO,
-                Vec::new(),
-            );
+            return skip_result(TestKind::Unknown, TestFlags::empty());
         }
         Err(err) => panic!("Failed to read {relative_path}: {err}"),
     };
 
-    // Compute flags
-    let mut flags = TestFlags::empty();
-    if ctx.float_re.is_match(&file_contents) {
-        flags |= TestFlags::USES_FLOAT;
-    }
-    if ctx.intrinsic_re.is_match(&file_contents) {
-        flags |= TestFlags::USES_INTRINSIC_SIZE;
-    }
-    if ctx.calc_re.is_match(&file_contents) {
-        flags |= TestFlags::USES_CALC;
-    }
-    if ctx.direction_re.is_match(&file_contents) {
-        flags |= TestFlags::USES_DIRECTION;
-    }
-    if ctx.writing_mode_re.is_match(&file_contents) {
-        flags |= TestFlags::USES_WRITING_MODE;
-    }
-    if ctx.subgrid_re.is_match(&file_contents) {
-        flags |= TestFlags::USES_SUBGRID;
-    }
-    if ctx.grid_lanes_re.is_match(&file_contents) {
-        flags |= TestFlags::USES_GRID_LANES;
-    }
-    if ctx.script_re.is_match(&file_contents) {
-        flags |= TestFlags::USES_SCRIPT;
-    }
+    let mut flags = compute_test_flags(ctx, &file_contents);
 
     // JS-file (`.any.js` / `.window.js`) testharness test: synthesize the
     // wrapper HTML which wptserve would serve and run it as a harness test
@@ -246,13 +231,7 @@ pub fn process_test_file(
 
         // No window variant (worker-only test): not a runnable test
         if !js_test_has_window_variant(relative_path, &file_contents) {
-            return (
-                TestKind::Unknown,
-                flags,
-                TestStatus::Skip,
-                SubtestCounts::ZERO_OF_ZERO,
-                Vec::new(),
-            );
+            return skip_result(TestKind::Unknown, flags);
         }
 
         let html = wrapper_html_for_js_test(relative_path, &file_contents);
@@ -268,26 +247,7 @@ pub fn process_test_file(
     }
 
     // Ref Test
-    let mut match_references: Vec<String> = Vec::new();
-    let mut mismatch_references: Vec<String> = Vec::new();
-    for link in ctx.link_re.find_iter(&file_contents) {
-        let tag = link.as_str();
-        let Some(rel) = ctx.rel_re.captures(tag).and_then(|c| c.get(1)) else {
-            continue;
-        };
-        let Some(href) = ctx
-            .href_re
-            .captures(tag)
-            .and_then(|c| c.get(1).or(c.get(2)))
-        else {
-            continue;
-        };
-        match rel.as_str() {
-            "match" => match_references.push(href.as_str().to_string()),
-            "mismatch" => mismatch_references.push(href.as_str().to_string()),
-            _ => {}
-        }
-    }
+    let (match_references, mismatch_references) = collect_ref_links(ctx, &file_contents);
     if !match_references.is_empty() || !mismatch_references.is_empty() {
         let counts = process_ref_test(
             ctx,
@@ -306,11 +266,11 @@ pub fn process_test_file(
     let mut matches = ctx.attrtest_re.captures_iter(&file_contents);
     let first = matches.next();
     let second = matches.next();
-    if first.is_some() && second.is_none() {
+    if let (Some(captures), None) = (first, second)
+        && let Some(selector_match) = captures.get(1)
+    {
         // TODO: handle tests with multiple calls to checkLayout.
-        #[allow(clippy::unnecessary_unwrap)]
-        let captures = first.unwrap();
-        let selector = captures.get(1).unwrap().as_str().to_string();
+        let selector = selector_match.as_str().to_string();
         drop(matches);
 
         debug!("{selector}");
@@ -328,13 +288,64 @@ pub fn process_test_file(
     }
 
     // TODO: Handle other test formats.
-    (
-        TestKind::Unknown,
-        flags,
-        TestStatus::Skip,
-        SubtestCounts::ZERO_OF_ZERO,
-        Vec::new(),
-    )
+    skip_result(TestKind::Unknown, flags)
+}
+
+fn compute_test_flags(ctx: &ThreadCtx, file_contents: &str) -> TestFlags {
+    let mut flags = TestFlags::empty();
+    if ctx.float_re.is_match(file_contents) {
+        flags |= TestFlags::USES_FLOAT;
+    }
+    if ctx.intrinsic_re.is_match(file_contents) {
+        flags |= TestFlags::USES_INTRINSIC_SIZE;
+    }
+    if ctx.calc_re.is_match(file_contents) {
+        flags |= TestFlags::USES_CALC;
+    }
+    if ctx.direction_re.is_match(file_contents) {
+        flags |= TestFlags::USES_DIRECTION;
+    }
+    if ctx.writing_mode_re.is_match(file_contents) {
+        flags |= TestFlags::USES_WRITING_MODE;
+    }
+    if ctx.subgrid_re.is_match(file_contents) {
+        flags |= TestFlags::USES_SUBGRID;
+    }
+    if ctx.grid_lanes_re.is_match(file_contents) {
+        flags |= TestFlags::USES_GRID_LANES;
+    }
+    if ctx.script_re.is_match(file_contents) {
+        flags |= TestFlags::USES_SCRIPT;
+    }
+    flags
+}
+
+fn collect_ref_links(ctx: &ThreadCtx, file_contents: &str) -> (Vec<String>, Vec<String>) {
+    let mut match_references = Vec::new();
+    let mut mismatch_references = Vec::new();
+    for link in ctx.link_re.find_iter(file_contents) {
+        let tag = link.as_str();
+        let Some(rel) = ctx
+            .rel_re
+            .captures(tag)
+            .and_then(|captures| captures.get(1))
+        else {
+            continue;
+        };
+        let Some(href) = ctx
+            .href_re
+            .captures(tag)
+            .and_then(|captures| captures.get(1).or(captures.get(2)))
+        else {
+            continue;
+        };
+        match rel.as_str() {
+            "match" => match_references.push(href.as_str().to_string()),
+            "mismatch" => mismatch_references.push(href.as_str().to_string()),
+            _ => {}
+        }
+    }
+    (match_references, mismatch_references)
 }
 
 fn is_crash_test(relative_path: &str) -> bool {
@@ -352,10 +363,17 @@ fn parse_and_resolve_document(
     relative_path: &str,
 ) -> BaseDocument {
     ctx.net_provider.reset();
+    let net_provider = Arc::clone(&ctx.net_provider);
+    let net_provider: Arc<dyn NetProvider> = net_provider;
     let config = DocumentConfig {
-        base_url: Some(ctx.dummy_base_url.join(relative_path).unwrap().to_string()),
+        base_url: Some(
+            ctx.dummy_base_url
+                .join(relative_path)
+                .expect("relative test path should join onto dummy base URL")
+                .to_string(),
+        ),
         font_ctx: Some(ctx.font_ctx.clone()),
-        net_provider: Some(Arc::clone(&ctx.net_provider) as _),
+        net_provider: Some(net_provider),
         navigation_provider: Some(Arc::clone(&ctx.navigation_provider)),
         // Required for `innerHTML` support when the document is upgraded to
         // a `ScriptDocument` (harness tests and ref tests with scripts)
@@ -382,7 +400,7 @@ fn parse_and_resolve_document(
 /// Load pending resources (stylesheets, images, fonts), re-resolving the document
 /// as they arrive. Loops because loading a resource may result in further
 /// resources being requested.
-pub fn pump_net_provider(ctx: &ThreadCtx, document: &mut BaseDocument) {
+pub(crate) fn pump_net_provider(ctx: &ThreadCtx, document: &mut BaseDocument) {
     let start = Instant::now();
     while ctx.net_provider.pending_item_count() > 0 {
         ctx.net_provider.for_each(|_| {});

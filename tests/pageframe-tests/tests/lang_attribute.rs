@@ -6,9 +6,16 @@ use pageframe_test_harness::Harness;
 
 fn lang_of(harness: &Harness, selector: &str) -> String {
     let id = harness.node(selector);
-    let doc = harness.base();
-    let styles = doc.get_node(id).unwrap().primary_styles().unwrap();
-    styles.get_font()._x_lang.0.to_string()
+    harness
+        .base()
+        .get_node(id)
+        .unwrap()
+        .primary_styles()
+        .unwrap()
+        .get_font()
+        ._x_lang
+        .0
+        .to_string()
 }
 
 fn page(html_attrs: &str, body: &str) -> Harness {
@@ -48,9 +55,9 @@ fn an_empty_attribute_resets_to_unknown() {
 #[test]
 fn xml_lang_takes_precedence_over_lang() {
     let mut harness = page("", "<p id=p lang=en>text</p>");
-    let p = harness.node("#p");
+    let para = harness.node("#p");
     harness.base_mut().mutate().set_attribute(
-        p,
+        para,
         QualName::new(None, ns!(xml), local_name!("lang")),
         "ja",
     );
@@ -62,14 +69,14 @@ fn xml_lang_takes_precedence_over_lang() {
 #[test]
 fn xml_lang_takes_precedence_over_a_later_lang() {
     let mut harness = page("", "<p id=p>text</p>");
-    let p = harness.node("#p");
+    let para = harness.node("#p");
     harness.base_mut().mutate().set_attribute(
-        p,
+        para,
         QualName::new(None, ns!(xml), local_name!("lang")),
         "ja",
     );
     harness.base_mut().mutate().set_attribute(
-        p,
+        para,
         QualName::new(None, ns!(), local_name!("lang")),
         "en",
     );
@@ -82,9 +89,9 @@ fn changing_the_attribute_at_runtime_restyles_descendants() {
     let mut harness = page("lang=en", "<div id=d><p id=p>text</p></div>");
     assert_eq!(lang_of(&harness, "#p"), "en");
 
-    let d = harness.node("#d");
+    let div = harness.node("#d");
     harness.base_mut().mutate().set_attribute(
-        d,
+        div,
         QualName::new(None, ns!(), local_name!("lang")),
         "ja",
     );
@@ -94,7 +101,7 @@ fn changing_the_attribute_at_runtime_restyles_descendants() {
     harness
         .base_mut()
         .mutate()
-        .clear_attribute(d, QualName::new(None, ns!(), local_name!("lang")));
+        .clear_attribute(div, QualName::new(None, ns!(), local_name!("lang")));
     harness.pump();
     assert_eq!(lang_of(&harness, "#p"), "en");
 }

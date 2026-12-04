@@ -20,7 +20,7 @@ fn doc_for(css: &str, scale: f32) -> HtmlDocument {
         &html,
         DocumentConfig {
             viewport: Some(Viewport::new(400, 400, scale, ColorScheme::Light)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             ..Default::default()
         },
     );
@@ -39,9 +39,9 @@ fn box_transform_coeffs(doc: &HtmlDocument) -> [f64; 6] {
 }
 
 fn assert_coeffs_approx_eq(actual: [f64; 6], expected: [f64; 6]) {
-    for (a, e) in actual.iter().zip(expected.iter()) {
+    for (got, want) in actual.iter().zip(expected.iter()) {
         assert!(
-            (a - e).abs() < 1e-6,
+            (got - want).abs() < 1e-6,
             "expected {expected:?}, got {actual:?}"
         );
     }

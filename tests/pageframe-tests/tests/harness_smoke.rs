@@ -44,7 +44,7 @@ fn html_click_focuses_and_checks_checkbox() {
         .base()
         .get_node(checkbox)
         .and_then(|node| node.element_data())
-        .and_then(|el| el.checkbox_input_checked())
+        .and_then(pageframe_dom::ElementData::checkbox_input_checked)
         .unwrap();
     assert!(is_checked);
 }
@@ -64,7 +64,9 @@ fn html_type_text_into_input() {
     let doc = harness.base();
     let element = doc.get_node(node_id).unwrap().element_data().unwrap();
     let text_input = element.text_input_data().unwrap();
-    assert_eq!(text_input.editor.text(), "hi");
+    let text = text_input.editor.text().to_string();
+    drop(doc);
+    assert_eq!(text, "hi");
 }
 
 #[test]

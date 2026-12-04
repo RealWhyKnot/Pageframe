@@ -35,7 +35,7 @@ fn make_doc() -> HtmlDocument {
         HTML,
         DocumentConfig {
             viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             ..Default::default()
         },
     );
@@ -48,12 +48,12 @@ fn color_of(doc: &BaseDocument, selector: &str) -> [u8; 3] {
     let node = doc.get_node(node_id).unwrap();
     let styles = node.primary_styles().unwrap();
     let color = styles.clone_color().into_srgb_legacy();
-    let srgb = color.raw_components();
-    [
-        (srgb[0] * 255.0).round() as u8,
-        (srgb[1] * 255.0).round() as u8,
-        (srgb[2] * 255.0).round() as u8,
-    ]
+    let [red, green, blue, _] = color.raw_components();
+    [red, green, blue].map(|component| {
+        format!("{:.0}", (component * 255.0).round().clamp(0.0, 255.0) + 0.0)
+            .parse::<u8>()
+            .unwrap()
+    })
 }
 
 /// A lone `set_style_property` call between two renders must restyle the node.

@@ -1,6 +1,7 @@
 //! Fragment navigation: resolving a URL fragment (the `#...` part) to an element
 //! and scrolling the viewport to it.
 
+use keyboard_types::Modifiers;
 use pageframe_dom::{Document, DocumentConfig, FontContext, ScrollBehavior, ScrollLogicalPosition};
 use pageframe_html::{HtmlDocument, HtmlProvider};
 use pageframe_traits::{
@@ -19,7 +20,7 @@ fn layout_doc(html: &str) -> HtmlDocument {
         DocumentConfig {
             // A short window so that tall content is scrollable.
             viewport: Some(Viewport::new(800, 200, 1.0, ColorScheme::Light)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             font_ctx: Some(FontContext::new()),
             ..Default::default()
         },
@@ -42,43 +43,43 @@ fn drive_until_settled(doc: &mut HtmlDocument) {
     }
 }
 
-fn pointer_event(x: f32, y: f32) -> PageframePointerEvent {
+fn pointer_event(pos_x: f32, pos_y: f32) -> PageframePointerEvent {
     PageframePointerEvent {
         id: PageframePointerId::Mouse,
         is_primary: true,
         coords: PointerCoords {
-            page_x: x,
-            page_y: y,
-            screen_x: x,
-            screen_y: y,
-            client_x: x,
-            client_y: y,
+            page_x: pos_x,
+            page_y: pos_y,
+            screen_x: pos_x,
+            screen_y: pos_y,
+            client_x: pos_x,
+            client_y: pos_y,
         },
         button: MouseEventButton::Main,
         buttons: MouseEventButtons::from(MouseEventButton::Main),
-        mods: Default::default(),
+        mods: Modifiers::default(),
         details: PointerDetails::default(),
         element: Point::default(),
-        active_pointers: Default::default(),
+        active_pointers: Arc::default(),
     }
 }
 
-fn click(doc: &mut HtmlDocument, x: f32, y: f32) {
-    let event = pointer_event(x, y);
+fn click(doc: &mut HtmlDocument, pos_x: f32, pos_y: f32) {
+    let event = pointer_event(pos_x, pos_y);
     doc.handle_ui_event(UiEvent::PointerDown(event.clone()));
     doc.handle_ui_event(UiEvent::PointerUp(event));
 }
 
-/// Move the mouse to `(x, y)` (so the wheel targets the hovered element) and scroll by
+/// Move the mouse to `(pos_x, pos_y)` (so the wheel targets the hovered element) and scroll by
 /// `(delta_x, delta_y)` pixels. Negative `delta_y` scrolls the content down.
-fn wheel_at(doc: &mut HtmlDocument, x: f32, y: f32, delta_x: f64, delta_y: f64) {
-    let event = pointer_event(x, y);
+fn wheel_at(doc: &mut HtmlDocument, pos_x: f32, pos_y: f32, delta_x: f64, delta_y: f64) {
+    let event = pointer_event(pos_x, pos_y);
     doc.handle_ui_event(UiEvent::PointerMove(event.clone()));
     doc.handle_ui_event(UiEvent::Wheel(PageframeWheelEvent {
         delta: PageframeWheelDelta::Pixels(delta_x, delta_y),
         coords: event.coords,
         buttons: MouseEventButtons::empty(),
-        mods: Default::default(),
+        mods: Modifiers::default(),
         element: Point::default(),
     }));
 }
@@ -115,7 +116,7 @@ fn scroll_to_fragment_scrolls_to_element() {
     let mut doc = layout_doc(HTML);
 
     let target = doc.query_selector("#target").unwrap().unwrap();
-    let target_y = doc.get_node(target).unwrap().final_layout().location.y as f64;
+    let target_y = f64::from(doc.get_node(target).unwrap().final_layout().location.y);
     assert!(target_y > 0.0);
 
     let found = doc.scroll_to_fragment("target");
@@ -149,7 +150,7 @@ fn scroll_to_fragment_smooth_animates_to_element() {
     let mut doc = layout_doc(HTML);
 
     let target = doc.query_selector("#target").unwrap().unwrap();
-    let target_y = doc.get_node(target).unwrap().final_layout().location.y as f64;
+    let target_y = f64::from(doc.get_node(target).unwrap().final_layout().location.y);
     assert!(target_y > 0.0);
 
     // Starting a smooth scroll should register an animation but not jump instantly.
@@ -198,7 +199,7 @@ fn scroll_into_view_smooth_animates() {
     let mut doc = layout_doc(HTML);
 
     let target = doc.query_selector("#target").unwrap().unwrap();
-    let target_y = doc.get_node(target).unwrap().final_layout().location.y as f64;
+    let target_y = f64::from(doc.get_node(target).unwrap().final_layout().location.y);
 
     doc.scroll_into_view(
         target,
@@ -309,11 +310,12 @@ fn scroll_to_sets_element_offset_and_clamps() {
     assert_eq!(doc.get_node(scroller).unwrap().scroll_offset().y, 200.0);
 
     // Scrolling far past the end clamps to the element's maximum scroll offset.
-    let max = doc
-        .get_node(scroller)
-        .unwrap()
-        .final_layout()
-        .scroll_height() as f64;
+    let max = f64::from(
+        doc.get_node(scroller)
+            .unwrap()
+            .final_layout()
+            .scroll_height(),
+    );
     assert!(max > 0.0);
     doc.scroll_to(scroller, 0.0, 100_000.0, ScrollBehavior::Instant);
     assert_eq!(doc.get_node(scroller).unwrap().scroll_offset().y, max);

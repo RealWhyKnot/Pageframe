@@ -14,7 +14,7 @@ fn make_doc(html: &str, incremental: bool) -> HtmlDocument {
         html,
         DocumentConfig {
             viewport: Some(Viewport::new(400, 400, 1.0, ColorScheme::Light)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             incremental: Some(incremental),
             ..Default::default()
         },
@@ -29,31 +29,35 @@ fn id(doc: &HtmlDocument, selector: &str) -> NodeId {
         .unwrap_or_else(|| panic!("no node matches {selector}"))
 }
 
+fn f64_to_f32(val: f64) -> f32 {
+    format!("{val}").parse().unwrap()
+}
+
 /// Absolute (document) position of the node's border box, from layout.
 fn abs_pos(doc: &HtmlDocument, node_id: NodeId) -> (f32, f32) {
     let node = doc.get_node(node_id).unwrap();
-    let mut x = node.final_layout().location.x;
-    let mut y = node.final_layout().location.y;
+    let mut pos_x = node.final_layout().location.x;
+    let mut pos_y = node.final_layout().location.y;
     let mut current = node.containing_block();
     while let Some(parent_id) = current {
         let parent = doc.get_node(parent_id).unwrap();
-        x += parent.final_layout().location.x - parent.scroll_offset().x as f32;
-        y += parent.final_layout().location.y - parent.scroll_offset().y as f32;
+        pos_x += parent.final_layout().location.x - f64_to_f32(parent.scroll_offset().x);
+        pos_y += parent.final_layout().location.y - f64_to_f32(parent.scroll_offset().y);
         current = parent.containing_block();
     }
-    (x, y)
+    (pos_x, pos_y)
 }
 
 fn center(doc: &HtmlDocument, selector: &str) -> (f32, f32) {
     let node_id = id(doc, selector);
-    let (x, y) = abs_pos(doc, node_id);
+    let (pos_x, pos_y) = abs_pos(doc, node_id);
     let size = doc.get_node(node_id).unwrap().final_layout().size;
-    (x + size.width / 2.0, y + size.height / 2.0)
+    (pos_x + size.width / 2.0, pos_y + size.height / 2.0)
 }
 
-fn hit(doc: &HtmlDocument, x: f32, y: f32) -> NodeId {
-    doc.hit(x, y)
-        .unwrap_or_else(|| panic!("nothing hit at ({x}, {y})"))
+fn hit(doc: &HtmlDocument, pos_x: f32, pos_y: f32) -> NodeId {
+    doc.hit(pos_x, pos_y)
+        .unwrap_or_else(|| panic!("nothing hit at ({pos_x}, {pos_y})"))
         .node_id
 }
 
@@ -62,7 +66,7 @@ fn hit(doc: &HtmlDocument, x: f32, y: f32) -> NodeId {
 fn hoisted_entry(doc: &HtmlDocument, sc_root: NodeId, child: NodeId) -> Option<(i32, (f32, f32))> {
     let root = doc.get_node(sc_root).unwrap();
     let sc = root.stacking_context.as_ref()?;
-    let entry = sc.children.iter().find(|c| c.node_id == child)?;
+    let entry = sc.children.iter().find(|item| item.node_id == child)?;
     let offset = entry.position(doc.tree(), sc_root);
     let location = doc.get_node(child).unwrap().final_layout().location;
     Some((
@@ -72,8 +76,8 @@ fn hoisted_entry(doc: &HtmlDocument, sc_root: NodeId, child: NodeId) -> Option<(
 }
 
 fn hover(doc: &mut HtmlDocument, selector: &str) {
-    let (x, y) = center(doc, selector);
-    assert!(doc.set_hover_to(x, y), "hover {selector}");
+    let (pos_x, pos_y) = center(doc, selector);
+    assert!(doc.set_hover_to(pos_x, pos_y), "hover {selector}");
     doc.resolve(0.0);
 }
 
@@ -100,28 +104,31 @@ const STALE_POSITION: &str = r#"<html><head><style>
 fn hoisted_position_follows_layout_in_same_frame() {
     for incremental in [true, false] {
         let mut doc = make_doc(STALE_POSITION, incremental);
-        let a = id(&doc, "#a");
-        let b = id(&doc, "#b");
+        let node_a = id(&doc, "#a");
+        let node_b = id(&doc, "#b");
         let root = doc.root_element().id;
 
-        assert_eq!(hit(&doc, 50.0, 30.0), b);
-        assert_eq!(hoisted_entry(&doc, root, b), Some((1, (0.0, 20.0))));
+        assert_eq!(hit(&doc, 50.0, 30.0), node_b);
+        assert_eq!(hoisted_entry(&doc, root, node_b), Some((1, (0.0, 20.0))));
 
         // Hover A (single resolve): A is 60px tall, B starts at y=60.
         assert!(doc.set_hover_to(50.0, 10.0));
         doc.resolve(0.0);
-        assert_eq!(doc.get_node(a).unwrap().final_layout().size.height, 60.0);
-        assert_eq!(abs_pos(&doc, b), (0.0, 60.0));
-
-        assert_eq!(hit(&doc, 50.0, 70.0), b, "incremental={incremental}");
-        assert_ne!(hit(&doc, 50.0, 30.0), b, "incremental={incremental}");
         assert_eq!(
-            hoisted_entry(&doc, root, b),
+            doc.get_node(node_a).unwrap().final_layout().size.height,
+            60.0
+        );
+        assert_eq!(abs_pos(&doc, node_b), (0.0, 60.0));
+
+        assert_eq!(hit(&doc, 50.0, 70.0), node_b, "incremental={incremental}");
+        assert_ne!(hit(&doc, 50.0, 30.0), node_b, "incremental={incremental}");
+        assert_eq!(
+            hoisted_entry(&doc, root, node_b),
             Some((1, (0.0, 60.0))),
             "incremental={incremental}"
         );
         assert_eq!(
-            hoisted_child_position(doc.tree(), root, b),
+            hoisted_child_position(doc.tree(), root, node_b),
             taffy::Point { x: 0.0, y: 0.0 }
         );
     }
@@ -151,12 +158,12 @@ const REPLAY: &str = r#"<html><head><style>
 fn clean_subtree_entries_are_replayed() {
     for incremental in [true, false] {
         let mut doc = make_doc(REPLAY, incremental);
-        let r = id(&doc, "#r");
-        let z = id(&doc, "#z");
+        let root_r = id(&doc, "#r");
+        let node_z = id(&doc, "#z");
         let s1 = id(&doc, "#s1");
 
-        assert!(doc.get_node(r).unwrap().stacking_context.is_some());
-        assert_eq!(hoisted_entry(&doc, r, z), Some((1, (5.0, 5.0))));
+        assert!(doc.get_node(root_r).unwrap().stacking_context.is_some());
+        assert_eq!(hoisted_entry(&doc, root_r, node_z), Some((1, (5.0, 5.0))));
         let s1_cache_len = doc
             .get_node(s1)
             .unwrap()
@@ -175,12 +182,12 @@ fn clean_subtree_entries_are_replayed() {
             50.0
         );
         assert_eq!(
-            hoisted_entry(&doc, r, z),
+            hoisted_entry(&doc, root_r, node_z),
             Some((1, (5.0, 5.0))),
             "incremental={incremental}: S1's entry is still present in R"
         );
         assert_eq!(
-            doc.get_node(r)
+            doc.get_node(root_r)
                 .unwrap()
                 .stacking_context
                 .as_ref()
@@ -192,17 +199,17 @@ fn clean_subtree_entries_are_replayed() {
 
         unhover(&mut doc);
         hover(&mut doc, "#c");
-        assert_eq!(hoisted_entry(&doc, r, z), Some((1, (5.0, 5.0))));
+        assert_eq!(hoisted_entry(&doc, root_r, node_z), Some((1, (5.0, 5.0))));
 
         unhover(&mut doc);
         hover(&mut doc, "#z");
         assert_eq!(
-            hoisted_entry(&doc, r, z),
+            hoisted_entry(&doc, root_r, node_z),
             Some((3, (5.0, 5.0))),
             "incremental={incremental}: z-index change rebuilds the entry"
         );
         unhover(&mut doc);
-        assert_eq!(hoisted_entry(&doc, r, z), Some((1, (5.0, 5.0))));
+        assert_eq!(hoisted_entry(&doc, root_r, node_z), Some((1, (5.0, 5.0))));
     }
 }
 
@@ -220,17 +227,17 @@ const PERCENT: &str = r#"<html><head><style>
 fn viewport_resize_moves_hoisted_box_without_rebuild() {
     for incremental in [true, false] {
         let mut doc = make_doc(PERCENT, incremental);
-        let b = id(&doc, "#b");
+        let node_b = id(&doc, "#b");
         let root = doc.root_element().id;
-        assert_eq!(abs_pos(&doc, b), (200.0, 0.0));
-        assert_eq!(hit(&doc, 210.0, 10.0), b);
+        assert_eq!(abs_pos(&doc, node_b), (200.0, 0.0));
+        assert_eq!(hit(&doc, 210.0, 10.0), node_b);
 
         doc.set_viewport(Viewport::new(200, 400, 1.0, ColorScheme::Light));
         doc.resolve(0.0);
-        assert_eq!(abs_pos(&doc, b), (100.0, 0.0));
-        assert_eq!(hit(&doc, 110.0, 10.0), b, "incremental={incremental}");
-        assert_ne!(hit(&doc, 90.0, 10.0), b, "incremental={incremental}");
-        assert_eq!(hoisted_entry(&doc, root, b), Some((1, (100.0, 0.0))));
+        assert_eq!(abs_pos(&doc, node_b), (100.0, 0.0));
+        assert_eq!(hit(&doc, 110.0, 10.0), node_b, "incremental={incremental}");
+        assert_ne!(hit(&doc, 90.0, 10.0), node_b, "incremental={incremental}");
+        assert_eq!(hoisted_entry(&doc, root, node_b), Some((1, (100.0, 0.0))));
     }
 }
 
@@ -250,25 +257,25 @@ const SCROLL: &str = r#"<html><head><style>
 fn scroll_moves_hoisted_box_without_resolve() {
     for incremental in [true, false] {
         let mut doc = make_doc(SCROLL, incremental);
-        let s = id(&doc, "#s");
-        let b = id(&doc, "#b");
+        let scroller = id(&doc, "#s");
+        let node_b = id(&doc, "#b");
         let root = doc.root_element().id;
 
         // B is at y=100 inside a 50px scroller: not visible.
-        assert_ne!(hit(&doc, 50.0, 20.0), b);
-        assert_eq!(hoisted_entry(&doc, root, b), Some((1, (0.0, 100.0))));
+        assert_ne!(hit(&doc, 50.0, 20.0), node_b);
+        assert_eq!(hoisted_entry(&doc, root, node_b), Some((1, (0.0, 100.0))));
 
         let generation = doc.tree().geometry_generation();
-        doc.scroll_node_by(s, 0.0, -90.0, |_| {});
-        assert_eq!(doc.get_node(s).unwrap().scroll_offset().y, 90.0);
+        doc.scroll_node_by(scroller, 0.0, -90.0, |_| {});
+        assert_eq!(doc.get_node(scroller).unwrap().scroll_offset().y, 90.0);
         assert_ne!(doc.tree().geometry_generation(), generation);
 
         // No resolve: B now spans y=10..30 in the viewport.
-        assert_eq!(hit(&doc, 50.0, 20.0), b, "incremental={incremental}");
-        assert_eq!(hoisted_entry(&doc, root, b), Some((1, (0.0, 10.0))));
+        assert_eq!(hit(&doc, 50.0, 20.0), node_b, "incremental={incremental}");
+        assert_eq!(hoisted_entry(&doc, root, node_b), Some((1, (0.0, 10.0))));
 
         doc.resolve(0.0);
-        assert_eq!(hit(&doc, 50.0, 20.0), b);
+        assert_eq!(hit(&doc, 50.0, 20.0), node_b);
     }
 }
 
@@ -276,8 +283,8 @@ fn scroll_moves_hoisted_box_without_resolve() {
 #[test]
 fn hoisted_position_is_memoised_per_generation() {
     let mut doc = make_doc(SCROLL, true);
-    let s = id(&doc, "#s");
-    let b = id(&doc, "#b");
+    let scroller = id(&doc, "#s");
+    let node_b = id(&doc, "#b");
     let root = doc.root_element().id;
 
     let entry = |doc: &HtmlDocument| {
@@ -288,7 +295,7 @@ fn hoisted_position_is_memoised_per_generation() {
             .unwrap()
             .children
             .iter()
-            .find(|c| c.node_id == b)
+            .find(|item| item.node_id == node_b)
             .unwrap()
             .position_is_cached(doc.tree())
     };
@@ -309,9 +316,9 @@ fn hoisted_position_is_memoised_per_generation() {
     assert!(entry(&doc));
 
     // Scrolled: likewise.
-    doc.scroll_node_by(s, 0.0, -90.0, |_| {});
+    doc.scroll_node_by(scroller, 0.0, -90.0, |_| {});
     assert!(!entry(&doc));
-    assert_eq!(hit(&doc, 50.0, 20.0), b);
+    assert_eq!(hit(&doc, 50.0, 20.0), node_b);
     assert!(entry(&doc));
 }
 
@@ -446,18 +453,21 @@ const SCROLLED_SC_ROOT: &str = r#"<html><head><style>
 fn hoisted_children_of_scrolled_sc_root_are_hit() {
     for incremental in [true, false] {
         let mut doc = make_doc(SCROLLED_SC_ROOT, incremental);
-        let s = id(&doc, "#s");
-        let b = id(&doc, "#b");
-        assert_eq!(hoisted_entry(&doc, s, b), Some((1, (0.0, 100.0))));
-        assert_ne!(hit(&doc, 50.0, 20.0), b);
+        let scroller = id(&doc, "#s");
+        let node_b = id(&doc, "#b");
+        assert_eq!(
+            hoisted_entry(&doc, scroller, node_b),
+            Some((1, (0.0, 100.0)))
+        );
+        assert_ne!(hit(&doc, 50.0, 20.0), node_b);
 
-        doc.scroll_node_by(s, 0.0, -90.0, |_| {});
-        assert_eq!(doc.get_node(s).unwrap().scroll_offset().y, 90.0);
+        doc.scroll_node_by(scroller, 0.0, -90.0, |_| {});
+        assert_eq!(doc.get_node(scroller).unwrap().scroll_offset().y, 90.0);
         // B now spans y=10..30 within the 50px scroller.
-        assert_eq!(hit(&doc, 50.0, 20.0), b, "incremental={incremental}");
+        assert_eq!(hit(&doc, 50.0, 20.0), node_b, "incremental={incremental}");
 
         doc.resolve(0.0);
-        assert_eq!(hit(&doc, 50.0, 20.0), b, "incremental={incremental}");
+        assert_eq!(hit(&doc, 50.0, 20.0), node_b, "incremental={incremental}");
     }
 }
 
@@ -507,7 +517,8 @@ fn oof_box_is_owned_by_containing_block() {
         let cb_paint = paint_children(&doc, cb);
         assert!(cb_paint.contains(&abs), "{msg}: abs owned by #cb");
         assert!(
-            cb_paint.iter().position(|&n| n == abs) < cb_paint.iter().position(|&n| n == sib),
+            cb_paint.iter().position(|&node| node == abs)
+                < cb_paint.iter().position(|&node| node == sib),
             "{msg}: tree order among positioned boxes: {cb_paint:?}"
         );
         assert!(
@@ -616,7 +627,7 @@ const FIXED_SCROLL: &str = r#"<html><head><style>
 fn fixed_boxes_scroll_only_with_a_non_viewport_containing_block() {
     for incremental in [false, true] {
         let mut doc = make_doc(FIXED_SCROLL, incremental);
-        let s = id(&doc, "#s");
+        let scroller = id(&doc, "#s");
         let (f0, f1, g0, g1) = (
             id(&doc, "#f0"),
             id(&doc, "#f1"),
@@ -628,8 +639,8 @@ fn fixed_boxes_scroll_only_with_a_non_viewport_containing_block() {
         assert_eq!(hit(&doc, 20.0, 60.0), g0);
         assert_eq!(hit(&doc, 60.0, 60.0), g1);
 
-        doc.scroll_node_by(s, 0.0, -20.0, |_| {});
-        assert_eq!(doc.get_node(s).unwrap().scroll_offset().y, 20.0);
+        doc.scroll_node_by(scroller, 0.0, -20.0, |_| {});
+        assert_eq!(doc.get_node(scroller).unwrap().scroll_offset().y, 20.0);
         let tall = id(&doc, "#tall");
         assert_eq!(
             hit(&doc, 20.0, 20.0),
@@ -691,7 +702,7 @@ fn positioned_descendant_of_static_box_paints_above_earlier_positioned_sibling()
 
         assert!(!paint_children(&doc, body).contains(&comment));
         let item_paint = paint_children(&doc, item);
-        let pos = |n| item_paint.iter().position(|&c| c == n);
+        let pos = |node| item_paint.iter().position(|&child| child == node);
         assert!(pos(body) < pos(before), "{item_paint:?}");
         assert!(pos(before) < pos(comment), "{item_paint:?}");
 

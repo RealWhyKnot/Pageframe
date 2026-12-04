@@ -1,27 +1,31 @@
 use crate::test_variants::Test;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Shard {
+pub(crate) struct Shard {
     index: usize,
     count: usize,
 }
 
 impl Shard {
-    pub fn from_args(args: &[String]) -> Result<Option<Self>, String> {
+    pub(crate) fn from_args(args: &[String]) -> Result<Option<Self>, String> {
         let Some(value) = args.iter().find_map(|arg| arg.strip_prefix("--shard=")) else {
             return Ok(None);
         };
         let usage = || format!("--shard={value} must be INDEX/COUNT with 1 <= INDEX <= COUNT");
         let (index, count) = value.split_once('/').ok_or_else(usage)?;
-        let index: usize = index.parse().map_err(|_| usage())?;
-        let count: usize = count.parse().map_err(|_| usage())?;
+        let Ok(index) = index.parse::<usize>() else {
+            return Err(usage());
+        };
+        let Ok(count) = count.parse::<usize>() else {
+            return Err(usage());
+        };
         if index == 0 || index > count {
             return Err(usage());
         }
         Ok(Some(Self { index, count }))
     }
 
-    pub fn select(self, mut tests: Vec<Test>) -> Vec<Test> {
+    pub(crate) fn select(self, mut tests: Vec<Test>) -> Vec<Test> {
         tests.sort_unstable_by(|left, right| left.url.cmp(&right.url));
         tests
             .into_iter()

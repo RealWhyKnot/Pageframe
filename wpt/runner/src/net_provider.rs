@@ -13,12 +13,12 @@ use tracing::{debug, warn};
 
 static REQUEST_ID: AtomicUsize = AtomicUsize::new(0);
 
-pub struct WptNetProvider<D: Send + Sync + 'static> {
+pub(crate) struct WptNetProvider<D: Send + Sync + 'static> {
     base_path: PathBuf,
     queue: Arc<InternalQueue<D>>,
 }
 impl<D: Send + Sync + 'static> WptNetProvider<D> {
-    pub fn new(base_path: &Path) -> Self {
+    pub(crate) fn new(base_path: &Path) -> Self {
         let base_path = base_path.to_path_buf();
         Self {
             base_path,
@@ -26,20 +26,20 @@ impl<D: Send + Sync + 'static> WptNetProvider<D> {
         }
     }
 
-    pub fn pending_item_count(&self) -> usize {
+    pub(crate) fn pending_item_count(&self) -> usize {
         self.queue.pending_item_count()
     }
 
-    pub fn log_pending_items(&self) {
+    pub(crate) fn log_pending_items(&self) {
         self.queue.log_pending_items();
     }
 
-    pub fn for_each(&self, cb: impl FnMut(D)) {
+    pub(crate) fn for_each(&self, cb: impl FnMut(D)) {
         self.queue.for_each(cb);
     }
 
     /// Clear request state (any in-flight requests will be ignored)
-    pub fn reset(&self) {
+    pub(crate) fn reset(&self) {
         self.queue.reset();
     }
 
@@ -47,51 +47,50 @@ impl<D: Send + Sync + 'static> WptNetProvider<D> {
         &self,
         _doc_id: usize,
         request_id: usize,
-        request: Request,
+        request: &Request,
         handler: Box<dyn NetHandler>,
     ) -> Result<(), WptNetProviderError> {
         let callback = InternalCallback {
-            queue: self.queue.clone(),
+            queue: Arc::clone(&self.queue),
         };
 
-        match request.url.scheme() {
-            "data" => {
-                let url = request.url.as_str().to_string();
-                let data_url = DataUrl::process(request.url.as_str()).inspect_err(|_| {
-                    callback.queue.record_failure(request_id);
-                })?;
-                let decoded = data_url.decode_to_vec().inspect_err(|_| {
-                    callback.queue.record_failure(request_id);
-                })?;
-                handler.bytes(url, Bytes::from(decoded.0));
+        if request.url.scheme() == "data" {
+            let url = request.url.as_str().to_string();
+            let data_url = DataUrl::process(request.url.as_str()).inspect_err(|_| {
+                callback.queue.record_failure(request_id);
+            })?;
+            let decoded = data_url.decode_to_vec().inspect_err(|_| {
+                callback.queue.record_failure(request_id);
+            })?;
+            handler.bytes(url, Bytes::from(decoded.0));
 
-                callback.queue.record_success(None, request_id);
-            }
-            _ => {
-                // TODO: Should we resolve path differently if it does not begin with '/'
-                let relative_path = request
-                    .url
-                    .path()
-                    .strip_prefix('/')
-                    .unwrap_or(request.url.path());
-                let path = self.base_path.join(relative_path);
-                let file_content = std::fs::read(&path).inspect_err(|err| {
-                    warn!("Error loading {}: {}", path.display(), err);
-                    callback.queue.record_failure(request_id);
-                })?;
-                catch_unwind(AssertUnwindSafe(|| {
-                    handler.bytes(request.url.to_string(), Bytes::from(file_content))
-                }))
-                .map_err(|err| {
-                    let str_msg = err.downcast_ref::<&str>().map(|s| s.to_string());
-                    let string_msg = err.downcast_ref::<String>().map(|s| s.to_string());
-                    let panic_msg = str_msg.or(string_msg);
-                    callback.queue.record_failure(request_id);
-                    WptNetProviderError::HandlerPanic(panic_msg)
-                })?;
+            callback.queue.record_success(None, request_id);
+        } else {
+            // TODO: Should we resolve path differently if it does not begin with '/'
+            let relative_path = request
+                .url
+                .path()
+                .strip_prefix('/')
+                .unwrap_or(request.url.path());
+            let path = self.base_path.join(relative_path);
+            let file_content = std::fs::read(&path).inspect_err(|err| {
+                warn!("Error loading {}: {}", path.display(), err);
+                callback.queue.record_failure(request_id);
+            })?;
+            catch_unwind(AssertUnwindSafe(|| {
+                handler.bytes(request.url.to_string(), Bytes::from(file_content));
+            }))
+            .map_err(|err| {
+                let str_msg = err
+                    .downcast_ref::<&str>()
+                    .map(std::string::ToString::to_string);
+                let string_msg = err.downcast_ref::<String>().cloned();
+                let panic_msg = str_msg.or(string_msg);
+                callback.queue.record_failure(request_id);
+                WptNetProviderError::HandlerPanic(panic_msg)
+            })?;
 
-                callback.queue.record_success(None, request_id);
-            }
+            callback.queue.record_success(None, request_id);
         }
         Ok(())
     }
@@ -103,18 +102,18 @@ impl<D: Send + Sync + 'static> NetProvider for WptNetProvider<D> {
         // println!("Loading {url}");
 
         let request_id = self.queue.create_request(request.url.to_string());
-        let res = self.fetch_inner(doc_id, request_id, request, handler);
-        if let Err(e) = res {
+        let res = self.fetch_inner(doc_id, request_id, &request, handler);
+        if let Err(err) = res {
             self.queue.record_failure(request_id);
-            // if !matches!(e, WptNetProviderError::Io(_)) {
-            warn!("Error loading {url}: {e:?}");
+            // if !matches!(err, WptNetProviderError::Io(_)) {
+            warn!("Error loading {url}: {err:?}");
             // }
         }
     }
 }
 
 #[derive(Debug)]
-#[allow(dead_code)]
+#[expect(dead_code, reason = "error payloads are surfaced via Debug logging")]
 enum WptNetProviderError {
     Io(std::io::Error),
     DataUrl(data_url::DataUrlError),
@@ -167,31 +166,34 @@ struct InternalQueue<T> {
     requests: Mutex<HashMap<usize, RequestState<T>>>,
 }
 impl<T> InternalQueue<T> {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             requests: Mutex::new(HashMap::new()),
         }
     }
 
-    pub fn reset(&self) {
+    pub(crate) fn reset(&self) {
         self.requests
             .lock()
-            .unwrap_or_else(|err| err.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
     }
 
-    pub fn create_request(&self, url: String) -> usize {
+    pub(crate) fn create_request(&self, url: String) -> usize {
         let request_id = REQUEST_ID.fetch_add(1, Ordering::SeqCst);
         let state = RequestState::new(request_id, url);
         self.requests
             .lock()
-            .unwrap_or_else(|err| err.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(request_id, state);
         request_id
     }
 
-    pub fn record_success(&self, data: Option<T>, request_id: usize) {
-        let mut requests = self.requests.lock().unwrap_or_else(|err| err.into_inner());
+    pub(crate) fn record_success(&self, data: Option<T>, request_id: usize) {
+        let mut requests = self
+            .requests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(req) = requests.get_mut(&request_id) {
             // println!("Loaded {}", req.url);
             req.status = RequestStatus::Success;
@@ -199,32 +201,41 @@ impl<T> InternalQueue<T> {
         }
     }
 
-    pub fn record_failure(&self, request_id: usize) {
-        let mut requests = self.requests.lock().unwrap_or_else(|err| err.into_inner());
+    pub(crate) fn record_failure(&self, request_id: usize) {
+        let mut requests = self
+            .requests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(req) = requests.get_mut(&request_id) {
             warn!("Error loading {}", req.url);
             req.status = RequestStatus::Error;
         }
     }
 
-    pub fn pending_item_count(&self) -> usize {
+    pub(crate) fn pending_item_count(&self) -> usize {
         self.requests
             .lock()
-            .unwrap_or_else(|err| err.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .len()
     }
 
-    pub fn log_pending_items(&self) {
-        let requests = self.requests.lock().unwrap_or_else(|err| err.into_inner());
+    pub(crate) fn log_pending_items(&self) {
+        let requests = self
+            .requests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for (id, req) in requests.iter() {
             debug!("Req {}: {} ({:?})", id, req.url, req.status);
         }
     }
 
-    pub fn for_each(&self, mut cb: impl FnMut(T)) {
+    pub(crate) fn for_each(&self, mut cb: impl FnMut(T)) {
         // Note: we use a temporary Vec here so that the mutex is unlocked prior to any of the callbacks being called.
         // This prevents the mutex from being poisoned if any of the callbacks panic, allowing it to be reused for further tests.
-        let mut requests = self.requests.lock().unwrap_or_else(|err| err.into_inner());
+        let mut requests = self
+            .requests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let completed: Vec<Result<T, ()>> = requests
             .extract_if(|_, req| !matches!(req.status, RequestStatus::InProgress))
             .map(|(_, mut req)| req.data.take().ok_or(()))

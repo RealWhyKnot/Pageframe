@@ -1,7 +1,7 @@
-//! Chrome DevTools Protocol server implementation
+//! Chrome `DevTools` Protocol server implementation
 //!
 //! Implements the server side of the [Chrome DevTools Protocol] (the DOM,
-//! CSS and Overlay domains) allowing Chrome DevTools' Elements panel to
+//! CSS and Overlay domains) allowing Chrome `DevTools`' Elements panel to
 //! connect to and inspect Pageframe documents.
 //!
 //! Targets are advertised over HTTP at `/json/list` (and `/json/version`),
@@ -11,7 +11,7 @@
 //! that of the element hosting it (`{host_doc_id}.{host_node_id}`), so the
 //! target follows the host as it navigates to new documents (e.g. a browser
 //! tab or an iframe). With the `embedded-frontend` feature, the server also
-//! serves a DevTools frontend (see [`frontend_url`]).
+//! serves a `DevTools` frontend (see [`frontend_url`]).
 //!
 //! [Chrome DevTools Protocol]: https://chromedevtools.github.io/devtools-protocol/
 
@@ -62,6 +62,10 @@ pub trait DevtoolsWaker: Send + Sync {
 /// mode is active. Coordinates are in the same viewport-relative CSS pixel
 /// space as [`BaseDocument::hit`](pageframe_dom::BaseDocument::hit).
 #[derive(Debug, Clone, Copy)]
+#[expect(
+    clippy::min_ident_chars,
+    reason = "Public PickerEvent coordinate fields used by pageframe-shell"
+)]
 pub enum PickerEvent {
     /// The mouse moved over the document
     Hovered { doc_id: usize, x: f32, y: f32 },
@@ -85,7 +89,7 @@ impl CdpServer {
         let (sender, receiver) = channel();
         CdpServer {
             connections: HashMap::new(),
-            mutation_log: Arc::new(MutationLog::new(waker.clone())),
+            mutation_log: Arc::new(MutationLog::new(Arc::clone(&waker))),
             waker,
             event_sender: sender,
             event_queue: receiver,
@@ -95,10 +99,11 @@ impl CdpServer {
 
     /// The address the server is listening on (available once the listener
     /// has started). Waits up to `timeout` for the listener to start.
+    #[must_use]
     pub fn wait_for_local_addr(&self, timeout: Duration) -> Option<std::net::SocketAddr> {
         let deadline = std::time::Instant::now() + timeout;
         loop {
-            if let Some(addr) = *self.local_addr.lock().unwrap() {
+            if let Some(addr) = *self.local_addr.lock().expect("local_addr mutex poisoned") {
                 return Some(addr);
             }
             if std::time::Instant::now() > deadline {
@@ -117,16 +122,16 @@ impl CdpServer {
     /// [`process_messages`](Self::process_messages).
     pub fn start_listening(&mut self, addr: &str) {
         let sender = self.event_sender.clone();
-        let waker = self.waker.clone();
-        let msg_cb = Arc::new(move |event: CdpEvent| {
+        let waker = Arc::clone(&self.waker);
+        let msg_cb: Arc<dyn Fn(CdpEvent) + Send + Sync> = Arc::new(move |event: CdpEvent| {
             if sender.send(event).is_ok() {
                 waker.wake();
             }
-        }) as _;
+        });
         let addr = addr.to_string();
         let local_addr = Arc::clone(&self.local_addr);
         std::thread::spawn(move || {
-            if let Err(err) = transport::run_cdp_server(addr, msg_cb, local_addr) {
+            if let Err(err) = transport::run_cdp_server(&addr, &msg_cb, &local_addr) {
                 tracing::warn!("CDP: server error: {err}");
             }
         });
@@ -222,7 +227,10 @@ impl CdpServer {
                 // tree the command sees, and those for mutations the command
                 // makes are sent before its reply (as Chrome does)
                 self.flush_mutations(docs);
-                let conn = self.connections.get_mut(&event.connection_id).unwrap();
+                let conn = self
+                    .connections
+                    .get_mut(&event.connection_id)
+                    .expect("connection verified present");
                 // The host may have navigated since the session was last
                 // bound without the document being dropped while recorded
                 // (e.g. before the session's first `DOM.getDocument`)
@@ -236,13 +244,16 @@ impl CdpServer {
                 {
                     let recorder = self.mutation_log.recorder(doc_id);
                     with_document(docs, doc_id, |doc| {
-                        doc.set_devtools_provider(Some(recorder.clone()))
+                        doc.set_devtools_provider(Some(Arc::clone(&recorder)));
                     });
                 }
                 self.flush_mutations(docs);
-                let conn = self.connections.get_mut(&event.connection_id).unwrap();
+                let conn = self
+                    .connections
+                    .get_mut(&event.connection_id)
+                    .expect("connection verified present");
                 match result {
-                    Ok(result) => conn.writer.reply(&command, result),
+                    Ok(result) => conn.writer.reply(&command, &result),
                     Err(err) => conn.writer.reply_err(&command, err.code, &err.message),
                 }
             }
@@ -254,8 +265,7 @@ impl CdpServer {
                             Some(title) => title.to_string(),
                             None => doc
                                 .find_title_node()
-                                .map(|node| node.text_content())
-                                .unwrap_or_default(),
+                                .map_or_default(pageframe_dom::Node::text_content),
                         };
                         targets.push(TargetInfo {
                             id: target_id,
@@ -339,7 +349,7 @@ impl TargetId {
                     sub_doc_id = doc
                         .get_node(host.node_id)
                         .and_then(|node| node.subdoc())
-                        .map(|sub_doc| sub_doc.id());
+                        .map(pageframe_dom::Document::id);
                 });
                 sub_doc_id
             }
@@ -401,18 +411,18 @@ pub(crate) struct TargetInfo {
 pub(crate) struct MessageWriter(pub(crate) Sender<Message>);
 
 impl MessageWriter {
-    fn send_json(&mut self, msg: JsonValue) {
+    fn send_json(&mut self, msg: &JsonValue) {
         tracing::trace!("CDP: << {msg}");
         let _ = self.0.send(Message::text(msg.to_string()));
     }
 
     /// Send a successful reply to a command
-    pub(crate) fn reply(&mut self, command: &CdpCommand, result: JsonValue) {
+    pub(crate) fn reply(&mut self, command: &CdpCommand, result: &JsonValue) {
         let mut msg = json!({ "id": command.id, "result": result });
         if let Some(session_id) = &command.session_id {
             msg["sessionId"] = json!(session_id);
         }
-        self.send_json(msg);
+        self.send_json(&msg);
     }
 
     /// Send an error reply to a command
@@ -421,12 +431,12 @@ impl MessageWriter {
         if let Some(session_id) = &command.session_id {
             msg["sessionId"] = json!(session_id);
         }
-        self.send_json(msg);
+        self.send_json(&msg);
     }
 
     /// Send a protocol event notification
-    pub(crate) fn event(&mut self, method: &str, params: JsonValue) {
-        self.send_json(json!({ "method": method, "params": params }));
+    pub(crate) fn event(&mut self, method: &str, params: &JsonValue) {
+        self.send_json(&json!({ "method": method, "params": params }));
     }
 }
 

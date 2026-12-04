@@ -19,7 +19,7 @@ fn unknown_tags(html: &str) -> Vec<String> {
         html,
         DocumentConfig {
             viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             ..Default::default()
         },
     );
@@ -30,7 +30,7 @@ fn unknown_tags(html: &str) -> Vec<String> {
         .nodes
         .into_iter()
         .filter(|(_, node)| node.role() == Role::Unknown)
-        .filter_map(|(_, node)| node.html_tag().map(|tag| tag.to_string()))
+        .filter_map(|(_, node)| node.html_tag().map(std::string::ToString::to_string))
         .collect();
     tags.sort();
     tags
@@ -43,7 +43,7 @@ fn assert_role(html: &str, element_id: &str, expected: Role) {
         html,
         DocumentConfig {
             viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             ..Default::default()
         },
     );

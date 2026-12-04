@@ -18,7 +18,7 @@ fn make_doc(html: &str) -> HtmlDocument {
         html,
         DocumentConfig {
             viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             ..Default::default()
         },
     )
@@ -131,8 +131,8 @@ fn moving_the_focused_subtree_takes_the_state_along() {
     assert!(!matches(&doc, "#b:focus-within"));
 
     let item = node_id(&doc, "#item");
-    let b = node_id(&doc, "#b");
-    doc.mutate().append_children(b, &[item]);
+    let target_b = node_id(&doc, "#b");
+    doc.mutate().append_children(target_b, &[item]);
     doc.resolve(0.0);
     assert!(matches(&doc, "#item input:focus"), "the focus itself stays");
     assert!(

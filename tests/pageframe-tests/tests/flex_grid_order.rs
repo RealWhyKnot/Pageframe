@@ -18,7 +18,7 @@ fn make_doc(html: &str, incremental: bool) -> HtmlDocument {
         html,
         DocumentConfig {
             viewport: Some(Viewport::new(400, 400, 1.0, ColorScheme::Light)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             ..Default::default()
         },
     );
@@ -31,7 +31,7 @@ fn id(doc: &HtmlDocument, selector: &str) -> NodeId {
     doc.query_selector(selector).unwrap().unwrap()
 }
 
-fn x(doc: &HtmlDocument, selector: &str) -> f32 {
+fn pos_x(doc: &HtmlDocument, selector: &str) -> f32 {
     doc.get_node(id(doc, selector))
         .unwrap()
         .final_layout()
@@ -39,7 +39,7 @@ fn x(doc: &HtmlDocument, selector: &str) -> f32 {
         .x
 }
 
-fn y(doc: &HtmlDocument, selector: &str) -> f32 {
+fn pos_y(doc: &HtmlDocument, selector: &str) -> f32 {
     doc.get_node(id(doc, selector))
         .unwrap()
         .final_layout()
@@ -64,7 +64,7 @@ fn ids_of(doc: &HtmlDocument, nodes: &[NodeId]) -> Vec<String> {
         .map(|node_id| {
             let node = doc.get_node(*node_id).unwrap();
             node.element_data()
-                .and_then(|el| el.id.as_ref().map(|id| id.to_string()))
+                .and_then(|el| el.id.as_ref().map(std::string::ToString::to_string))
                 .unwrap_or_else(|| "<anon>".to_string())
         })
         .collect()
@@ -86,11 +86,11 @@ fn flex_items_are_laid_out_in_order_modified_document_order() {
         let doc = make_doc(FLEX_HTML, incremental);
 
         // Expected visual order: c (-1), b (0), e (0), a (1), d (1)
-        assert_eq!(x(&doc, "#c"), 0.0, "incremental={incremental}");
-        assert_eq!(x(&doc, "#b"), 10.0, "incremental={incremental}");
-        assert_eq!(x(&doc, "#e"), 20.0, "incremental={incremental}");
-        assert_eq!(x(&doc, "#a"), 30.0, "incremental={incremental}");
-        assert_eq!(x(&doc, "#d"), 40.0, "incremental={incremental}");
+        assert_eq!(pos_x(&doc, "#c"), 0.0, "incremental={incremental}");
+        assert_eq!(pos_x(&doc, "#b"), 10.0, "incremental={incremental}");
+        assert_eq!(pos_x(&doc, "#e"), 20.0, "incremental={incremental}");
+        assert_eq!(pos_x(&doc, "#a"), 30.0, "incremental={incremental}");
+        assert_eq!(pos_x(&doc, "#d"), 40.0, "incremental={incremental}");
 
         assert_eq!(
             ids_of(&doc, &layout_children(&doc, "#flex")),
@@ -115,10 +115,10 @@ fn grid_auto_placement_follows_order_modified_document_order() {
         let doc = make_doc(HTML, incremental);
 
         // Placement order: c, b, d, a -> cells (0,0) (10,0) (0,10) (10,10)
-        assert_eq!((x(&doc, "#c"), y(&doc, "#c")), (0.0, 0.0));
-        assert_eq!((x(&doc, "#b"), y(&doc, "#b")), (10.0, 0.0));
-        assert_eq!((x(&doc, "#d"), y(&doc, "#d")), (0.0, 10.0));
-        assert_eq!((x(&doc, "#a"), y(&doc, "#a")), (10.0, 10.0));
+        assert_eq!((pos_x(&doc, "#c"), pos_y(&doc, "#c")), (0.0, 0.0));
+        assert_eq!((pos_x(&doc, "#b"), pos_y(&doc, "#b")), (10.0, 0.0));
+        assert_eq!((pos_x(&doc, "#d"), pos_y(&doc, "#d")), (0.0, 10.0));
+        assert_eq!((pos_x(&doc, "#a"), pos_y(&doc, "#a")), (10.0, 10.0));
 
         assert_eq!(
             ids_of(&doc, &layout_children(&doc, "#grid")),
@@ -143,8 +143,8 @@ fn abspos_children_of_flex_container_ignore_order() {
         let doc = make_doc(HTML, incremental);
 
         // In-flow items: b (0) before a (1).
-        assert_eq!(x(&doc, "#b"), 0.0, "incremental={incremental}");
-        assert_eq!(x(&doc, "#a"), 10.0, "incremental={incremental}");
+        assert_eq!(pos_x(&doc, "#b"), 0.0, "incremental={incremental}");
+        assert_eq!(pos_x(&doc, "#a"), 10.0, "incremental={incremental}");
 
         // Abspos children key as 0 and keep source order among themselves:
         // abs1 stays before the in-flow 0-keyed item, abs2 stays after it.
@@ -156,8 +156,8 @@ fn abspos_children_of_flex_container_ignore_order() {
 
         // Static position of the abspos boxes: both sit at the start of the
         // container (they take no space in the flex line).
-        assert_eq!(x(&doc, "#abs1"), 0.0, "incremental={incremental}");
-        assert_eq!(x(&doc, "#abs2"), 0.0, "incremental={incremental}");
+        assert_eq!(pos_x(&doc, "#abs1"), 0.0, "incremental={incremental}");
+        assert_eq!(pos_x(&doc, "#abs2"), 0.0, "incremental={incremental}");
     }
 }
 
@@ -191,9 +191,9 @@ fn changing_order_via_restyle_resorts_without_ancestor_reconstruction() {
     assert_eq!(ids_of(&doc, &parent_initial), ["flex", "<anon>"]);
     let initial = layout_children(&doc, "#flex");
     assert_eq!(ids_of(&doc, &initial), ["a", "b", "c", "<anon>"]);
-    assert_eq!(x(&doc, "#a"), 0.0);
-    assert_eq!(x(&doc, "#b"), 10.0);
-    assert_eq!(x(&doc, "#c"), 20.0);
+    assert_eq!(pos_x(&doc, "#a"), 0.0);
+    assert_eq!(pos_x(&doc, "#b"), 10.0);
+    assert_eq!(pos_x(&doc, "#c"), 20.0);
     let text_x = doc.get_node(initial[3]).unwrap().final_layout().location.x;
     assert_eq!(text_x, 30.0);
 
@@ -203,11 +203,11 @@ fn changing_order_via_restyle_resorts_without_ancestor_reconstruction() {
 
     let hovered = layout_children(&doc, "#flex");
     assert_eq!(ids_of(&doc, &hovered), ["c", "b", "<anon>", "a"]);
-    assert_eq!(x(&doc, "#c"), 0.0);
-    assert_eq!(x(&doc, "#b"), 10.0);
+    assert_eq!(pos_x(&doc, "#c"), 0.0);
+    assert_eq!(pos_x(&doc, "#b"), 10.0);
     let anon_layout = *doc.get_node(hovered[2]).unwrap().final_layout();
     assert_eq!(anon_layout.location.x, 20.0);
-    assert_eq!(x(&doc, "#a"), 20.0 + anon_layout.size.width);
+    assert_eq!(pos_x(&doc, "#a"), 20.0 + anon_layout.size.width);
     assert_eq!(
         layout_children(&doc, "#parent"),
         parent_initial,
@@ -226,9 +226,9 @@ fn changing_order_via_restyle_resorts_without_ancestor_reconstruction() {
         ids_of(&doc, &layout_children(&doc, "#flex")),
         ["a", "b", "c", "<anon>"]
     );
-    assert_eq!(x(&doc, "#a"), 0.0);
-    assert_eq!(x(&doc, "#b"), 10.0);
-    assert_eq!(x(&doc, "#c"), 20.0);
+    assert_eq!(pos_x(&doc, "#a"), 0.0);
+    assert_eq!(pos_x(&doc, "#b"), 10.0);
+    assert_eq!(pos_x(&doc, "#c"), 20.0);
     assert_eq!(
         layout_children(&doc, "#parent"),
         parent_initial,
@@ -246,18 +246,18 @@ fn changing_order_via_attribute_resorts() {
         ["c", "b", "e", "a", "d"]
     );
 
-    let e = id(&doc, "#e");
+    let node_e = id(&doc, "#e");
     doc.mutate()
-        .set_attribute(e, attr("style"), "width:10px; height:10px; order: -2");
+        .set_attribute(node_e, attr("style"), "width:10px; height:10px; order: -2");
     doc.resolve(0.0);
 
     assert_eq!(
         ids_of(&doc, &layout_children(&doc, "#flex")),
         ["e", "c", "b", "a", "d"]
     );
-    assert_eq!(x(&doc, "#e"), 0.0);
-    assert_eq!(x(&doc, "#c"), 10.0);
-    assert_eq!(x(&doc, "#d"), 40.0);
+    assert_eq!(pos_x(&doc, "#e"), 0.0);
+    assert_eq!(pos_x(&doc, "#c"), 10.0);
+    assert_eq!(pos_x(&doc, "#d"), 40.0);
 }
 
 #[test]
@@ -287,12 +287,12 @@ fn pseudo_elements_honour_order_in_flex_container() {
             [after, id(&doc, "#a"), before, id(&doc, "#b")]
         );
         assert_eq!(doc.get_node(after).unwrap().final_layout().location.x, 0.0);
-        assert_eq!(x(&doc, "#a"), 10.0);
+        assert_eq!(pos_x(&doc, "#a"), 10.0);
         assert_eq!(
             doc.get_node(before).unwrap().final_layout().location.x,
             20.0
         );
-        assert_eq!(x(&doc, "#b"), 30.0);
+        assert_eq!(pos_x(&doc, "#b"), 30.0);
 
         // Hover: a -> 2, b -> 0. ::after (-1), b (0), ::before (1), a (2).
         doc.set_hover_to(5.0, 5.0);
@@ -301,8 +301,8 @@ fn pseudo_elements_honour_order_in_flex_container() {
             layout_children(&doc, "#flex"),
             [after, id(&doc, "#b"), before, id(&doc, "#a")]
         );
-        assert_eq!(x(&doc, "#b"), 10.0);
-        assert_eq!(x(&doc, "#a"), 30.0);
+        assert_eq!(pos_x(&doc, "#b"), 10.0);
+        assert_eq!(pos_x(&doc, "#a"), 30.0);
 
         // Unhover: ties (::before, b) are back in source order.
         doc.set_hover_to(200.0, 200.0);
@@ -311,7 +311,7 @@ fn pseudo_elements_honour_order_in_flex_container() {
             layout_children(&doc, "#flex"),
             [after, id(&doc, "#a"), before, id(&doc, "#b")]
         );
-        assert_eq!(x(&doc, "#a"), 10.0);
-        assert_eq!(x(&doc, "#b"), 30.0);
+        assert_eq!(pos_x(&doc, "#a"), 10.0);
+        assert_eq!(pos_x(&doc, "#b"), 30.0);
     }
 }

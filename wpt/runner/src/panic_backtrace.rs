@@ -5,11 +5,11 @@ thread_local! {
     static STASHED_PANIC_INFO: Cell<Option<StashedPanicInfo>> = const { Cell::new(None) };
 }
 
-pub fn take_stashed_panic_info() -> Option<StashedPanicInfo> {
+pub(crate) fn take_stashed_panic_info() -> Option<StashedPanicInfo> {
     STASHED_PANIC_INFO.take()
 }
 
-pub struct StashedPanicInfo {
+pub(crate) struct StashedPanicInfo {
     pub message: Option<String>,
     pub file: String,
     pub line: u32,
@@ -17,13 +17,19 @@ pub struct StashedPanicInfo {
     pub backtrace: Backtrace,
 }
 
-pub fn stash_panic_handler(info: &PanicHookInfo) {
+pub(crate) fn stash_panic_handler(info: &PanicHookInfo) {
     let backtrace = Backtrace::force_capture();
     let payload = info.payload();
-    let location = info.location().unwrap();
+    let location = info
+        .location()
+        .expect("panic hook info should include a location");
 
-    let str_msg = payload.downcast_ref::<&str>().map(|s| s.to_string());
-    let string_msg = payload.downcast_ref::<String>().map(|s| s.to_owned());
+    let str_msg = payload
+        .downcast_ref::<&str>()
+        .map(std::string::ToString::to_string);
+    let string_msg = payload
+        .downcast_ref::<String>()
+        .map(std::borrow::ToOwned::to_owned);
     let message = str_msg.or(string_msg);
 
     let info = StashedPanicInfo {
@@ -34,15 +40,15 @@ pub fn stash_panic_handler(info: &PanicHookInfo) {
         column: location.column(),
     };
 
-    STASHED_PANIC_INFO.with(move |b| b.set(Some(info)));
+    STASHED_PANIC_INFO.with(move |slot| slot.set(Some(info)));
 }
 
 #[inline(never)]
-pub fn backtrace_cutoff<R, T: FnOnce() -> R>(cb: T) -> R {
+pub(crate) fn backtrace_cutoff<R, T: FnOnce() -> R>(cb: T) -> R {
     cb()
 }
 
-pub fn trim_backtrace(backtrace: &Backtrace) -> Option<String> {
+pub(crate) fn trim_backtrace(backtrace: &Backtrace) -> Option<String> {
     if backtrace.status() != BacktraceStatus::Captured {
         return None;
     }

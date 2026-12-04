@@ -11,16 +11,18 @@ const ACTION_MOD: Modifiers = Modifiers::META;
 #[cfg(not(target_os = "macos"))]
 const ACTION_MOD: Modifiers = Modifiers::CONTROL;
 
-fn with_input<R>(harness: &Harness, f: impl FnOnce(&TextInputData) -> R) -> R {
-    let doc = harness.base();
-    let input = doc
-        .get_node(harness.node("input"))
-        .unwrap()
-        .element_data()
-        .unwrap()
-        .text_input_data()
-        .unwrap();
-    f(input)
+fn with_input<R>(harness: &Harness, func: impl FnOnce(&TextInputData) -> R) -> R {
+    let node_id = harness.node("input");
+    func(
+        harness
+            .base()
+            .get_node(node_id)
+            .unwrap()
+            .element_data()
+            .unwrap()
+            .text_input_data()
+            .unwrap(),
+    )
 }
 
 fn shown(harness: &Harness) -> String {

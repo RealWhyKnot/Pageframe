@@ -23,7 +23,7 @@ fn document() -> HtmlDocument {
         "#,
         DocumentConfig {
             viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             ..Default::default()
         },
     )
@@ -39,16 +39,19 @@ fn id(doc: &HtmlDocument, selector: &str) -> NodeId {
 fn scoped_queries_exclude_scope_and_outside_nodes() {
     let doc = document();
     let scope = id(&doc, "#b");
-    let c = id(&doc, "#c");
-    let d = id(&doc, "#d");
-    let e = id(&doc, "#e");
+    let node_c = id(&doc, "#c");
+    let node_d = id(&doc, "#d");
+    let node_e = id(&doc, "#e");
 
-    assert_eq!(doc.query_selector_in(scope, ".target").unwrap(), Some(c));
+    assert_eq!(
+        doc.query_selector_in(scope, ".target").unwrap(),
+        Some(node_c)
+    );
     assert_eq!(
         doc.query_selector_all_in(scope, ".target")
             .unwrap()
             .as_slice(),
-        &[c, d]
+        &[node_c, node_d]
     );
     assert_eq!(
         doc.query_selector_all_in(scope, "#a").unwrap().as_slice(),
@@ -62,7 +65,7 @@ fn scoped_queries_exclude_scope_and_outside_nodes() {
     );
     assert_eq!(
         doc.query_selector_all_in(scope, "div").unwrap().as_slice(),
-        &[c, e]
+        &[node_c, node_e]
     );
 }
 
@@ -70,14 +73,14 @@ fn scoped_queries_exclude_scope_and_outside_nodes() {
 fn scoped_selectors_can_match_ancestors_while_returning_descendants() {
     let doc = document();
     let scope = id(&doc, "#b");
-    let c = id(&doc, "#c");
-    let e = id(&doc, "#e");
+    let node_c = id(&doc, "#c");
+    let node_e = id(&doc, "#e");
 
     assert_eq!(
         doc.query_selector_all_in(scope, "#a div")
             .unwrap()
             .as_slice(),
-        &[c, e]
+        &[node_c, node_e]
     );
 }
 
@@ -85,41 +88,41 @@ fn scoped_selectors_can_match_ancestors_while_returning_descendants() {
 fn scoped_query_all_covers_fast_and_slow_paths_in_tree_order() {
     let doc = document();
     let scope = id(&doc, "#b");
-    let c = id(&doc, "#c");
-    let d = id(&doc, "#d");
-    let e = id(&doc, "#e");
+    let node_c = id(&doc, "#c");
+    let node_d = id(&doc, "#d");
+    let node_e = id(&doc, "#e");
 
     assert_eq!(
         doc.query_selector_all_in(scope, ".target")
             .unwrap()
             .as_slice(),
-        &[c, d]
+        &[node_c, node_d]
     );
     assert_eq!(
         doc.query_selector_all_in(scope, "div").unwrap().as_slice(),
-        &[c, e]
+        &[node_c, node_e]
     );
     assert_eq!(
         doc.query_selector_all_in(scope, "[data-match]")
             .unwrap()
             .as_slice(),
-        &[c, d]
+        &[node_c, node_d]
     );
     assert_eq!(
         doc.query_selector_all_in(scope, "#c").unwrap().as_slice(),
-        &[c]
+        &[node_c]
     );
     assert_eq!(
         doc.query_selector_all_in(scope, "div > span")
             .unwrap()
             .as_slice(),
-        &[d]
+        &[node_d]
     );
     assert_eq!(
         doc.query_selector_all_in(scope, ":is(div > span)")
             .unwrap()
             .as_slice(),
-        &[d]
+        &[node_d]
     );
 }
 
@@ -151,25 +154,28 @@ fn non_element_scopes_return_no_matches() {
 #[test]
 fn matches_and_closest_include_self_then_ancestors() {
     let doc = document();
-    let b = id(&doc, "#b");
-    let c = id(&doc, "#c");
-    let d = id(&doc, "#d");
+    let node_b = id(&doc, "#b");
+    let node_c = id(&doc, "#c");
+    let node_d = id(&doc, "#d");
 
-    assert!(doc.matches_selector(c, ".target").unwrap());
-    assert!(!doc.matches_selector(d, "#c").unwrap());
-    assert_eq!(doc.closest(c, "#c").unwrap(), Some(c));
-    assert_eq!(doc.closest(d, "#b").unwrap(), Some(b));
-    assert_eq!(doc.closest(c, "#a").unwrap(), Some(id(&doc, "#a")));
-    assert_eq!(doc.closest(c, "#missing").unwrap(), None);
+    assert!(doc.matches_selector(node_c, ".target").unwrap());
+    assert!(!doc.matches_selector(node_d, "#c").unwrap());
+    assert_eq!(doc.closest(node_c, "#c").unwrap(), Some(node_c));
+    assert_eq!(doc.closest(node_d, "#b").unwrap(), Some(node_b));
+    assert_eq!(doc.closest(node_c, "#a").unwrap(), Some(id(&doc, "#a")));
+    assert_eq!(doc.closest(node_c, "#missing").unwrap(), None);
 
     let parsed = doc.try_parse_selector_list(".target").unwrap();
     assert_eq!(
-        doc.get_node(c)
+        doc.get_node(node_c)
             .unwrap()
             .query_selector_all_raw(&parsed)
             .as_slice(),
-        &[d]
+        &[node_d]
     );
-    assert!(doc.get_node(c).unwrap().matches_selector_raw(&parsed));
-    assert_eq!(doc.get_node(c).unwrap().closest_raw(&parsed), Some(c));
+    assert!(doc.get_node(node_c).unwrap().matches_selector_raw(&parsed));
+    assert_eq!(
+        doc.get_node(node_c).unwrap().closest_raw(&parsed),
+        Some(node_c)
+    );
 }

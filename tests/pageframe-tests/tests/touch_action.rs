@@ -2,6 +2,7 @@
 //! element. `none` blocks panning on both axes, `pan-x`/`pan-y` restrict it to a single axis, and
 //! `auto`/`manipulation` permit panning on both axes. Mouse input is unaffected.
 
+use keyboard_types::Modifiers;
 use pageframe_dom::{Document, DocumentConfig};
 use pageframe_html::{HtmlDocument, HtmlProvider};
 use pageframe_traits::{
@@ -18,7 +19,7 @@ fn doc(html: &str) -> HtmlDocument {
         html,
         DocumentConfig {
             viewport: Some(Viewport::new(200, 200, 1.0, ColorScheme::Light)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             ..Default::default()
         },
     );
@@ -26,24 +27,24 @@ fn doc(html: &str) -> HtmlDocument {
     doc
 }
 
-fn finger_event(x: f32, y: f32) -> PageframePointerEvent {
+fn finger_event(pos_x: f32, pos_y: f32) -> PageframePointerEvent {
     PageframePointerEvent {
         id: PageframePointerId::Finger(0),
         is_primary: true,
         coords: PointerCoords {
-            page_x: x,
-            page_y: y,
-            screen_x: x,
-            screen_y: y,
-            client_x: x,
-            client_y: y,
+            page_x: pos_x,
+            page_y: pos_y,
+            screen_x: pos_x,
+            screen_y: pos_y,
+            client_x: pos_x,
+            client_y: pos_y,
         },
         button: MouseEventButton::Main,
         buttons: MouseEventButtons::from(MouseEventButton::Main),
-        mods: Default::default(),
+        mods: Modifiers::default(),
         details: PointerDetails::default(),
         element: Point::default(),
-        active_pointers: Default::default(),
+        active_pointers: Arc::default(),
     }
 }
 
@@ -79,28 +80,34 @@ fn scroller_doc(touch_action: &str) -> HtmlDocument {
 #[test]
 fn auto_allows_panning_on_both_axes() {
     let mut doc = scroller_doc("auto");
-    let (x, _) = pan(&mut doc, 60.0, 0.0);
-    assert!(x > 0.0, "touch-action:auto should allow horizontal panning");
+    let (scroll_x, _) = pan(&mut doc, 60.0, 0.0);
+    assert!(
+        scroll_x > 0.0,
+        "touch-action:auto should allow horizontal panning"
+    );
 
     let mut doc = scroller_doc("auto");
-    let (_, y) = pan(&mut doc, 0.0, 60.0);
-    assert!(y > 0.0, "touch-action:auto should allow vertical panning");
+    let (_, scroll_y) = pan(&mut doc, 0.0, 60.0);
+    assert!(
+        scroll_y > 0.0,
+        "touch-action:auto should allow vertical panning"
+    );
 }
 
 #[test]
 fn none_blocks_panning() {
     let mut doc = scroller_doc("none");
-    let (x, y) = pan(&mut doc, 60.0, 0.0);
+    let (scroll_x, scroll_y) = pan(&mut doc, 60.0, 0.0);
     assert_eq!(
-        (x, y),
+        (scroll_x, scroll_y),
         (0.0, 0.0),
         "touch-action:none should block horizontal panning"
     );
 
     let mut doc = scroller_doc("none");
-    let (x, y) = pan(&mut doc, 0.0, 60.0);
+    let (scroll_x, scroll_y) = pan(&mut doc, 0.0, 60.0);
     assert_eq!(
-        (x, y),
+        (scroll_x, scroll_y),
         (0.0, 0.0),
         "touch-action:none should block vertical panning"
     );
@@ -109,28 +116,37 @@ fn none_blocks_panning() {
 #[test]
 fn pan_x_allows_only_horizontal() {
     let mut doc = scroller_doc("pan-x");
-    let (x, y) = pan(&mut doc, 60.0, 0.0);
+    let (scroll_x, scroll_y) = pan(&mut doc, 60.0, 0.0);
     assert!(
-        x > 0.0,
+        scroll_x > 0.0,
         "touch-action:pan-x should allow horizontal panning"
     );
-    assert_eq!(y, 0.0, "horizontal pan must not scroll vertically");
+    assert_eq!(scroll_y, 0.0, "horizontal pan must not scroll vertically");
 
     let mut doc = scroller_doc("pan-x");
-    let (_, y) = pan(&mut doc, 0.0, 60.0);
-    assert_eq!(y, 0.0, "touch-action:pan-x should block vertical panning");
+    let (_, scroll_y) = pan(&mut doc, 0.0, 60.0);
+    assert_eq!(
+        scroll_y, 0.0,
+        "touch-action:pan-x should block vertical panning"
+    );
 }
 
 #[test]
 fn pan_y_allows_only_vertical() {
     let mut doc = scroller_doc("pan-y");
-    let (x, y) = pan(&mut doc, 0.0, 60.0);
-    assert!(y > 0.0, "touch-action:pan-y should allow vertical panning");
-    assert_eq!(x, 0.0, "vertical pan must not scroll horizontally");
+    let (scroll_x, scroll_y) = pan(&mut doc, 0.0, 60.0);
+    assert!(
+        scroll_y > 0.0,
+        "touch-action:pan-y should allow vertical panning"
+    );
+    assert_eq!(scroll_x, 0.0, "vertical pan must not scroll horizontally");
 
     let mut doc = scroller_doc("pan-y");
-    let (x, _) = pan(&mut doc, 60.0, 0.0);
-    assert_eq!(x, 0.0, "touch-action:pan-y should block horizontal panning");
+    let (scroll_x, _) = pan(&mut doc, 60.0, 0.0);
+    assert_eq!(
+        scroll_x, 0.0,
+        "touch-action:pan-y should block horizontal panning"
+    );
 }
 
 /// `touch-action` restrictions on ancestors *above* the scroll container which handles the pan
@@ -143,9 +159,9 @@ fn ancestor_restriction_stops_at_scroll_container() {
                 <div style="width:400px; height:400px;"></div>
             </div>
         </body></html>"#);
-    let (x, _) = pan(&mut outer_restricted, 60.0, 0.0);
+    let (scroll_x, _) = pan(&mut outer_restricted, 60.0, 0.0);
     assert!(
-        x > 0.0,
+        scroll_x > 0.0,
         "outer touch-action:pan-y should not block horizontal panning of a nested scroller"
     );
 
@@ -155,9 +171,9 @@ fn ancestor_restriction_stops_at_scroll_container() {
                 <div style="width:400px; height:400px;"></div>
             </div>
         </body></html>"#);
-    let (x, _) = pan(&mut scroller_restricted, 60.0, 0.0);
+    let (scroll_x, _) = pan(&mut scroller_restricted, 60.0, 0.0);
     assert_eq!(
-        x, 0.0,
+        scroll_x, 0.0,
         "touch-action:pan-y on the scroller itself should block horizontal panning"
     );
 }
@@ -165,16 +181,16 @@ fn ancestor_restriction_stops_at_scroll_container() {
 #[test]
 fn manipulation_allows_panning_on_both_axes() {
     let mut doc = scroller_doc("manipulation");
-    let (x, _) = pan(&mut doc, 60.0, 0.0);
+    let (scroll_x, _) = pan(&mut doc, 60.0, 0.0);
     assert!(
-        x > 0.0,
+        scroll_x > 0.0,
         "touch-action:manipulation should allow horizontal panning"
     );
 
     let mut doc = scroller_doc("manipulation");
-    let (_, y) = pan(&mut doc, 0.0, 60.0);
+    let (_, scroll_y) = pan(&mut doc, 0.0, 60.0);
     assert!(
-        y > 0.0,
+        scroll_y > 0.0,
         "touch-action:manipulation should allow vertical panning"
     );
 }

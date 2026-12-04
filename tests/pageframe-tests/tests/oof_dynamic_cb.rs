@@ -207,19 +207,14 @@ fn insert_and_remove_hoisted_box() {
     let anc = harness.node("#anc");
 
     // Insert a fixed box inside #anc
-    let target = {
-        let mut doc = harness.base_mut();
-        let mut mutator = doc.mutate();
-        let target = mutator.create_element(
-            QualName::new(None, ns!(html), local_name!("div")),
-            vec![pageframe_dom::Attribute {
-                name: style_attr(),
-                value: "position: fixed; top: 10px; left: 10px; width: 20px; height: 20px".into(),
-            }],
-        );
-        mutator.append_children(anc, &[target]);
-        target
-    };
+    let target = harness.base_mut().mutate().create_element(
+        QualName::new(None, ns!(html), local_name!("div")),
+        vec![pageframe_dom::Attribute {
+            name: style_attr(),
+            value: "position: fixed; top: 10px; left: 10px; width: 20px; height: 20px".into(),
+        }],
+    );
+    harness.base_mut().mutate().append_children(anc, &[target]);
     harness.pump();
 
     // Positioned against the viewport, and hit-testable there
@@ -230,7 +225,7 @@ fn insert_and_remove_hoisted_box() {
     // Remove it again: it must stop being laid out / hit-testable
     harness.base_mut().mutate().remove_node(target);
     harness.pump();
-    assert_ne!(harness.hit(15.0, 15.0).map(|h| h.node_id), Some(target));
+    assert_ne!(harness.hit(15.0, 15.0).map(|hit| hit.node_id), Some(target));
 }
 
 /// Toggling `display: none` on a hoisted box's static parent must hide and
@@ -253,7 +248,7 @@ fn display_none_toggle_on_static_parent() {
         "display: none; width: 300px; height: 300px",
     );
     assert_ne!(
-        harness.hit(15.0, 15.0).map(|h| h.node_id),
+        harness.hit(15.0, 15.0).map(|hit| hit.node_id),
         Some(target),
         "hidden with its parent"
     );

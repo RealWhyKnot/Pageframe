@@ -14,11 +14,11 @@ use pageframe_traits::events::{MouseEventButton, MouseEventButtons, PageframePoi
 use pageframe_traits::shell::ShellProvider;
 use std::sync::{Arc, Mutex};
 
-fn mouse_event(x: f32, y: f32) -> pageframe_traits::events::PageframePointerEvent {
+fn mouse_event(pos_x: f32, pos_y: f32) -> pageframe_traits::events::PageframePointerEvent {
     pointer_event(
         PageframePointerId::Mouse,
-        x,
-        y,
+        pos_x,
+        pos_y,
         MouseEventButton::Main,
         MouseEventButtons::empty(),
         Modifiers::default(),
@@ -75,7 +75,7 @@ body{margin:0}
 
 fn document(html: &str, window: &Arc<Window>) -> BaseDocument {
     let config = DocumentConfig {
-        shell_provider: Some(window.clone()),
+        shell_provider: Some(Arc::<Window>::clone(window)),
         ua_stylesheets: vec![UserAgentStylesheet::default_sheet()],
         ..Default::default()
     };
@@ -116,8 +116,15 @@ fn leaving_host_clears_sub_document_hover() {
 
     send(&mut parent, UiEvent::PointerMove(mouse_event(100.0, 250.0)));
     assert_eq!(child_hover(&parent, host), None);
-    let child = parent.0.subdoc(host).unwrap().inner();
-    assert!(!child.get_node(go).unwrap().is_hovered());
+    let hovered = parent
+        .0
+        .subdoc(host)
+        .unwrap()
+        .inner()
+        .get_node(go)
+        .unwrap()
+        .is_hovered();
+    assert!(!hovered);
 }
 
 #[test]
@@ -133,15 +140,17 @@ fn sub_document_does_not_rehover_after_pointer_left_host() {
     // Changing the child's layout must not make it re-resolve hover at its
     // last pointer position (and request a cursor) while the pointer is
     // outside the host.
-    {
-        let mut child = parent.0.subdoc_mut(host).unwrap().inner_mut();
-        let mut mutator = child.mutate();
-        mutator.set_attribute(
+    parent
+        .0
+        .subdoc_mut(host)
+        .unwrap()
+        .inner_mut()
+        .mutate()
+        .set_attribute(
             go,
             QualName::new(None, ns!(), LocalName::from("style")),
             "display:none",
         );
-    }
     parent.0.resolve(0.0);
     parent.0.resolve(0.0);
 
@@ -163,11 +172,11 @@ fn leaving_window_clears_sub_document_hover() {
     assert_eq!(child_hover(&parent, host), None);
 }
 
-fn finger_event(x: f32, y: f32) -> pageframe_traits::events::PageframePointerEvent {
+fn finger_event(pos_x: f32, pos_y: f32) -> pageframe_traits::events::PageframePointerEvent {
     pointer_event(
         PageframePointerId::Finger(0),
-        x,
-        y,
+        pos_x,
+        pos_y,
         MouseEventButton::Main,
         MouseEventButtons::from(MouseEventButton::Main),
         Modifiers::default(),

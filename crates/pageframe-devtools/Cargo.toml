@@ -40,8 +40,5 @@ pageframe-html = { workspace = true }
 pageframe-dom = { workspace = true, features = ["system-fonts"] }
 tungstenite = { workspace = true }
 
-[lints.rust]
-unknown_lints = "deny"
-
-[lints.clippy]
-all = { level = "deny", priority = -1 }
+[lints]
+workspace = true

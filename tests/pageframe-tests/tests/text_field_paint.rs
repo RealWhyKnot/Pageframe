@@ -13,14 +13,14 @@ struct Frame {
 }
 
 impl Frame {
-    fn red(&self, x: usize, y: usize) -> u8 {
-        self.pixels[(y * self.stride + x) * 4]
+    fn red(&self, col: usize, row: usize) -> u8 {
+        self.pixels[(row * self.stride + col) * 4]
     }
 
-    fn grid(&self, x: usize, y: usize, size: usize) -> Vec<String> {
-        (y..y + size)
+    fn grid(&self, start_x: usize, start_y: usize, size: usize) -> Vec<String> {
+        (start_y..start_y + size)
             .map(|row| {
-                (x..x + size)
+                (start_x..start_x + size)
                     .map(|column| format!("{:02x}", self.red(column, row)))
                     .collect::<Vec<_>>()
                     .join(" ")
@@ -28,9 +28,9 @@ impl Frame {
             .collect()
     }
 
-    fn dark_rows(&self, x: usize, from: usize, to: usize) -> Vec<usize> {
+    fn dark_rows(&self, col: usize, from: usize, to: usize) -> Vec<usize> {
         (from..to)
-            .filter(|&row| self.pixels[(row * self.stride + x) * 4..][..3] == [0, 0, 0])
+            .filter(|&row| self.pixels[(row * self.stride + col) * 4..][..3] == [0, 0, 0])
             .collect()
     }
 }
@@ -59,15 +59,16 @@ fn render(body: &str, scale: u32) -> Frame {
         width,
         height,
     );
+    drop(doc);
     Frame {
         pixels,
         stride: usize::try_from(width).expect("fits"),
     }
 }
 
-fn caret_rows(body: &str, scale: u32, x: usize) -> (usize, usize) {
+fn caret_rows(body: &str, scale: u32, col: usize) -> (usize, usize) {
     let frame = render(body, scale);
-    let rows = frame.dark_rows(x, 0, 100 * usize::try_from(scale).expect("fits"));
+    let rows = frame.dark_rows(col, 0, 100 * usize::try_from(scale).expect("fits"));
     (*rows.first().expect("caret"), *rows.last().expect("caret"))
 }
 

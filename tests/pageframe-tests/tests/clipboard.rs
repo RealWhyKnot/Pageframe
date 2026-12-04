@@ -21,17 +21,15 @@ fn paste_dispatches_input_only_with_focused_text_input() {
         "from clipboard"
     );
     let mut harness = Harness::from_html("<html><body><input></body></html>");
-    assert!(
-        harness
-            .dispatch_recorded([UiEvent::Paste("ignored".into())])
-            .is_empty()
+    assert_eq!(
+        harness.dispatch_recorded([UiEvent::Paste("ignored".into())]),
+        Vec::<String>::new()
     );
     let mut harness =
         Harness::from_html("<html><body><button autofocus>Button</button></body></html>");
     assert_eq!(harness.focused(), Some(harness.node("button")));
-    assert!(
-        harness
-            .dispatch_recorded([UiEvent::Paste("ignored".into())])
-            .is_empty()
+    assert_eq!(
+        harness.dispatch_recorded([UiEvent::Paste("ignored".into())]),
+        Vec::<String>::new()
     );
 }

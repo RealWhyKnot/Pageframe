@@ -21,7 +21,7 @@ fn anonymous_block_preserves_percentage_height_containing_block() {
             &html,
             DocumentConfig {
                 viewport: Some(Viewport::new(400, 400, 1.0, ColorScheme::Light)),
-                html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+                html_parser_provider: Some(Arc::new(HtmlProvider)),
                 ..Default::default()
             },
         );

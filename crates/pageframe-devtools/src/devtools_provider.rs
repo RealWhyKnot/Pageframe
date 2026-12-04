@@ -39,7 +39,7 @@ impl MutationLog {
 
     /// Take all buffered records
     pub(crate) fn take(&self) -> Vec<(usize, MutationRecord)> {
-        std::mem::take(&mut *self.records.lock().unwrap())
+        std::mem::take(&mut *self.records.lock().expect("mutation log mutex poisoned"))
     }
 
     /// Whether an inspected document was dropped since the last call
@@ -55,7 +55,11 @@ struct DocumentRecorder {
 
 impl DevtoolsProvider for DocumentRecorder {
     fn mutations(&self, records: &[MutationRecord]) {
-        let mut buffered = self.log.records.lock().unwrap();
+        let mut buffered = self
+            .log
+            .records
+            .lock()
+            .expect("mutation log mutex poisoned");
         let was_empty = buffered.is_empty();
         buffered.extend(records.iter().map(|record| (self.doc_id, record.clone())));
         drop(buffered);

@@ -14,9 +14,9 @@ fn qname(local: &str) -> QualName {
 #[test]
 fn detached_attribute_before_insertion_resolves_with_descendant_selector() {
     let mut doc = HtmlDocument::from_html(
-        r#"<!doctype html><html><head>
+        r"<!doctype html><html><head>
 <style>.page-header h1 { margin: 0 0 8px; }</style>
-</head><body></body></html>"#,
+</head><body></body></html>",
         DocumentConfig {
             html_parser_provider: Some(Arc::new(HtmlProvider)),
             ..Default::default()

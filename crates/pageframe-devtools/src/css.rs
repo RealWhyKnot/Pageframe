@@ -7,7 +7,7 @@ use serde_json::json;
 use style::computed_values::position::T as Position;
 use style::properties::generated::longhands::box_sizing::computed_value::T as BoxSizing;
 use style::properties::{
-    LonghandId, NonCustomPropertyId, PropertyDeclarationBlock, PropertyDeclarationId, PropertyId,
+    NonCustomPropertyId, PropertyDeclarationBlock, PropertyDeclarationId, PropertyId,
 };
 use style::rule_tree::CascadeOrigin;
 use style::stylesheets::{CssRule, CssRules, Origin};
@@ -265,12 +265,10 @@ fn matched_rules(
             let meta = metadata.get(&key);
 
             rules.push(MatchedRule {
-                selector_text: meta.map(|m| m.selector_text.clone()).unwrap_or_default(),
-                is_user_agent: meta
-                    .map(|m| m.origin == Origin::UserAgent)
-                    .unwrap_or(origin_is_ua),
+                selector_text: meta.map_or_default(|entry| entry.selector_text.clone()),
+                is_user_agent: meta.map_or(origin_is_ua, |entry| entry.origin == Origin::UserAgent),
                 declarations,
-                location: meta.and_then(|m| m.location.clone()),
+                location: meta.and_then(|entry| entry.location.clone()),
             });
         }
     }
@@ -292,8 +290,9 @@ fn inline_declarations(
     doc.get_node(node_id)
         .and_then(|node| node.element_data())
         .and_then(|element| element.style_attribute.as_ref())
-        .map(|style_attr| block_declarations(style_attr.read_with(&guard), inherited_only))
-        .unwrap_or_default()
+        .map_or_default(|style_attr| {
+            block_declarations(style_attr.read_with(&guard), inherited_only)
+        })
 }
 
 /// A declaration scanned from authored inline style text, with the byte
@@ -337,7 +336,7 @@ fn authored_declaration(
 /// Scan authored CSS declaration text (a `style` attribute value) into
 /// declarations, preserving the authored text (shorthands are not
 /// expanded). Declarations commented out as `/* name: value; */` — which is
-/// how DevTools disables a declaration via its checkbox — are reported as
+/// how `DevTools` disables a declaration via its checkbox — are reported as
 /// disabled properties.
 fn parse_authored_declarations(text: &str) -> Vec<AuthoredDeclaration> {
     let bytes = text.as_bytes();
@@ -345,45 +344,45 @@ fn parse_authored_declarations(text: &str) -> Vec<AuthoredDeclaration> {
     let mut seg_start = 0;
     let mut paren_depth = 0i32;
     let mut quote: Option<u8> = None;
-    let mut i = 0;
-    while i <= bytes.len() {
-        let byte = bytes.get(i).copied();
+    let mut idx = 0;
+    while idx <= bytes.len() {
+        let byte = bytes.get(idx).copied();
         match (quote, byte) {
-            (Some(q), Some(b)) => {
-                if b == q {
+            (Some(open_quote), Some(ch_byte)) => {
+                if ch_byte == open_quote {
                     quote = None;
                 }
             }
-            (None, Some(b @ (b'"' | b'\''))) => quote = Some(b),
+            (None, Some(delim @ (b'"' | b'\''))) => quote = Some(delim),
             (None, Some(b'(')) => paren_depth += 1,
             (None, Some(b')')) => paren_depth -= 1,
             // A comment: if it wraps a declaration, report it as disabled
-            (None, Some(b'/')) if paren_depth <= 0 && text[i..].starts_with("/*") => {
-                let len = text[i + 2..].find("*/").map(|p| p + 4);
-                let end = i + len.unwrap_or(text.len() - i);
-                let inner = text[i + 2..end - if len.is_some() { 2 } else { 0 }].trim();
+            (None, Some(b'/')) if paren_depth <= 0 && text[idx..].starts_with("/*") => {
+                let len = text[idx + 2..].find("*/").map(|pos| pos + 4);
+                let end = idx + len.unwrap_or(text.len() - idx);
+                let inner = text[idx + 2..end - if len.is_some() { 2 } else { 0 }].trim();
                 let inner = inner.strip_suffix(';').unwrap_or(inner).trim_end();
-                decls.extend(authored_declaration(inner, i, end, true));
-                i = end;
-                seg_start = i;
+                decls.extend(authored_declaration(inner, idx, end, true));
+                idx = end;
+                seg_start = idx;
                 continue;
             }
-            (None, Some(b';')) | (None, None) if paren_depth <= 0 => {
-                let segment = &text[seg_start..i];
+            (None, Some(b';') | None) if paren_depth <= 0 => {
+                let segment = &text[seg_start..idx];
                 let trimmed = segment.trim();
                 let start = seg_start + (segment.len() - segment.trim_start().len());
                 // The declaration's text includes the terminating `;`
                 let end = if byte.is_some() {
-                    i + 1
+                    idx + 1
                 } else {
                     start + trimmed.len()
                 };
                 decls.extend(authored_declaration(trimmed, start, end, false));
-                seg_start = i + 1;
+                seg_start = idx + 1;
             }
             _ => {}
         }
-        i += 1;
+        idx += 1;
     }
     decls
 }
@@ -392,7 +391,7 @@ fn parse_authored_declarations(text: &str) -> Vec<AuthoredDeclaration> {
 pub(crate) fn line_col(text: &str, offset: usize) -> (usize, usize) {
     let prefix = &text[..offset];
     let line = prefix.matches('\n').count();
-    let column = offset - prefix.rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let column = offset - prefix.rfind('\n').map_or(0, |pos| pos + 1);
     (line, column)
 }
 
@@ -410,7 +409,7 @@ fn source_range_json(text: &str, start: usize, end: usize) -> JsonValue {
 
 /// Build the `CSS.getInlineStylesForNode` inline style object for a node.
 /// The style carries a synthetic per-element style sheet id, the authored
-/// `style` attribute text (shorthands are not expanded: DevTools re-commits
+/// `style` attribute text (shorthands are not expanded: `DevTools` re-commits
 /// the reported text while editing, so it must round-trip verbatim) and
 /// source ranges into it, making it editable via `CSS.setStyleTexts`.
 pub(crate) fn inline_style_json(doc: &BaseDocument, node_id: NodeId) -> JsonValue {
@@ -521,7 +520,7 @@ pub(crate) fn matched_styles_json(
 /// The used (post-layout) values for the box properties, in px, keyed by
 /// property name. Browsers report used values for these in computed style
 /// (e.g. `width: auto` computes to the laid-out pixel width), and the
-/// DevTools Box Model diagram is built from them.
+/// `DevTools` Box Model diagram is built from them.
 fn used_box_values(doc: &BaseDocument, node_id: NodeId) -> HashMap<&'static str, String> {
     let mut map = HashMap::new();
 
@@ -557,25 +556,25 @@ fn used_box_values(doc: &BaseDocument, node_id: NodeId) -> HashMap<&'static str,
         (rect.width, rect.height)
     } else {
         (
-            rect.width - (border.left + border.right + padding.left + padding.right) as f64,
-            rect.height - (border.top + border.bottom + padding.top + padding.bottom) as f64,
+            rect.width - f64::from(border.left + border.right + padding.left + padding.right),
+            rect.height - f64::from(border.top + border.bottom + padding.top + padding.bottom),
         )
     };
 
     map.insert("width", px(width.max(0.0)));
     map.insert("height", px(height.max(0.0)));
-    map.insert("margin-top", px(margin.top as f64));
-    map.insert("margin-right", px(margin.right as f64));
-    map.insert("margin-bottom", px(margin.bottom as f64));
-    map.insert("margin-left", px(margin.left as f64));
-    map.insert("padding-top", px(padding.top as f64));
-    map.insert("padding-right", px(padding.right as f64));
-    map.insert("padding-bottom", px(padding.bottom as f64));
-    map.insert("padding-left", px(padding.left as f64));
-    map.insert("border-top-width", px(border.top as f64));
-    map.insert("border-right-width", px(border.right as f64));
-    map.insert("border-bottom-width", px(border.bottom as f64));
-    map.insert("border-left-width", px(border.left as f64));
+    map.insert("margin-top", px(f64::from(margin.top)));
+    map.insert("margin-right", px(f64::from(margin.right)));
+    map.insert("margin-bottom", px(f64::from(margin.bottom)));
+    map.insert("margin-left", px(f64::from(margin.left)));
+    map.insert("padding-top", px(f64::from(padding.top)));
+    map.insert("padding-right", px(f64::from(padding.right)));
+    map.insert("padding-bottom", px(f64::from(padding.bottom)));
+    map.insert("padding-left", px(f64::from(padding.left)));
+    map.insert("border-top-width", px(f64::from(border.top)));
+    map.insert("border-right-width", px(f64::from(border.right)));
+    map.insert("border-bottom-width", px(f64::from(border.bottom)));
+    map.insert("border-left-width", px(f64::from(border.left)));
 
     // Inset properties resolve to used px values for positioned elements
     // (the offsets from the parent's padding box); for statically
@@ -589,14 +588,14 @@ fn used_box_values(doc: &BaseDocument, node_id: NodeId) -> HashMap<&'static str,
     {
         let parent_layout = parent.final_layout();
         let loc = layout.location;
-        let top = (loc.y - parent_layout.border.top) as f64;
-        let left = (loc.x - parent_layout.border.left) as f64;
-        let right = (parent_layout.size.width
-            - parent_layout.border.right
-            - (loc.x + layout.size.width)) as f64;
-        let bottom = (parent_layout.size.height
-            - parent_layout.border.bottom
-            - (loc.y + layout.size.height)) as f64;
+        let top = f64::from(loc.y - parent_layout.border.top);
+        let left = f64::from(loc.x - parent_layout.border.left);
+        let right = f64::from(
+            parent_layout.size.width - parent_layout.border.right - (loc.x + layout.size.width),
+        );
+        let bottom = f64::from(
+            parent_layout.size.height - parent_layout.border.bottom - (loc.y + layout.size.height),
+        );
         map.insert("top", px(top));
         map.insert("left", px(left));
         map.insert("right", px(right));
@@ -633,10 +632,4 @@ pub(crate) fn computed_style_json(doc: &BaseDocument, node_id: NodeId) -> Option
         computed.push(json!({ "name": name, "value": value }));
     }
     Some(JsonValue::Array(computed))
-}
-
-/// Serialize a node's computed `display` value (used by tests)
-#[allow(dead_code)]
-pub(crate) fn display_string(styles: &style::properties::ComputedValues) -> String {
-    styles.computed_value_to_string(PropertyDeclarationId::Longhand(LonghandId::Display))
 }

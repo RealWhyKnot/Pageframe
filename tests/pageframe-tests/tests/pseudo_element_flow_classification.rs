@@ -13,7 +13,7 @@ fn layout_doc(html: &str) -> HtmlDocument {
         html,
         DocumentConfig {
             viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             ..Default::default()
         },
     );
@@ -42,9 +42,9 @@ fn inline_block_pseudo_only_child_exports_line_baseline() {
     let doc = layout_doc(&format!(
         r#"{STYLE}<style>#top::before {{ vertical-align: top; }}</style><div class="flex"><div class="item" id="top" style="padding-bottom: 25px"></div><div class="ref"></div></div>"#
     ));
-    let (y, height) = rect(&doc, "#top");
+    let (pos_y, height) = rect(&doc, "#top");
     assert_eq!(height, 50.0);
-    assert_eq!(y, 200.0);
+    assert_eq!(pos_y, 200.0);
 }
 
 /// With `vertical-align: bottom` the line box grows above the baseline instead, so the
@@ -54,9 +54,9 @@ fn inline_block_pseudo_only_child_bottom_aligned() {
     let doc = layout_doc(&format!(
         r#"{STYLE}<style>#bottom::before {{ vertical-align: bottom; }}</style><div class="flex"><div class="item" id="bottom" style="padding-top: 25px"></div><div class="ref"></div></div>"#
     ));
-    let (y, height) = rect(&doc, "#bottom");
+    let (pos_y, height) = rect(&doc, "#bottom");
     assert_eq!(height, 50.0);
-    assert_eq!(y, 150.0);
+    assert_eq!(pos_y, 150.0);
 }
 
 /// WPT `css/css-grid/layout-algorithm/grid-minimum-contribution-baseline-shim.html`: the

@@ -22,6 +22,7 @@ fn reserved(style: &ComputedValues) -> f32 {
     }
 }
 
+#[must_use]
 pub fn width(style: &ComputedValues) -> f32 {
     if style
         .flags
@@ -41,6 +42,7 @@ pub fn width(style: &ComputedValues) -> f32 {
     reserved(style)
 }
 
+#[must_use]
 pub fn viewport(style: &ComputedValues) -> taffy::Rect<f32> {
     let gutter = reserved(style);
     let start = if both_edges(style) { gutter } else { 0.0 };
@@ -61,6 +63,7 @@ pub fn viewport(style: &ComputedValues) -> taffy::Rect<f32> {
     }
 }
 
+#[must_use]
 pub fn both_edges(style: &ComputedValues) -> bool {
     style
         .clone_scrollbar_gutter()
@@ -74,6 +77,7 @@ fn taffy_reserves_end(style: &ComputedValues) -> bool {
     )
 }
 
+#[must_use]
 pub fn taffy_width(style: &ComputedValues) -> f32 {
     if taffy_reserves_end(style) {
         width(style)
@@ -82,6 +86,7 @@ pub fn taffy_width(style: &ComputedValues) -> f32 {
     }
 }
 
+#[must_use]
 pub fn total(style: &ComputedValues) -> f32 {
     let gutter = width(style);
     if both_edges(style) {
@@ -126,6 +131,7 @@ fn padding_px(style: &ComputedValues) -> taffy::Rect<f32> {
     extra
 }
 
+#[must_use]
 pub fn overflow(style: &ComputedValues) -> taffy::Point<taffy::Overflow> {
     let settle = |overflow: Overflow| match crate::convert::overflow(overflow) {
         taffy::Overflow::Scroll => taffy::Overflow::Hidden,
@@ -145,6 +151,7 @@ pub fn overflow(style: &ComputedValues) -> taffy::Point<taffy::Overflow> {
     overflow
 }
 
+#[must_use]
 pub fn pad(
     padding: taffy::Rect<taffy::LengthPercentage>,
     style: &ComputedValues,

@@ -2,7 +2,7 @@
 //!
 //! Regression test: a container holding [comment, block/abspos children] was
 //! classified as an inline root (the comment defaulted to display:inline and
-//! the abspos child was skipped as out-of-flow, leaving all_inline == true),
+//! the abspos child was skipped as out-of-flow, leaving `all_inline` == true),
 //! which swallowed element children into a parley inline layout as zero-sized
 //! out-of-flow boxes.
 
@@ -16,7 +16,7 @@ fn layout_doc(html: &str) -> HtmlDocument {
         html,
         DocumentConfig {
             viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             ..Default::default()
         },
     );

@@ -22,7 +22,7 @@ fn layout_doc(html: &str) -> HtmlDocument {
         html,
         DocumentConfig {
             viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             font_ctx: Some(FontContext::new()),
             ..Default::default()
         },
@@ -43,11 +43,7 @@ fn negative_margin_bottom_pulls_up_sibling() {
     let comment = doc.query_selector("#comment").unwrap().unwrap();
     let head_layout = doc.get_node(head).unwrap().final_layout();
     let comment_layout = doc.get_node(comment).unwrap().final_layout();
-    println!(
-        "head: y={} h={}",
-        head_layout.location.y, head_layout.size.height
-    );
-    println!("comment: y={}", comment_layout.location.y);
+    assert_eq!(head_layout.size.height, 20.0);
     assert_eq!(comment_layout.location.y, 10.0);
 }
 
@@ -64,13 +60,7 @@ fn hn_comhead_structure() {
     let comment = doc.query_selector("#comment").unwrap().unwrap();
     let head_layout = doc.get_node(head).unwrap().final_layout();
     let comment_layout = doc.get_node(comment).unwrap().final_layout();
-    println!(
-        "head: y={} h={} margin={:?}",
-        head_layout.location.y, head_layout.size.height, head_layout.margin
-    );
-    println!("comment: y={}", comment_layout.location.y);
     let gap = comment_layout.location.y - (head_layout.location.y + head_layout.size.height);
-    println!("gap: {gap}");
     // gap should be br-line-height minus 10
     assert!(gap < 10.0, "gap too large: {gap}");
 }
@@ -84,24 +74,18 @@ fn br_with_trailing_whitespace_is_single_line() {
             <div id=\"br-ws\"><br>\n            </div>\
         </body></html>",
     );
-    let h = |sel: &str| {
+    let height_of = |sel: &str| {
         let id = doc.query_selector(sel).unwrap().unwrap();
         doc.get_node(id).unwrap().unrounded_layout().size.height
     };
-    let one_line = h("#one-line");
-    println!(
-        "one-line: {}, br-only: {}, br-ws: {}",
-        one_line,
-        h("#br-only"),
-        h("#br-ws")
-    );
+    let one_line = height_of("#one-line");
     assert_eq!(
-        h("#br-only"),
+        height_of("#br-only"),
         one_line,
         "div with only <br> should be one line tall"
     );
     assert_eq!(
-        h("#br-ws"),
+        height_of("#br-ws"),
         one_line,
         "div with <br> + collapsible whitespace should be one line tall"
     );

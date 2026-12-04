@@ -13,7 +13,7 @@ fn make_doc(html: &str) -> HtmlDocument {
         html,
         DocumentConfig {
             viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             ..Default::default()
         },
     );
@@ -25,8 +25,8 @@ fn node_id(doc: &HtmlDocument, selector: &str) -> NodeId {
     doc.query_selector(selector).unwrap().expect(selector)
 }
 
-fn hit(doc: &BaseDocument, x: f32, y: f32) -> Option<NodeId> {
-    doc.hit(x, y).map(|h| h.node_id)
+fn hit(doc: &BaseDocument, pos_x: f32, pos_y: f32) -> Option<NodeId> {
+    doc.hit(pos_x, pos_y).map(|hit_result| hit_result.node_id)
 }
 
 #[test]

@@ -11,10 +11,13 @@ fn button(css: &str, child_css: &str) -> Harness {
     ))
 }
 
-fn assert_offset(harness: &Harness, x: f32, y: f32) {
+fn assert_offset(harness: &Harness, expected_x: f32, expected_y: f32) {
     let button = harness.layout_rect("#button");
     let child = harness.layout_rect("#child");
-    assert_eq!((child.x - button.x, child.y - button.y), (x, y));
+    assert_eq!(
+        (child.x - button.x, child.y - button.y),
+        (expected_x, expected_y)
+    );
 }
 
 #[test]
@@ -29,18 +32,25 @@ fn default_button_centers_text() {
         r#"<!DOCTYPE html><button id="button"
             style="width: 100px; height: 100px; padding: 0; border: 0; font: 16px/20px sans-serif;">Text</button>"#,
     );
+    let button_id = harness.node("#button");
     let doc = harness.base();
     let layout = doc
-        .get_node(harness.node("#button"))
+        .get_node(button_id)
         .unwrap()
         .element_data()
         .unwrap()
         .inline_layout_data
         .as_ref()
         .unwrap();
-    assert!(layout.layout.width() > 0.0);
-    assert_eq!(layout.layout.height(), 20.0);
-    assert_eq!(layout.block_offset, 40.0);
+    let (width, height, block_offset) = (
+        layout.layout.width(),
+        layout.layout.height(),
+        layout.block_offset,
+    );
+    drop(doc);
+    assert!(width > 0.0);
+    assert_eq!(height, 20.0);
+    assert_eq!(block_offset, 40.0);
 }
 
 #[test]
@@ -70,7 +80,8 @@ fn layout_containment_suppresses_button_and_block_text_baselines() {
             ));
             let anchor = harness.layout_rect("#anchor");
             let control = harness.layout_rect("#control");
-            let bottoms_align = control.y + control.height == anchor.y + anchor.height;
+            let bottoms_align =
+                ((control.y + control.height) - (anchor.y + anchor.height)).abs() < f32::EPSILON;
             assert_eq!(
                 bottoms_align,
                 matches!(contain, "layout" | "content" | "strict"),
@@ -132,7 +143,7 @@ fn wrapping_flex_and_grid_use_normal_content_alignment() {
 
 #[test]
 fn block_alignment_overrides_button_default() {
-    for (alignment, y) in [("start", 0.0), ("end", 80.0), ("normal", 40.0)] {
+    for (alignment, expected_y) in [("start", 0.0), ("end", 80.0), ("normal", 40.0)] {
         for child_css in [
             "display: block;",
             "display: inline-block; vertical-align: top;",
@@ -140,7 +151,7 @@ fn block_alignment_overrides_button_default() {
             let harness = button(&format!("align-content: {alignment};"), child_css);
             let button = harness.layout_rect("#button");
             let child = harness.layout_rect("#child");
-            assert_eq!(child.y - button.y, y, "{alignment}, {child_css}");
+            assert_eq!(child.y - button.y, expected_y, "{alignment}, {child_css}");
         }
     }
 }
@@ -170,26 +181,30 @@ fn button_like_inputs_use_block_centering_without_ua_flex_alignment() {
             r#"<!DOCTYPE html><input id="input" type="{input_type}" value="Text"
                 style="width: 100px; height: 100px; padding: 0; border: 0; font: 16px/20px sans-serif;">"#
         ));
+        let input_id = harness.node("#input");
         let doc = harness.base();
-        let node = doc.get_node(harness.node("#input")).unwrap();
+        let node = doc.get_node(input_id).unwrap();
         let style = node.layout_style();
-        assert_eq!(
-            taffy::FlexboxContainerStyle::align_items(&style),
-            taffy::AlignItems::NORMAL,
-        );
-        assert_eq!(
-            taffy::FlexboxContainerStyle::justify_content(&style),
-            taffy::JustifyContent::NORMAL,
-        );
-        assert_eq!(node.taffy_display(), taffy::Display::FlowRoot);
         let layout = node
             .element_data()
             .unwrap()
             .inline_layout_data
             .as_ref()
             .unwrap();
-        assert_eq!(layout.layout.height(), 20.0);
-        assert_eq!(layout.block_offset, 40.0);
+        let (align_items, justify_content, display, height, block_offset) = (
+            taffy::FlexboxContainerStyle::align_items(&style),
+            taffy::FlexboxContainerStyle::justify_content(&style),
+            node.taffy_display(),
+            layout.layout.height(),
+            layout.block_offset,
+        );
+        drop(style);
+        drop(doc);
+        assert_eq!(align_items, taffy::AlignItems::NORMAL);
+        assert_eq!(justify_content, taffy::JustifyContent::NORMAL);
+        assert_eq!(display, taffy::Display::FlowRoot);
+        assert_eq!(height, 20.0);
+        assert_eq!(block_offset, 40.0);
     }
 }
 
@@ -211,23 +226,31 @@ fn author_flex_and_grid_inputs_still_block_layout_their_labels() {
                         font: 16px/20px sans-serif; flex-direction: column; justify-content: end;
                         align-items: start; grid-template: 20px / 20px;">"#
             ));
+            let input_id = harness.node("#input");
             let doc = harness.base();
-            let node = doc.get_node(harness.node("#input")).unwrap();
-            assert_eq!(
-                node.taffy_display(),
-                taffy::Display::FlowRoot,
-                "{input_type}, {display}"
-            );
+            let node = doc.get_node(input_id).unwrap();
             let layout = node
                 .element_data()
                 .unwrap()
                 .inline_layout_data
                 .as_ref()
                 .unwrap();
-            assert_eq!(layout.layout.height(), 20.0);
-            assert_eq!(layout.block_offset, 40.0, "{input_type}, {display}");
             let line = layout.layout.lines().next().unwrap();
-            assert!(line.metrics().offset > 0.0, "{input_type}, {display}");
+            let (taffy_display, height, block_offset, line_offset) = (
+                node.taffy_display(),
+                layout.layout.height(),
+                layout.block_offset,
+                line.metrics().offset,
+            );
+            drop(doc);
+            assert_eq!(
+                taffy_display,
+                taffy::Display::FlowRoot,
+                "{input_type}, {display}"
+            );
+            assert_eq!(height, 20.0);
+            assert_eq!(block_offset, 40.0, "{input_type}, {display}");
+            assert!(line_offset > 0.0, "{input_type}, {display}");
         }
     }
 }
@@ -235,7 +258,7 @@ fn author_flex_and_grid_inputs_still_block_layout_their_labels() {
 #[test]
 fn button_input_block_alignment_overrides_and_overflow() {
     for input_type in ["button", "submit", "reset"] {
-        for (alignment, height, y) in [
+        for (alignment, height, expected_y) in [
             ("normal", 100, 40.0),
             ("start", 100, 0.0),
             ("end", 100, 80.0),
@@ -246,16 +269,19 @@ fn button_input_block_alignment_overrides_and_overflow() {
                     style="display: flex; align-content: {alignment}; width: 100px; height: {height}px;
                         padding: 0; border: 0; font: 16px/20px sans-serif;">"#
             ));
+            let input_id = harness.node("#input");
             let doc = harness.base();
-            let node = doc.get_node(harness.node("#input")).unwrap();
-            let layout = node
+            let node = doc.get_node(input_id).unwrap();
+            let block_offset = node
                 .element_data()
                 .unwrap()
                 .inline_layout_data
                 .as_ref()
-                .unwrap();
+                .unwrap()
+                .block_offset;
+            drop(doc);
             assert_eq!(
-                layout.block_offset, y,
+                block_offset, expected_y,
                 "{input_type}, {alignment}, {height}"
             );
         }
@@ -274,18 +300,21 @@ fn button_input_display_restyle_preserves_label_centering() {
     let rect = harness.layout_rect("#input");
     assert!(harness.base_mut().set_hover_to(rect.x + 1.0, rect.y + 1.0));
     harness.pump();
+    let input_id = harness.node("#input");
     let doc = harness.base();
-    let node = doc.get_node(harness.node("#input")).unwrap();
-    assert_eq!(node.taffy_display(), taffy::Display::FlowRoot);
-    assert_eq!(
+    let node = doc.get_node(input_id).unwrap();
+    let (display, block_offset) = (
+        node.taffy_display(),
         node.element_data()
             .unwrap()
             .inline_layout_data
             .as_ref()
             .unwrap()
             .block_offset,
-        40.0
     );
+    drop(doc);
+    assert_eq!(display, taffy::Display::FlowRoot);
+    assert_eq!(block_offset, 40.0);
 }
 
 #[test]

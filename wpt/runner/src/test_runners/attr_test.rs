@@ -20,7 +20,7 @@ fn status_from_bool(input: bool) -> TestStatus {
     }
 }
 
-pub fn process_attr_test(
+pub(crate) fn process_attr_test(
     ctx: &mut ThreadCtx,
     subtest_selector: &str,
     html: &str,
@@ -50,23 +50,29 @@ pub fn process_attr_test(
                     .find_map(|message| harness_test::parse_results(message))
             });
 
-        // Scripts may have mutated the DOM: re-resolve and load any
-        // newly-requested resources
-        let mut doc = script_document.inner_mut();
-        doc.resolve(0.0);
-        pump_net_provider(ctx, &mut doc);
-
         return match harness_results {
             Some((harness_status, results)) if !results.is_empty() => {
                 harness_test::harness_outcome(harness_status, results)
             }
             // Harness didn't complete or reported no subtests: fall back to
             // the native checks against the (script-mutated) document
-            _ => check_layout(&mut doc, subtest_selector),
+            _ => resolve_and_check_layout(ctx, &mut script_document.inner_mut(), subtest_selector),
         };
     }
 
     check_layout(&mut document, subtest_selector)
+}
+
+fn resolve_and_check_layout(
+    ctx: &mut ThreadCtx,
+    document: &mut BaseDocument,
+    subtest_selector: &str,
+) -> (TestStatus, SubtestCounts, Vec<SubtestResult>) {
+    // Scripts may have mutated the DOM: re-resolve and load any
+    // newly-requested resources
+    document.resolve(0.0);
+    pump_net_provider(ctx, document);
+    check_layout(document, subtest_selector)
 }
 
 /// Run the native re-implementation of check-layout-th.js's `checkLayout()`:
@@ -85,7 +91,7 @@ fn check_layout(
         return (TestStatus::Fail, SubtestCounts::ZERO_OF_ZERO, Vec::new());
     }
 
-    let subtest_count = subtest_roots.len() as u32;
+    let subtest_count = u32::try_from(subtest_roots.len()).expect("subtest count fits in u32");
     let mut pass_count: u32 = 0;
     let mut fail_count: u32 = 0;
 
@@ -123,7 +129,7 @@ fn check_layout(
         })
         .collect();
 
-    assert!(pass_count + fail_count == subtest_count);
+    assert_eq!(pass_count + fail_count, subtest_count);
     let subtest_counts = SubtestCounts {
         pass: pass_count,
         total: subtest_count,
@@ -133,19 +139,18 @@ fn check_layout(
     (status, subtest_counts, subtest_results)
 }
 
-pub fn check_node_layout(doc: &BaseDocument, node_id: NodeId) -> Vec<String> {
-    let node = doc.get_node(node_id).unwrap();
+pub(super) fn check_node_layout(doc: &BaseDocument, node_id: NodeId) -> Vec<String> {
+    let node = doc.get_node(node_id).expect("subtree node should exist");
     if node.element_data().is_none() {
         return Vec::new();
     }
     let layout = node.final_layout();
     // Width and height are checked against `offsetWidth`/`offsetHeight`, which round the
     // unrounded physical size rather than the pixel-snapped edges
-    let (offset_width, offset_height) = doc
-        .offset_rect(node_id)
-        .map_or((layout.size.width, layout.size.height), |rect| {
-            (rect.width.round() as f32, rect.height.round() as f32)
-        });
+    let (offset_width, offset_height) = doc.offset_rect(node_id).map_or(
+        (f64::from(layout.size.width), f64::from(layout.size.height)),
+        |rect| (rect.width.round(), rect.height.round()),
+    );
 
     let client_width =
         layout.size.width - layout.border.left - layout.border.right - layout.scrollbar_size.width;
@@ -154,112 +159,120 @@ pub fn check_node_layout(doc: &BaseDocument, node_id: NodeId) -> Vec<String> {
         - layout.border.bottom
         - layout.scrollbar_size.height;
 
-    node.attrs()
-        .map(|attrs| {
-            attrs
-                .iter()
-                .map(|attr| {
-                    let name = attr.name.local.as_ref();
-                    let value = &attr.value;
-                    match name {
-                        "data-expected-width" => check_attr(name, value, offset_width),
-                        "data-expected-height" => check_attr(name, value, offset_height),
-                        "data-expected-padding-top" => check_attr(name, value, layout.padding.top),
-                        "data-expected-padding-bottom" => {
-                            check_attr(name, value, layout.padding.bottom)
-                        }
-                        "data-expected-padding-left" => {
-                            check_attr(name, value, layout.padding.left)
-                        }
-                        "data-expected-padding-right" => {
-                            check_attr(name, value, layout.padding.right)
-                        }
-                        "data-expected-margin-top" => check_attr(name, value, layout.margin.top),
-                        "data-expected-margin-bottom" => {
-                            check_attr(name, value, layout.margin.bottom)
-                        }
-                        "data-expected-margin-left" => check_attr(name, value, layout.margin.left),
-                        "data-expected-margin-right" => {
-                            check_attr(name, value, layout.margin.right)
-                        }
-
-                        "data-offset-x" => check_attr(name, value, node.offset_top_left().x),
-                        "data-offset-y" => check_attr(name, value, node.offset_top_left().y),
-
-                        "data-expected-client-width" => check_attr(name, value, client_width),
-                        "data-expected-client-height" => check_attr(name, value, client_height),
-                        "data-expected-scroll-width" => {
-                            check_attr(name, value, node.scroll_width())
-                        }
-                        "data-expected-scroll-height" => {
-                            check_attr(name, value, node.scroll_height())
-                        }
-                        "data-expected-bounding-client-rect-width" => {
-                            check_attr(name, value, layout.size.width)
-                        }
-                        "data-expected-bounding-client-rect-height" => {
-                            check_attr(name, value, layout.size.height)
-                        }
-                        "data-total-x" => check_attr(name, value, total_offset(node).0),
-                        "data-total-y" => check_attr(name, value, total_offset(node).1),
-                        "data-expected-display" => {
-                            let display = node
-                                .primary_styles()
-                                .map(|styles| styles.clone_display().to_css_string())
-                                .unwrap_or_default();
-                            if display == **value {
-                                Ok(())
-                            } else {
-                                Err(format!(
-                                    "assert_equals: {name} expected {value} got {display}"
-                                ))
-                            }
-                        }
-
-                        // Not a check attribute
-                        _ => Ok(()),
+    node.attrs().map_or_default(|attrs| {
+        attrs
+            .iter()
+            .map(|attr| {
+                let name = attr.name.local.as_ref();
+                let value = &attr.value;
+                match name {
+                    "data-expected-width" => check_attr(name, value, offset_width),
+                    "data-expected-height" => check_attr(name, value, offset_height),
+                    "data-expected-padding-top" => {
+                        check_attr(name, value, f64::from(layout.padding.top))
                     }
-                })
-                .filter_map(|result| result.err())
-                .collect()
-        })
-        .unwrap_or_default()
+                    "data-expected-padding-bottom" => {
+                        check_attr(name, value, f64::from(layout.padding.bottom))
+                    }
+                    "data-expected-padding-left" => {
+                        check_attr(name, value, f64::from(layout.padding.left))
+                    }
+                    "data-expected-padding-right" => {
+                        check_attr(name, value, f64::from(layout.padding.right))
+                    }
+                    "data-expected-margin-top" => {
+                        check_attr(name, value, f64::from(layout.margin.top))
+                    }
+                    "data-expected-margin-bottom" => {
+                        check_attr(name, value, f64::from(layout.margin.bottom))
+                    }
+                    "data-expected-margin-left" => {
+                        check_attr(name, value, f64::from(layout.margin.left))
+                    }
+                    "data-expected-margin-right" => {
+                        check_attr(name, value, f64::from(layout.margin.right))
+                    }
+
+                    "data-offset-x" => check_attr(name, value, f64::from(node.offset_top_left().x)),
+                    "data-offset-y" => check_attr(name, value, f64::from(node.offset_top_left().y)),
+
+                    "data-expected-client-width" => {
+                        check_attr(name, value, f64::from(client_width))
+                    }
+                    "data-expected-client-height" => {
+                        check_attr(name, value, f64::from(client_height))
+                    }
+                    "data-expected-scroll-width" => {
+                        check_attr(name, value, f64::from(node.scroll_width()))
+                    }
+                    "data-expected-scroll-height" => {
+                        check_attr(name, value, f64::from(node.scroll_height()))
+                    }
+                    "data-expected-bounding-client-rect-width" => {
+                        check_attr(name, value, f64::from(layout.size.width))
+                    }
+                    "data-expected-bounding-client-rect-height" => {
+                        check_attr(name, value, f64::from(layout.size.height))
+                    }
+                    "data-total-x" => check_attr(name, value, f64::from(total_offset(node).0)),
+                    "data-total-y" => check_attr(name, value, f64::from(total_offset(node).1)),
+                    "data-expected-display" => {
+                        let display = node
+                            .primary_styles()
+                            .map_or_default(|styles| styles.clone_display().to_css_string());
+                        if display == **value {
+                            Ok(())
+                        } else {
+                            Err(format!(
+                                "assert_equals: {name} expected {value} got {display}"
+                            ))
+                        }
+                    }
+
+                    // Not a check attribute
+                    _ => Ok(()),
+                }
+            })
+            .filter_map(std::result::Result::err)
+            .collect()
+    })
 }
 
 fn total_offset(node: &Node) -> (f32, f32) {
-    let mut x = 0.0;
-    let mut y = 0.0;
+    let mut offset_x = 0.0;
+    let mut offset_y = 0.0;
     let mut current = node;
     loop {
         let layout = current.final_layout();
-        x += layout.location.x;
-        y += layout.location.y;
+        offset_x += layout.location.x;
+        offset_y += layout.location.y;
         match current.layout_parent.get() {
             Some(parent_id) => current = current.with(parent_id),
             None => break,
         }
     }
-    (x, y)
+    (offset_x, offset_y)
 }
 
-fn check_attr(attr_name: &str, attr_val: &str, actual: f32) -> Result<(), String> {
-    let Ok(expected) = attr_val.parse::<f32>() else {
+fn check_attr(attr_name: &str, attr_val: &str, actual: f64) -> Result<(), String> {
+    let Ok(expected) = attr_val.parse::<f64>() else {
         return Err(format!(
-            "assert_equals: failed to parse {attr_name} value {attr_val} as f32"
+            "assert_equals: failed to parse {attr_name} value {attr_val} as f64"
         ));
     };
 
     let equal = assert_with_tolerance(expected, actual);
 
-    match equal {
-        true => Ok(()),
-        false => Err(format!(
+    if equal {
+        Ok(())
+    } else {
+        Err(format!(
             "assert_equals: {attr_name} expected {expected} got {actual}"
-        )),
+        ))
     }
 }
 
-fn assert_with_tolerance(expected: f32, actual: f32) -> bool {
+fn assert_with_tolerance(expected: f64, actual: f64) -> bool {
     (actual - expected).abs() < 1.0
 }
 

@@ -22,7 +22,7 @@ fn first_fill(group: &usvg::Group) -> Option<(u8, u8, u8)> {
     group.children().iter().find_map(|node| match node {
         usvg::Node::Group(group) => first_fill(group),
         usvg::Node::Path(path) => match path.fill()?.paint() {
-            usvg::Paint::Color(c) => Some((c.red, c.green, c.blue)),
+            usvg::Paint::Color(color) => Some((color.red, color.green, color.blue)),
             _ => None,
         },
         _ => None,

@@ -19,9 +19,15 @@ fn pre_line_collapses_across_spans_and_preserves_breaks() {
     );
     let doc = harness.base();
     let text = inline(&doc, "#test");
-    assert_eq!(text.text, "a b\nc d\ne f");
-    assert_eq!(text.layout.len(), 3);
-    assert!(text.layout.full_width() > 0.);
+    let (content, line_count, full_width) = (
+        text.text.clone(),
+        text.layout.len(),
+        text.layout.full_width(),
+    );
+    drop(doc);
+    assert_eq!(content, "a b\nc d\ne f");
+    assert_eq!(line_count, 3);
+    assert!(full_width > 0.);
 }
 
 #[test]
@@ -31,8 +37,10 @@ fn preserved_spans_and_br_restore_parent_collapsing() {
     );
     let doc = harness.base();
     let text = inline(&doc, "#test");
-    assert_eq!(text.text, "x  y\nz  w q");
-    assert_eq!(text.layout.len(), 2);
+    let (content, line_count) = (text.text.clone(), text.layout.len());
+    drop(doc);
+    assert_eq!(content, "x  y\nz  w q");
+    assert_eq!(line_count, 2);
 }
 
 #[test]
@@ -62,10 +70,17 @@ fn out_of_flow_placeholder_retains_its_text_offset() {
     );
     let doc = harness.base();
     let text = inline(&doc, "#test");
-    assert_eq!(text.text, "unbroken");
-    assert_eq!(text.layout.inline_boxes().len(), 1);
-    assert_eq!(text.layout.inline_boxes().next().unwrap().index, 2);
-    assert_eq!(text.layout.len(), 1);
+    let (content, inline_box_count, first_inline_box_index, line_count) = (
+        text.text.clone(),
+        text.layout.inline_boxes().len(),
+        text.layout.inline_boxes().next().unwrap().index,
+        text.layout.len(),
+    );
+    drop(doc);
+    assert_eq!(content, "unbroken");
+    assert_eq!(inline_box_count, 1);
+    assert_eq!(first_inline_box_index, 2);
+    assert_eq!(line_count, 1);
 }
 
 #[test]
@@ -76,15 +91,22 @@ fn break_spaces_wraps_preserved_spaces_across_spans_and_br() {
         ));
         let doc = harness.base();
         let text = inline(&doc, "#test");
-        assert_eq!(text.text, "a   b\n  c");
-        let lines: Vec<_> = text
+        let lines: Vec<String> = text
             .layout
             .lines()
-            .map(|line| &text.text[line.text_range()])
+            .map(|line| text.text[line.text_range()].to_string())
             .collect();
+        let hanging_advances: Vec<f32> = text
+            .layout
+            .lines()
+            .map(|line| line.metrics().hanging_advance)
+            .collect();
+        let content = text.text.clone();
+        drop(doc);
+        assert_eq!(content, "a   b\n  c");
         assert_eq!(lines, ["a ", " ", " ", "b\n", " ", " ", "c"]);
-        for line in text.layout.lines() {
-            assert_eq!(line.metrics().hanging_advance, 0.);
+        for hanging_advance in hanging_advances {
+            assert_eq!(hanging_advance, 0.);
         }
     }
 }
@@ -96,8 +118,10 @@ fn display_contents_break_spaces_restores_parent_collapsing() {
     );
     let doc = harness.base();
     let text = inline(&doc, "#test");
-    assert_eq!(text.text, "a   b\n  c d");
-    assert_eq!(text.layout.len(), 2);
+    let (content, line_count) = (text.text.clone(), text.layout.len());
+    drop(doc);
+    assert_eq!(content, "a   b\n  c d");
+    assert_eq!(line_count, 2);
 }
 
 #[test]
@@ -111,12 +135,19 @@ fn break_spaces_includes_whitespace_in_intrinsic_widths_and_alignment() {
     let one = &inline(&doc, "#one").layout;
     let two = &inline(&doc, "#two").layout;
     let nowrap = &inline(&doc, "#nowrap").layout;
-    let one_widths = one.calculate_content_widths();
-    let two_widths = two.calculate_content_widths();
+    let line = two.get(0).unwrap();
+    let (one_widths, two_widths, nowrap_min, line_offset, line_advance, hanging_advance) = (
+        one.calculate_content_widths(),
+        two.calculate_content_widths(),
+        nowrap.calculate_content_widths().min,
+        line.metrics().offset,
+        line.metrics().advance,
+        line.metrics().hanging_advance,
+    );
+    drop(doc);
     assert!(two_widths.max > one_widths.max);
     assert!((two_widths.min - one_widths.max).abs() < 0.01);
-    assert!((nowrap.calculate_content_widths().min - two_widths.max).abs() < 0.01);
-    let line = two.get(0).unwrap();
-    assert!((line.metrics().offset + line.metrics().advance - 200.).abs() < 0.01);
-    assert_eq!(line.metrics().hanging_advance, 0.);
+    assert!((nowrap_min - two_widths.max).abs() < 0.01);
+    assert!((line_offset + line_advance - 200.).abs() < 0.01);
+    assert_eq!(hanging_advance, 0.);
 }

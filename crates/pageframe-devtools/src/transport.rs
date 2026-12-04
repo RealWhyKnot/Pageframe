@@ -1,5 +1,5 @@
 //! Network transport: the TCP listener, HTTP endpoints (`/json/list`,
-//! `/json/version` and the DevTools frontend's files) and the WebSocket
+//! `/json/version` and the `DevTools` frontend's files) and the WebSocket
 //! upgrade / message loop.
 
 use serde_json::json;
@@ -23,13 +23,13 @@ use crate::{
 };
 
 pub(crate) fn run_cdp_server(
-    addr: String,
-    sender: Arc<dyn Fn(CdpEvent) + Send + Sync>,
-    local_addr: Arc<std::sync::Mutex<Option<std::net::SocketAddr>>>,
+    addr: &str,
+    sender: &Arc<dyn Fn(CdpEvent) + Send + Sync>,
+    local_addr: &std::sync::Mutex<Option<std::net::SocketAddr>>,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
-    let server = TcpListener::bind(&addr)?;
+    let server = TcpListener::bind(addr)?;
     let bound_addr = server.local_addr()?;
-    *local_addr.lock().unwrap() = Some(bound_addr);
+    *local_addr.lock().expect("local_addr mutex poisoned") = Some(bound_addr);
     tracing::info!("CDP: listening on: {addr}");
 
     let mut connection_id_counter: usize = 0;
@@ -38,9 +38,9 @@ pub(crate) fn run_cdp_server(
         let (stream, _) = server.accept()?;
         connection_id_counter += 1;
         let connection_id = connection_id_counter;
-        let sender = Arc::clone(&sender);
+        let sender = Arc::clone(sender);
         std::thread::spawn(move || {
-            if let Err(err) = handle_connection(stream, connection_id, sender, bound_addr) {
+            if let Err(err) = handle_connection(stream, connection_id, &*sender, bound_addr) {
                 tracing::warn!("CDP: connection error: {err}");
             }
         });
@@ -53,19 +53,48 @@ pub(crate) fn run_cdp_server(
 fn handle_connection(
     mut stream: TcpStream,
     connection_id: usize,
-    sender: Arc<dyn Fn(CdpEvent) + Send + Sync>,
+    sender: &(dyn Fn(CdpEvent) + Send + Sync),
     bound_addr: std::net::SocketAddr,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
-    // Read the HTTP request head (up to the blank line)
+    let Some((path, headers)) = read_http_head(&mut stream)? else {
+        return Ok(());
+    };
+
+    let host = headers.get("host").map(String::as_str);
+    let origin = headers.get("origin").map(String::as_str);
+    if !guard::host_allowed(host) || !guard::origin_allowed(origin, host) {
+        tracing::warn!("CDP: refused a request from host {host:?} and origin {origin:?}");
+        stream.write_all(
+            b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )?;
+        return Ok(());
+    }
+
+    let is_websocket_upgrade = headers
+        .get("upgrade")
+        .is_some_and(|val| val.eq_ignore_ascii_case("websocket"));
+
+    if !is_websocket_upgrade {
+        return handle_http_request(&mut stream, &path, connection_id, sender, bound_addr);
+    }
+
+    handle_websocket_upgrade(stream, &path, &headers, connection_id, sender)
+}
+
+type HttpHead = (String, HashMap<String, String>);
+
+fn read_http_head(
+    stream: &mut TcpStream,
+) -> Result<Option<HttpHead>, Box<dyn Error + Send + Sync>> {
     let mut head = Vec::new();
     let mut buf = [0u8; 1024];
     let head_end = loop {
-        let n = stream.read(&mut buf)?;
-        if n == 0 {
-            return Ok(());
+        let read_bytes = stream.read(&mut buf)?;
+        if read_bytes == 0 {
+            return Ok(None);
         }
-        head.extend_from_slice(&buf[..n]);
-        if let Some(pos) = head.windows(4).position(|w| w == b"\r\n\r\n") {
+        head.extend_from_slice(&buf[..read_bytes]);
+        if let Some(pos) = head.windows(4).position(|window| window == b"\r\n\r\n") {
             break pos + 4;
         }
         if head.len() > 16 * 1024 {
@@ -87,95 +116,92 @@ fn handle_connection(
             headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
         }
     }
+    Ok(Some((path, headers)))
+}
 
-    let host = headers.get("host").map(String::as_str);
-    let origin = headers.get("origin").map(String::as_str);
-    if !guard::host_allowed(host) || !guard::origin_allowed(origin, host) {
-        tracing::warn!("CDP: refused a request from host {host:?} and origin {origin:?}");
-        stream.write_all(
-            b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-        )?;
-        return Ok(());
-    }
+fn handle_http_request(
+    stream: &mut TcpStream,
+    raw_path: &str,
+    connection_id: usize,
+    sender: &(dyn Fn(CdpEvent) + Send + Sync),
+    bound_addr: std::net::SocketAddr,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let path = raw_path.split(['?', '#']).next().unwrap_or_default();
+    let json = match path {
+        "/json" | "/json/list" => {
+            // Ask the main thread for the current target list
+            let (reply_sender, reply_receiver) = sync_channel(1);
+            sender(CdpEvent {
+                connection_id,
+                data: CdpEventData::TargetListRequest(reply_sender),
+            });
+            let targets = reply_receiver
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap_or_default();
 
-    let is_websocket_upgrade = headers
-        .get("upgrade")
-        .is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
-
-    if !is_websocket_upgrade {
-        let path = path.split(['?', '#']).next().unwrap_or_default();
-        let json = match path {
-            "/json" | "/json/list" => {
-                // Ask the main thread for the current target list
-                let (reply_sender, reply_receiver) = sync_channel(1);
-                sender(CdpEvent {
-                    connection_id,
-                    data: CdpEventData::TargetListRequest(reply_sender),
-                });
-                let targets = reply_receiver
-                    .recv_timeout(Duration::from_secs(10))
-                    .unwrap_or_default();
-
-                let list: Vec<JsonValue> = targets
-                    .iter()
-                    .map(|target| {
-                        let ws_path = format!("devtools/page/{}", target.id);
-                        json!({
-                            "id": target.id.to_string(),
-                            "type": "page",
-                            "title": target.title,
-                            "url": target.url,
-                            "description": "",
-                            "faviconUrl": "",
-                            "webSocketDebuggerUrl": format!("ws://{bound_addr}/{ws_path}"),
-                            // devtools_app.html rather than inspector.html: the
-                            // latter is the screencast app, which routes inspect
-                            // mode and highlighting to its (unsupported here)
-                            // screencast view instead of the Overlay domain
-                            "devtoolsFrontendUrl": format!(
-                                "devtools://devtools/bundled/devtools_app.html?ws={bound_addr}/{ws_path}"
-                            ),
-                        })
+            let list: Vec<JsonValue> = targets
+                .iter()
+                .map(|target| {
+                    let ws_path = format!("devtools/page/{}", target.id);
+                    json!({
+                        "id": target.id.to_string(),
+                        "type": "page",
+                        "title": target.title,
+                        "url": target.url,
+                        "description": "",
+                        "faviconUrl": "",
+                        "webSocketDebuggerUrl": format!("ws://{bound_addr}/{ws_path}"),
+                        // devtools_app.html rather than inspector.html: the
+                        // latter is the screencast app, which routes inspect
+                        // mode and highlighting to its (unsupported here)
+                        // screencast view instead of the Overlay domain
+                        "devtoolsFrontendUrl": format!(
+                            "devtools://devtools/bundled/devtools_app.html?ws={bound_addr}/{ws_path}"
+                        ),
                     })
-                    .collect();
-                Some(serde_json::to_string_pretty(&list).unwrap())
-            }
-            "/json/version" => Some(
-                serde_json::to_string_pretty(&json!({
-                    "Browser": "Pageframe",
-                    "Protocol-Version": "1.3",
-                }))
-                .unwrap(),
-            ),
-            _ => None,
-        };
-
-        let response = match json {
-            Some(json) => Some((
-                "application/json; charset=UTF-8",
-                Cow::Owned(json.into_bytes()),
-            )),
-            None => frontend::file(path.trim_start_matches('/')),
-        };
-        match response {
-            Some((content_type, body)) => {
-                // The frontend's files can change between Pageframe versions on the
-                // same port: don't let the browser use stale cached copies
-                write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
-                    body.len()
-                )?;
-                stream.write_all(&body)?;
-            }
-            None => stream.write_all(
-                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            )?,
+                })
+                .collect();
+            Some(serde_json::to_string_pretty(&list)?)
         }
-        return Ok(());
-    }
+        "/json/version" => Some(serde_json::to_string_pretty(&json!({
+            "Browser": "Pageframe",
+            "Protocol-Version": "1.3",
+        }))?),
+        _ => None,
+    };
 
-    // WebSocket upgrade
+    let response = match json {
+        Some(json) => Some((
+            "application/json; charset=UTF-8",
+            Cow::Owned(json.into_bytes()),
+        )),
+        None => frontend::file(path.trim_start_matches('/')),
+    };
+    match response {
+        Some((content_type, body)) => {
+            // The frontend's files can change between Pageframe versions on the
+            // same port: don't let the browser use stale cached copies
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
+                body.len()
+            )?;
+            stream.write_all(&body)?;
+        }
+        None => stream.write_all(
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )?,
+    }
+    Ok(())
+}
+
+fn handle_websocket_upgrade(
+    mut stream: TcpStream,
+    path: &str,
+    headers: &HashMap<String, String>,
+    connection_id: usize,
+    sender: &(dyn Fn(CdpEvent) + Send + Sync),
+) -> Result<(), Box<dyn Error + Send + Sync>> {
     let Some(key) = headers.get("sec-websocket-key") else {
         stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")?;
         return Err("WebSocket upgrade without Sec-WebSocket-Key".into());
@@ -208,7 +234,7 @@ fn handle_connection(
         }),
     });
 
-    let result = connection_loop(&mut ws, connection_id, &sender, outgoing_receiver);
+    let result = connection_loop(&mut ws, connection_id, sender, &outgoing_receiver);
 
     // Notify the main thread so the connection can be cleaned up
     sender(CdpEvent {
@@ -225,8 +251,8 @@ fn handle_connection(
 fn connection_loop(
     ws: &mut WebSocket<TcpStream>,
     connection_id: usize,
-    sender: &Arc<dyn Fn(CdpEvent) + Send + Sync>,
-    outgoing_receiver: Receiver<Message>,
+    sender: &(dyn Fn(CdpEvent) + Send + Sync),
+    outgoing_receiver: &Receiver<Message>,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     loop {
         match ws.read() {
@@ -235,7 +261,7 @@ fn connection_loop(
                     tracing::warn!("CDP: invalid JSON message: {text}");
                     continue;
                 };
-                let Some(method) = parsed.get("method").and_then(|m| m.as_str()) else {
+                let Some(method) = parsed.get("method").and_then(serde_json::Value::as_str) else {
                     tracing::warn!("CDP: message without method: {text}");
                     continue;
                 };
@@ -245,8 +271,8 @@ fn connection_loop(
                     params: parsed.get("params").cloned().unwrap_or(json!({})),
                     session_id: parsed
                         .get("sessionId")
-                        .and_then(|s| s.as_str())
-                        .map(|s| s.to_string()),
+                        .and_then(serde_json::Value::as_str)
+                        .map(std::string::ToString::to_string),
                 };
                 sender(CdpEvent {
                     connection_id,

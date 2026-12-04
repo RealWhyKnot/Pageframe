@@ -83,12 +83,12 @@ window.test_driver_internal.in_automation = true;
 /// A [`ScriptFetcher`] which resolves script URLs against the local WPT checkout,
 /// and intercepts `/resources/testharnessreport.js` and
 /// `/resources/testdriver-vendor.js` to serve the custom versions above.
-pub struct WptScriptFetcher {
+pub(super) struct WptScriptFetcher {
     wpt_dir: PathBuf,
 }
 
 impl WptScriptFetcher {
-    pub fn new(wpt_dir: PathBuf) -> Self {
+    pub(super) fn new(wpt_dir: PathBuf) -> Self {
         Self { wpt_dir }
     }
 }
@@ -116,7 +116,7 @@ enum HarnessPumpOutcome {
     UnsupportedFeature(String, String),
 }
 
-pub fn process_harness_test(
+pub(crate) fn process_harness_test(
     ctx: &mut ThreadCtx,
     html: &str,
     relative_path: &str,
@@ -182,13 +182,13 @@ pub fn process_harness_test(
     }
 }
 
-/// Harness statuses: 0 = OK, 1 = ERROR, 2 = TIMEOUT, 3 = PRECONDITION_FAILED
+/// Harness statuses: 0 = OK, 1 = ERROR, 2 = TIMEOUT, 3 = `PRECONDITION_FAILED`
 const HARNESS_STATUS_OK: i64 = 0;
 const HARNESS_STATUS_TIMEOUT: i64 = 2;
 const HARNESS_STATUS_PRECONDITION_FAILED: i64 = 3;
 
 /// Compute the overall test outcome from a testharness.js harness status code
-/// and its subtest results. A PRECONDITION_FAILED harness status or subtest
+/// and its subtest results. A `PRECONDITION_FAILED` harness status or subtest
 /// status is skip-like (matching WPT's expectations model) rather than a
 /// failure; skipped subtests are excluded from the counts entirely.
 pub(super) fn harness_outcome(
@@ -206,17 +206,24 @@ pub(super) fn harness_outcome(
         };
     }
 
-    let pass_count = subtest_results
-        .iter()
-        .filter(|result| matches!(result.status, TestStatus::Pass))
-        .count() as u32;
-    let skip_count = subtest_results
-        .iter()
-        .filter(|result| matches!(result.status, TestStatus::Skip))
-        .count() as u32;
+    let pass_count = u32::try_from(
+        subtest_results
+            .iter()
+            .filter(|result| matches!(result.status, TestStatus::Pass))
+            .count(),
+    )
+    .expect("subtest pass count fits in u32");
+    let skip_count = u32::try_from(
+        subtest_results
+            .iter()
+            .filter(|result| matches!(result.status, TestStatus::Skip))
+            .count(),
+    )
+    .expect("subtest skip count fits in u32");
+    let total_count = u32::try_from(subtest_results.len()).expect("subtest count fits in u32");
     let subtest_counts = SubtestCounts {
         pass: pass_count,
-        total: subtest_results.len() as u32 - skip_count,
+        total: total_count - skip_count,
     };
     let status = match harness_status {
         HARNESS_STATUS_OK | HARNESS_STATUS_PRECONDITION_FAILED => subtest_counts.as_status(),
@@ -259,7 +266,10 @@ pub(super) fn parse_results(message: &str) -> Option<(i64, Vec<SubtestResult>)> 
                 .unwrap_or("")
                 .to_string();
             // Test statuses: 0 = PASS, 1 = FAIL, 2 = TIMEOUT, 3 = NOTRUN, 4 = PRECONDITION_FAILED
-            let status_code = test.get("status").and_then(|s| s.as_i64()).unwrap_or(1);
+            let status_code = test
+                .get("status")
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(1);
             let status = match status_code {
                 0 => TestStatus::Pass,
                 2 => TestStatus::Timeout,
@@ -270,8 +280,7 @@ pub(super) fn parse_results(message: &str) -> Option<(i64, Vec<SubtestResult>)> 
             let errors = test
                 .get("message")
                 .and_then(|msg| msg.as_str())
-                .map(|msg| vec![msg.to_string()])
-                .unwrap_or_default();
+                .map_or_default(|msg| vec![msg.to_string()]);
             SubtestResult {
                 name,
                 status,

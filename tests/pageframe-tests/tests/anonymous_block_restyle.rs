@@ -50,17 +50,17 @@ fn color_only_restyle_repaints_anonymous_text() {
 
 fn make_doc(css: &str, body: &str, incremental: bool) -> HtmlDocument {
     let html = format!(
-        r#"<!DOCTYPE html><html><head><style>
+        r"<!DOCTYPE html><html><head><style>
             body {{ margin: 0; color: black; font-size: 16px; }}
             #owner {{ width: 200px; height: 100px; padding: 10px; }}
             {css}
-        </style></head><body>{body}</body></html>"#
+        </style></head><body>{body}</body></html>"
     );
     let mut doc = HtmlDocument::from_html(
         &html,
         DocumentConfig {
             viewport: Some(Viewport::new(400, 600, 1.0, ColorScheme::Light)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             ..Default::default()
         },
     );
@@ -89,8 +89,12 @@ fn anonymous_children(doc: &HtmlDocument, owner: NodeId) -> Vec<NodeId> {
 fn color(doc: &HtmlDocument, node: NodeId) -> [u8; 3] {
     let styles = doc.get_node(node).unwrap().primary_styles().unwrap();
     let color = styles.clone_color().into_srgb_legacy();
-    let [r, g, b, _] = color.raw_components();
-    [r, g, b].map(|component| (component * 255.0).round() as u8)
+    let [red, green, blue, _] = color.raw_components();
+    [red, green, blue].map(|component| {
+        format!("{:.0}", (component * 255.0).round().clamp(0.0, 255.0) + 0.0)
+            .parse::<u8>()
+            .unwrap()
+    })
 }
 
 fn hover(doc: &mut HtmlDocument, selector: &str) {
@@ -320,7 +324,7 @@ fn local_restyle_preserves_unchanged_ancestor_and_unrelated_styles() {
     doc.resolve(0.0);
     for (&child, old_style) in unchanged.iter().zip(&styles) {
         let current = doc.get_node(child).unwrap().primary_styles().unwrap();
-        assert!(std::ptr::eq(&**current, &**old_style));
+        assert!(std::ptr::eq(&raw const **current, &raw const **old_style));
         assert_eq!(color(&doc, child), [0, 0, 0]);
     }
     let changed = anonymous_children(&doc, id(&doc, "#owner"));
@@ -348,5 +352,5 @@ fn non_inherited_restyle_retains_anonymous_style_allocation() {
     doc.resolve(0.0);
     assert_eq!(anonymous_children(&doc, owner), before);
     let current = doc.get_node(before[0]).unwrap().primary_styles().unwrap();
-    assert!(std::ptr::eq(&**current, &*old_style));
+    assert!(std::ptr::eq(&raw const **current, &raw const *old_style));
 }

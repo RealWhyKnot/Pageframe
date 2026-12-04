@@ -73,7 +73,7 @@ pub(crate) fn node_json(
     if let Some(attrs) = node.attrs() {
         let flat: Vec<String> = attrs
             .iter()
-            .flat_map(|attr| [attr.name.local.to_string(), attr.value.to_string()])
+            .flat_map(|attr| [attr.name.local.to_string(), attr.value.clone()])
             .collect();
         form["attributes"] = json!(flat);
     }
@@ -107,8 +107,17 @@ pub(crate) fn child_depth(depth: i64) -> i64 {
 
 /// A CDP `Quad`: an array of 8 numbers `[x1, y1, x2, y2, x3, y3, x4, y4]`
 /// describing the corners of a rectangle in clockwise order
-fn quad(x: f64, y: f64, width: f64, height: f64) -> JsonValue {
-    json!([x, y, x + width, y, x + width, y + height, x, y + height])
+fn quad(left: f64, top: f64, width: f64, height: f64) -> JsonValue {
+    json!([
+        left,
+        top,
+        left + width,
+        top,
+        left + width,
+        top + height,
+        left,
+        top + height
+    ])
 }
 
 /// Build the `DOM.getBoxModel` response for a node
@@ -135,28 +144,35 @@ pub(crate) fn box_model_json(doc: &BaseDocument, node_id: NodeId) -> Option<Json
     let border_w = rect.width;
     let border_h = rect.height;
 
-    let padding_x = border_x + border.left as f64;
-    let padding_y = border_y + border.top as f64;
-    let padding_w = border_w - (border.left + border.right) as f64;
-    let padding_h = border_h - (border.top + border.bottom) as f64;
+    let padding_x = border_x + f64::from(border.left);
+    let padding_y = border_y + f64::from(border.top);
+    let padding_w = border_w - f64::from(border.left + border.right);
+    let padding_h = border_h - f64::from(border.top + border.bottom);
 
-    let content_x = padding_x + padding.left as f64;
-    let content_y = padding_y + padding.top as f64;
-    let content_w = padding_w - (padding.left + padding.right) as f64;
-    let content_h = padding_h - (padding.top + padding.bottom) as f64;
+    let content_x = padding_x + f64::from(padding.left);
+    let content_y = padding_y + f64::from(padding.top);
+    let content_w = padding_w - f64::from(padding.left + padding.right);
+    let content_h = padding_h - f64::from(padding.top + padding.bottom);
 
-    let margin_x = border_x - margin.left as f64;
-    let margin_y = border_y - margin.top as f64;
-    let margin_w = border_w + (margin.left + margin.right) as f64;
-    let margin_h = border_h + (margin.top + margin.bottom) as f64;
+    let margin_x = border_x - f64::from(margin.left);
+    let margin_y = border_y - f64::from(margin.top);
+    let margin_w = border_w + f64::from(margin.left + margin.right);
+    let margin_h = border_h + f64::from(margin.top + margin.bottom);
+
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "CDP DOM.BoxModel width and height are rounded integer CSS pixels"
+    )]
+    let (width, height) = (content_w.round() as i64, content_h.round() as i64);
 
     Some(json!({
         "content": quad(content_x, content_y, content_w, content_h),
         "padding": quad(padding_x, padding_y, padding_w, padding_h),
         "border": quad(border_x, border_y, border_w, border_h),
         "margin": quad(margin_x, margin_y, margin_w, margin_h),
-        "width": content_w.round() as i64,
-        "height": content_h.round() as i64,
+        "width": width,
+        "height": height,
     }))
 }
 

@@ -9,47 +9,48 @@
 use regex::Regex;
 use std::sync::LazyLock;
 
-static META_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"<meta\s[^>]*>"#).unwrap());
+static META_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"<meta\s[^>]*>").expect("valid meta regex"));
 static NAME_FUZZY_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"name\s*=\s*['"]?fuzzy['"]?"#).unwrap());
-static CONTENT_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"content\s*=\s*(?:['"]([^'"]*)['"]|([^\s'">]+))"#).unwrap());
+    LazyLock::new(|| Regex::new(r#"name\s*=\s*['"]?fuzzy['"]?"#).expect("valid fuzzy name regex"));
+static CONTENT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"content\s*=\s*(?:['"]([^'"]*)['"]|([^\s'">]+))"#).expect("valid content regex")
+});
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct FuzzyRange {
+pub(super) struct FuzzyRange {
     pub min: u64,
     pub max: u64,
 }
 
 impl FuzzyRange {
-    fn parse(s: &str) -> Option<Self> {
-        let s = s.trim();
-        let (min, max) = match s.split_once('-') {
-            Some((min, max)) => (min.trim().parse().ok()?, max.trim().parse().ok()?),
-            None => {
-                let value = s.parse().ok()?;
-                (value, value)
-            }
+    fn parse(input: &str) -> Option<Self> {
+        let trimmed = input.trim();
+        let (min, max) = if let Some((min, max)) = trimmed.split_once('-') {
+            (min.trim().parse().ok()?, max.trim().parse().ok()?)
+        } else {
+            let value = trimmed.parse().ok()?;
+            (value, value)
         };
         (min <= max).then_some(Self { min, max })
     }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct FuzzyTolerance {
+pub(super) struct FuzzyTolerance {
     pub max_difference: FuzzyRange,
     pub total_pixels: FuzzyRange,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FuzzySpec {
+pub(super) struct FuzzySpec {
     /// Reference file this tolerance applies to (`None` = all references)
     pub reference: Option<String>,
     pub tolerance: FuzzyTolerance,
 }
 
 /// Parses all `<meta name=fuzzy>` tags in the document
-pub fn parse_fuzzy_metas(html: &str) -> Vec<FuzzySpec> {
+pub(super) fn parse_fuzzy_metas(html: &str) -> Vec<FuzzySpec> {
     META_RE
         .find_iter(html)
         .filter_map(|tag| {
@@ -59,7 +60,7 @@ pub fn parse_fuzzy_metas(html: &str) -> Vec<FuzzySpec> {
             }
             let content = CONTENT_RE
                 .captures(tag)
-                .and_then(|c| c.get(1).or(c.get(2)))?;
+                .and_then(|captures| captures.get(1).or(captures.get(2)))?;
             parse_fuzzy_content(content.as_str())
         })
         .collect()
@@ -98,7 +99,7 @@ fn parse_fuzzy_content(content: &str) -> Option<FuzzySpec> {
 
 /// Finds the tolerance applicable to `ref_file`: a spec naming that reference takes
 /// precedence over an unnamed one.
-pub fn tolerance_for_reference<'a>(
+pub(super) fn tolerance_for_reference<'a>(
     specs: &'a [FuzzySpec],
     ref_file: &str,
 ) -> Option<&'a FuzzyTolerance> {
@@ -111,7 +112,7 @@ pub fn tolerance_for_reference<'a>(
 
 /// Compares two RGBA buffers, returning the maximum per-channel difference and the
 /// number of pixels which differ in any channel.
-pub fn fuzzy_buffer_diff(test_buffer: &[u8], ref_buffer: &[u8]) -> (u64, u64) {
+pub(super) fn fuzzy_buffer_diff(test_buffer: &[u8], ref_buffer: &[u8]) -> (u64, u64) {
     let mut max_difference: u64 = 0;
     let mut differing_pixels: u64 = 0;
 
@@ -122,14 +123,14 @@ pub fn fuzzy_buffer_diff(test_buffer: &[u8], ref_buffer: &[u8]) -> (u64, u64) {
         .zip(ref_buffer.as_chunks::<4>().0.iter())
     {
         let mut pixel_differs = false;
-        for (t, r) in test_px.iter().zip(ref_px.iter()) {
-            let diff = t.abs_diff(*r) as u64;
+        for (test_ch, ref_ch) in test_px.iter().zip(ref_px.iter()) {
+            let diff = u64::from(test_ch.abs_diff(*ref_ch));
             if diff > 0 {
                 pixel_differs = true;
                 max_difference = max_difference.max(diff);
             }
         }
-        differing_pixels += pixel_differs as u64;
+        differing_pixels += u64::from(pixel_differs);
     }
 
     (max_difference, differing_pixels)
@@ -228,9 +229,9 @@ mod tests {
 
     #[test]
     fn buffer_diff() {
-        let a = [0u8, 0, 0, 255, 10, 10, 10, 255];
-        let b = [0u8, 0, 0, 255, 10, 13, 10, 255];
-        assert_eq!(fuzzy_buffer_diff(&a, &b), (3, 1));
-        assert_eq!(fuzzy_buffer_diff(&a, &a), (0, 0));
+        let first = [0u8, 0, 0, 255, 10, 10, 10, 255];
+        let second = [0u8, 0, 0, 255, 10, 13, 10, 255];
+        assert_eq!(fuzzy_buffer_diff(&first, &second), (3, 1));
+        assert_eq!(fuzzy_buffer_diff(&first, &first), (0, 0));
     }
 }

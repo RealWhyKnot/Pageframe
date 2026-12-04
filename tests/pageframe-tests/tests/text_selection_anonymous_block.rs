@@ -7,6 +7,7 @@
 //! pointer event's target is the canonicalized DOM node (the body). The
 //! selection drag path must not require these to be the same node.
 
+use keyboard_types::Modifiers;
 use pageframe_dom::{Document, DocumentConfig, NodeId};
 use pageframe_html::{HtmlDocument, HtmlProvider};
 use pageframe_traits::{
@@ -31,7 +32,7 @@ fn make_doc() -> HtmlDocument {
         HTML,
         DocumentConfig {
             viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             ..Default::default()
         },
     );
@@ -39,28 +40,28 @@ fn make_doc() -> HtmlDocument {
     doc
 }
 
-fn pointer_event(x: f32, y: f32, buttons: MouseEventButtons) -> PageframePointerEvent {
+fn pointer_event(pos_x: f32, pos_y: f32, buttons: MouseEventButtons) -> PageframePointerEvent {
     PageframePointerEvent {
         id: PageframePointerId::Mouse,
         is_primary: true,
         coords: PointerCoords {
-            page_x: x,
-            page_y: y,
-            screen_x: x,
-            screen_y: y,
-            client_x: x,
-            client_y: y,
+            page_x: pos_x,
+            page_y: pos_y,
+            screen_x: pos_x,
+            screen_y: pos_y,
+            client_x: pos_x,
+            client_y: pos_y,
         },
         button: MouseEventButton::Main,
         buttons,
-        mods: Default::default(),
+        mods: Modifiers::default(),
         details: PointerDetails::default(),
         element: Point::default(),
-        active_pointers: Default::default(),
+        active_pointers: Arc::default(),
     }
 }
 
-/// Verify that OUTER_POS hits text inside an anonymous block. Returns false
+/// Verify that `OUTER_POS` hits text inside an anonymous block. Returns false
 /// (skip the test) if no usable font is available, in which case text
 /// measures 0x0 and text hits are impossible.
 fn hit_is_text_in_anonymous_block(doc: &HtmlDocument) -> bool {
@@ -89,11 +90,15 @@ fn drag(doc: &mut HtmlDocument, from: (f32, f32), to: (f32, f32)) {
     )));
 }
 
+fn f64_to_f32(val: f64) -> f32 {
+    format!("{val}").parse().unwrap()
+}
+
 fn node_center(doc: &HtmlDocument, node_id: NodeId) -> (f32, f32) {
     let rect = doc.get_client_bounding_rect(node_id).unwrap();
     (
-        (rect.x + rect.width / 2.0) as f32,
-        (rect.y + rect.height / 2.0) as f32,
+        f64_to_f32(rect.x + rect.width / 2.0),
+        f64_to_f32(rect.y + rect.height / 2.0),
     )
 }
 
@@ -104,7 +109,11 @@ fn node_center(doc: &HtmlDocument, node_id: NodeId) -> (f32, f32) {
 fn drag_selection_within_anonymous_block_wrapped_text() {
     let mut doc = make_doc();
     if !hit_is_text_in_anonymous_block(&doc) {
-        eprintln!("skipping: no usable font (text measures 0x0)");
+        use std::io::Write as _;
+        let _ = writeln!(
+            std::io::stderr(),
+            "skipping: no usable font (text measures 0x0)"
+        );
         return;
     }
 
@@ -127,7 +136,11 @@ fn drag_selection_within_anonymous_block_wrapped_text() {
 fn drag_selection_extends_from_anonymous_block_into_sibling_block() {
     let mut doc = make_doc();
     if !hit_is_text_in_anonymous_block(&doc) {
-        eprintln!("skipping: no usable font (text measures 0x0)");
+        use std::io::Write as _;
+        let _ = writeln!(
+            std::io::stderr(),
+            "skipping: no usable font (text measures 0x0)"
+        );
         return;
     }
 

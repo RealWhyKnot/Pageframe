@@ -55,11 +55,15 @@ pub fn picking_document_id(doc: &BaseDocument) -> Option<usize> {
 /// mirroring how pointer events are forwarded to sub-documents). A
 /// sub-document is only found when its host element is hit at the point, so
 /// points over the UI around it (e.g. a browser toolbar) find nothing.
-pub fn find_picking_document(doc: &BaseDocument, x: f32, y: f32) -> Option<(usize, f32, f32)> {
+pub fn find_picking_document(
+    doc: &BaseDocument,
+    pos_x: f32,
+    pos_y: f32,
+) -> Option<(usize, f32, f32)> {
     if doc.devtools().element_picker {
-        return Some((doc.id(), x, y));
+        return Some((doc.id(), pos_x, pos_y));
     }
-    let hit_node_id = doc.hit(x, y).map(|hit| hit.node_id);
+    let hit_node_id = doc.hit(pos_x, pos_y).map(|hit| hit.node_id);
     for node_id in doc.sub_document_node_ids() {
         let Some(node) = doc.get_node(node_id) else {
             continue;
@@ -73,9 +77,17 @@ pub fn find_picking_document(doc: &BaseDocument, x: f32, y: f32) -> Option<(usiz
         let pos = node.absolute_position(0.0, 0.0);
         let inner = sub_doc.inner();
         let scroll = inner.viewport_scroll();
-        let sub_x = x - pos.x + scroll.x as f32;
-        let sub_y = y - pos.y + scroll.y as f32;
-        if let Some(found) = find_picking_document(&inner, sub_x, sub_y) {
+        #[expect(
+            clippy::as_conversions,
+            clippy::cast_possible_truncation,
+            reason = "Viewport scroll coordinates are converted from f64 to f32 page coordinates"
+        )]
+        let (scroll_x, scroll_y) = (scroll.x as f32, scroll.y as f32);
+        let sub_x = pos_x - pos.x + scroll_x;
+        let sub_y = pos_y - pos.y + scroll_y;
+        let found = find_picking_document(&inner, sub_x, sub_y);
+        drop(inner);
+        if let Some(found) = found {
             return Some(found);
         }
     }

@@ -28,12 +28,12 @@ fn harness() -> Harness {
     )
 }
 
-fn hit_id(harness: &Harness, x: f32, y: f32) -> String {
-    let node_id = harness.hit_node(x, y);
+fn hit_id(harness: &Harness, pos_x: f32, pos_y: f32) -> String {
+    let node_id = harness.hit_node(pos_x, pos_y);
     let doc = harness.base();
     doc.get_node(node_id)
-        .and_then(|n| n.data.downcast_element())
-        .and_then(|el| el.id.as_ref().map(|id| id.to_string()))
+        .and_then(|node| node.data.downcast_element())
+        .and_then(|el| el.id.as_ref().map(std::string::ToString::to_string))
         .unwrap_or_default()
 }
 

@@ -1,6 +1,6 @@
 //! Persistent interaction state (hover/mousedown/active/focus) must only ever
 //! reference DOM nodes, never layout-generated nodes (anonymous boxes, pseudo
-//! elements) whose NodeIds are invalidated by box-tree reconstruction.
+//! elements) whose `NodeIds` are invalidated by box-tree reconstruction.
 //!
 //! Hit-test results are canonicalized when stored: a hit on an anonymous block
 //! resolves to its containing element, and a hit inside a pseudo-element
@@ -9,6 +9,7 @@
 //! hover is additionally re-resolved against fresh layout at the end of each
 //! `resolve` pass so that layout shifts under a stationary pointer update it.
 
+use keyboard_types::Modifiers;
 use pageframe_dom::{Document, DocumentConfig, NodeId};
 use pageframe_html::{HtmlDocument, HtmlProvider};
 use pageframe_traits::{
@@ -25,7 +26,7 @@ fn make_doc(html: &str) -> HtmlDocument {
         html,
         DocumentConfig {
             viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             ..Default::default()
         },
     );
@@ -37,24 +38,24 @@ fn node_id(doc: &HtmlDocument, selector: &str) -> NodeId {
     doc.query_selector(selector).unwrap().expect(selector)
 }
 
-fn pointer_event(x: f32, y: f32, buttons: MouseEventButtons) -> PageframePointerEvent {
+fn pointer_event(pos_x: f32, pos_y: f32, buttons: MouseEventButtons) -> PageframePointerEvent {
     PageframePointerEvent {
         id: PageframePointerId::Mouse,
         is_primary: true,
         coords: PointerCoords {
-            page_x: x,
-            page_y: y,
-            screen_x: x,
-            screen_y: y,
-            client_x: x,
-            client_y: y,
+            page_x: pos_x,
+            page_y: pos_y,
+            screen_x: pos_x,
+            screen_y: pos_y,
+            client_x: pos_x,
+            client_y: pos_y,
         },
         button: MouseEventButton::Main,
         buttons,
-        mods: Default::default(),
+        mods: Modifiers::default(),
         details: PointerDetails::default(),
         element: Point::default(),
-        active_pointers: Default::default(),
+        active_pointers: Arc::default(),
     }
 }
 
@@ -73,7 +74,7 @@ const ANON_HTML: &str = r#"<!DOCTYPE html>
 /// the right of the span itself (so the hit is the anonymous block).
 const ANON_POS: (f32, f32) = (250.0, 5.0);
 
-/// Sanity-check that the hit-test at ANON_POS really does hit an anonymous
+/// Sanity-check that the hit-test at `ANON_POS` really does hit an anonymous
 /// block whose canonical target is #container (otherwise the tests below
 /// prove nothing).
 fn assert_hit_is_anonymous(doc: &HtmlDocument) {

@@ -9,11 +9,11 @@ use pageframe_traits::events::{
     MouseEventButton, MouseEventButtons, PageframePointerEvent, PageframePointerId, UiEvent,
 };
 
-fn event(id: PageframePointerId, x: f32, y: f32) -> PageframePointerEvent {
+fn event(id: PageframePointerId, pos_x: f32, pos_y: f32) -> PageframePointerEvent {
     pointer_event(
         id,
-        x,
-        y,
+        pos_x,
+        pos_y,
         MouseEventButton::Main,
         MouseEventButtons::from(MouseEventButton::Main),
         Modifiers::default(),
@@ -63,7 +63,7 @@ fn finger_input_generates_touch_events() {
 
     // Finger input must not generate mouse compatibility events.
     assert!(
-        !names.iter().any(|n| n.starts_with("mouse")),
+        !names.iter().any(|name| name.starts_with("mouse")),
         "finger input should not generate mouse events, got {names:?}"
     );
 }
@@ -96,7 +96,7 @@ fn pen_input_generates_touch_events() {
 
     // Pen input must not generate mouse compatibility events.
     assert!(
-        !names.iter().any(|n| n.starts_with("mouse")),
+        !names.iter().any(|name| name.starts_with("mouse")),
         "pen input should not generate mouse events, got {names:?}"
     );
 }
@@ -131,7 +131,7 @@ fn finger_cancel_generates_pointercancel_and_touchcancel() {
 
     // Finger input must not generate mouse compatibility events.
     assert!(
-        !names.iter().any(|n| n.starts_with("mouse")),
+        !names.iter().any(|name| name.starts_with("mouse")),
         "finger input should not generate mouse events, got {names:?}"
     );
 }
@@ -170,7 +170,7 @@ fn mouse_cancel_generates_pointercancel_without_touch_or_mouse() {
     );
     // Mouse input has no touchcancel and no mouse-cancel compatibility event.
     assert!(
-        !names.iter().any(|n| n.starts_with("touch")),
+        !names.iter().any(|name| name.starts_with("touch")),
         "mouse input should not generate touch events, got {names:?}"
     );
     assert!(
@@ -190,7 +190,7 @@ fn mouse_input_does_not_generate_touch_events() {
     ]);
 
     assert!(
-        !names.iter().any(|n| n.starts_with("touch")),
+        !names.iter().any(|name| name.starts_with("touch")),
         "mouse input should not generate touch events, got {names:?}"
     );
     // Mouse compatibility events are still generated.

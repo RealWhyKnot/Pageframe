@@ -22,7 +22,7 @@ fn is_checked(harness: &Harness, selector: &str) -> bool {
         .base()
         .get_node(id)
         .and_then(|node| node.element_data())
-        .and_then(|el| el.checkbox_input_checked())
+        .and_then(pageframe_dom::ElementData::checkbox_input_checked)
         .unwrap()
 }
 
@@ -46,9 +46,10 @@ fn overlay_with_pointer_events_none_passes_through_to_button() {
     let hit = harness.hit_node(178.0, 18.0);
     // The hit may be the button itself or its text child; resolve via ancestors
     let doc = harness.base();
-    let hit_or_ancestor =
-        std::iter::successors(Some(hit), |&id| doc.get_node(id).and_then(|n| n.parent))
-            .any(|id| id == btn);
+    let hit_or_ancestor = std::iter::successors(Some(hit), |&id| {
+        doc.get_node(id).and_then(|node| node.parent)
+    })
+    .any(|id| id == btn);
     assert!(
         hit_or_ancestor,
         "expected hit on #btn (node {btn}) but hit node {hit}"

@@ -13,8 +13,8 @@ use pageframe_paint::paint_scene;
 use pageframe_traits::shell::{ColorScheme, Viewport};
 use std::sync::Arc;
 
-const W: usize = 120;
-const H: usize = 80;
+const WIDTH: u16 = 120;
+const HEIGHT: u16 = 80;
 
 /// A 60x34 box at (20, 20), rounded on its start side like the end segment of
 /// a segmented button, styled further by `style`.
@@ -24,26 +24,35 @@ fn pixels(style: &str) -> Vec<Vec<[u8; 3]>> {
          <div style='width:60px; height:34px; box-sizing:border-box; background:#fff; \
          border:2px solid #808080; margin:20px; {style}'></div></body></html>"
     );
+    let width_u32 = u32::from(WIDTH);
+    let height_u32 = u32::from(HEIGHT);
+    let width_usize = usize::from(WIDTH);
+    let height_usize = usize::from(HEIGHT);
     let mut doc = HtmlDocument::from_html(
         &html,
         DocumentConfig {
-            viewport: Some(Viewport::new(W as u32, H as u32, 1.0, ColorScheme::Light)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            viewport: Some(Viewport::new(
+                width_u32,
+                height_u32,
+                1.0,
+                ColorScheme::Light,
+            )),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             ..Default::default()
         },
     );
     doc.resolve(0.0);
     let buffer = render_to_buffer::<VelloCpuImageRenderer, _>(
-        |scene| paint_scene(scene, &mut doc, 1.0, W as u32, H as u32, 0, 0),
-        W as u32,
-        H as u32,
+        |scene| paint_scene(scene, &mut doc, 1.0, width_u32, height_u32, 0, 0),
+        width_u32,
+        height_u32,
     );
-    (0..H)
-        .map(|y| {
-            (0..W)
-                .map(|x| {
-                    let i = (y * W + x) * 4;
-                    [buffer[i], buffer[i + 1], buffer[i + 2]]
+    (0..height_usize)
+        .map(|row| {
+            (0..width_usize)
+                .map(|col| {
+                    let idx = (row * width_usize + col) * 4;
+                    [buffer[idx], buffer[idx + 1], buffer[idx + 2]]
                 })
                 .collect()
         })
@@ -55,16 +64,16 @@ fn is_red(px: [u8; 3]) -> bool {
 }
 
 /// The leftmost red pixel in a row, if any.
-fn red_from(rows: &[Vec<[u8; 3]>], y: usize) -> Option<usize> {
-    rows[y].iter().position(|&px| is_red(px))
+fn red_from(rows: &[Vec<[u8; 3]>], row: usize) -> Option<usize> {
+    rows[row].iter().position(|&px| is_red(px))
 }
 
 #[test]
 fn a_shadow_with_no_blur_or_spread_hides_behind_the_element() {
     let rows = pixels("border-radius: 17px 0 0 17px; box-shadow: #d00 0 0 0");
 
-    let leaked: Vec<(usize, usize)> = (0..H)
-        .filter_map(|y| red_from(&rows, y).map(|x| (x, y)))
+    let leaked: Vec<(usize, usize)> = (0..usize::from(HEIGHT))
+        .filter_map(|row| red_from(&rows, row).map(|col| (col, row)))
         .collect();
     assert!(
         leaked.is_empty(),
@@ -79,11 +88,11 @@ fn an_offset_shadow_follows_the_rounded_edge() {
     // The rounded start pulls the shadow in towards the middle of the box,
     // where it reaches the full 6px of offset (box left edge 20, mid-height
     // 37). Chromium's arc, to a pixel of antialiasing at the fractional rows.
-    for (y, expected) in [(20, 27), (22, 22), (26, 18), (30, 15), (37, 14)] {
-        let got = red_from(&rows, y).unwrap_or_else(|| panic!("no shadow in row {y}"));
+    for (row, expected) in [(20, 27), (22, 22), (26, 18), (30, 15), (37, 14)] {
+        let got = red_from(&rows, row).unwrap_or_else(|| panic!("no shadow in row {row}"));
         assert!(
             got.abs_diff(expected) <= 1,
-            "row {y}: shadow starts at {got}, expected about {expected}"
+            "row {row}: shadow starts at {got}, expected about {expected}"
         );
     }
     // and nothing on the square end

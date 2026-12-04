@@ -17,7 +17,7 @@ use tungstenite::{Message, WebSocket, stream::MaybeTlsStream};
 struct TestWaker(Mutex<Sender<()>>);
 impl DevtoolsWaker for TestWaker {
     fn wake(&self) {
-        let _ = self.0.lock().unwrap().send(());
+        let _ = self.0.lock().expect("test waker mutex poisoned").send(());
     }
 }
 
@@ -45,7 +45,7 @@ fn read_reply(ws: &mut Ws, id: u64, events: &mut Vec<serde_json::Value>) -> serd
         let msg = ws.read().expect("read ws message");
         let Message::Text(text) = msg else { continue };
         let parsed: serde_json::Value = serde_json::from_str(&text).expect("valid json");
-        if parsed.get("id").and_then(|i| i.as_u64()) == Some(id) {
+        if parsed.get("id").and_then(serde_json::Value::as_u64) == Some(id) {
             assert!(
                 parsed.get("error").is_none(),
                 "command {id} failed: {parsed}"
@@ -65,7 +65,7 @@ fn read_event(ws: &mut Ws, method: &str, events: &mut Vec<serde_json::Value>) ->
         let msg = ws.read().expect("read ws message");
         let Message::Text(text) = msg else { continue };
         let parsed: serde_json::Value = serde_json::from_str(&text).expect("valid json");
-        if parsed.get("method").and_then(|m| m.as_str()) == Some(method) {
+        if parsed.get("method").and_then(serde_json::Value::as_str) == Some(method) {
             return parsed["params"].clone();
         }
         if parsed.get("method").is_some() {
@@ -74,7 +74,7 @@ fn read_event(ws: &mut Ws, method: &str, events: &mut Vec<serde_json::Value>) ->
     }
 }
 
-fn send_command(ws: &mut Ws, id: u64, method: &str, params: serde_json::Value) {
+fn send_command(ws: &mut Ws, id: u64, method: &str, params: &serde_json::Value) {
     let msg = json!({ "id": id, "method": method, "params": params });
     ws.send(Message::text(msg.to_string())).expect("send ws");
 }
@@ -86,7 +86,7 @@ fn expect_error(ws: &mut Ws, id: u64) {
         let msg = ws.read().expect("read ws message");
         let Message::Text(text) = msg else { continue };
         let parsed: serde_json::Value = serde_json::from_str(&text).expect("valid json");
-        if parsed.get("id").and_then(|i| i.as_u64()) == Some(id) {
+        if parsed.get("id").and_then(serde_json::Value::as_u64) == Some(id) {
             assert!(parsed.get("error").is_some(), "command {id} should fail");
             return;
         }
@@ -142,7 +142,7 @@ fn elements_panel_session() {
                 }
             }
             let _guard = DoneGuard(done2);
-            client_session(addr, doc_id, picker_sender);
+            client_session(addr, doc_id, &picker_sender);
         });
 
         while !*done.lock().unwrap() {
@@ -154,8 +154,16 @@ fn elements_panel_session() {
             }
             while let Ok(kind) = picker_receiver.try_recv() {
                 let event = match kind {
-                    PickerKind::Hovered(x, y) => PickerEvent::Hovered { doc_id, x, y },
-                    PickerKind::Picked(x, y) => PickerEvent::Picked { doc_id, x, y },
+                    PickerKind::Hovered(pos_x, pos_y) => PickerEvent::Hovered {
+                        doc_id,
+                        x: pos_x,
+                        y: pos_y,
+                    },
+                    PickerKind::Picked(pos_x, pos_y) => PickerEvent::Picked {
+                        doc_id,
+                        x: pos_x,
+                        y: pos_y,
+                    },
                 };
                 server.notify_picker_event(event, &mut provider);
             }
@@ -214,25 +222,12 @@ fn subtree_depth() {
 }
 
 fn depth_client_session(addr: std::net::SocketAddr, doc_id: usize) {
-    /// Find a node with the given "id" attribute anywhere in a `children`
-    /// subtree
-    fn find_by_id<'a>(node: &'a serde_json::Value, id: &str) -> Option<&'a serde_json::Value> {
-        let attrs = node["attributes"].as_array();
-        if attrs.is_some_and(|attrs| attrs.windows(2).any(|w| w[0] == "id" && w[1] == id)) {
-            return Some(node);
-        }
-        node["children"]
-            .as_array()?
-            .iter()
-            .find_map(|child| find_by_id(child, id))
-    }
-
     let (mut ws, _response) =
         tungstenite::connect(format!("ws://{addr}/devtools/page/{doc_id}")).expect("ws connect");
     let mut events = Vec::new();
 
     // depth: -1 returns the entire subtree
-    send_command(&mut ws, 1, "DOM.getDocument", json!({ "depth": -1 }));
+    send_command(&mut ws, 1, "DOM.getDocument", &json!({ "depth": -1 }));
     let result = read_reply(&mut ws, 1, &mut events);
     let deep = find_by_id(&result["root"], "deep").expect("deep node in full subtree");
     assert_eq!(deep["nodeName"], "B");
@@ -242,7 +237,7 @@ fn depth_client_session(addr: std::net::SocketAddr, doc_id: usize) {
         tungstenite::connect(format!("ws://{addr}/devtools/page/{doc_id}")).expect("ws connect");
 
     // depth: 1 returns a single level
-    send_command(&mut ws, 1, "DOM.getDocument", json!({ "depth": 1 }));
+    send_command(&mut ws, 1, "DOM.getDocument", &json!({ "depth": 1 }));
     let result = read_reply(&mut ws, 1, &mut events);
     let root = &result["root"];
     let html_node = &root["children"][0];
@@ -251,12 +246,12 @@ fn depth_client_session(addr: std::net::SocketAddr, doc_id: usize) {
     assert!(find_by_id(root, "outer").is_none());
 
     // requestChildNodes with depth: -1 sends the node's entire subtree
-    let html_id = html_node["nodeId"].as_u64().unwrap();
+    let html_id = html_node["nodeId"].as_u64().expect("html nodeId");
     send_command(
         &mut ws,
         2,
         "DOM.requestChildNodes",
-        json!({ "nodeId": html_id, "depth": -1 }),
+        &json!({ "nodeId": html_id, "depth": -1 }),
     );
     read_reply(&mut ws, 2, &mut events);
     let set_children = events
@@ -266,7 +261,7 @@ fn depth_client_session(addr: std::net::SocketAddr, doc_id: usize) {
     assert_eq!(set_children["params"]["parentId"], html_id);
     let deep = set_children["params"]["nodes"]
         .as_array()
-        .unwrap()
+        .expect("setChildNodes nodes array")
         .iter()
         .find_map(|node| find_by_id(node, "deep"))
         .expect("deep node in full subtree");
@@ -278,10 +273,14 @@ fn depth_client_session(addr: std::net::SocketAddr, doc_id: usize) {
         &mut ws,
         3,
         "DOM.requestChildNodes",
-        json!({ "nodeId": html_id, "depth": -1 }),
+        &json!({ "nodeId": html_id, "depth": -1 }),
     );
     read_reply(&mut ws, 3, &mut events);
-    assert!(!events.iter().any(|e| e["method"] == "DOM.setChildNodes"));
+    assert!(
+        !events
+            .iter()
+            .any(|event| event["method"] == "DOM.setChildNodes")
+    );
 }
 
 /// A target id supplied in the WebSocket path is fixed for the session's
@@ -325,12 +324,12 @@ fn unknown_target_id_errors() {
             let (mut ws, _response) =
                 tungstenite::connect(format!("ws://{addr}/devtools/page/{}", doc_id + 1))
                     .expect("ws connect");
-            send_command(&mut ws, 1, "DOM.getDocument", json!({ "depth": 1 }));
+            send_command(&mut ws, 1, "DOM.getDocument", &json!({ "depth": 1 }));
             loop {
                 let msg = ws.read().expect("read ws message");
                 let Message::Text(text) = msg else { continue };
                 let parsed: serde_json::Value = serde_json::from_str(&text).expect("valid json");
-                if parsed.get("id").and_then(|i| i.as_u64()) == Some(1) {
+                if parsed.get("id").and_then(serde_json::Value::as_u64) == Some(1) {
                     assert_eq!(parsed["error"]["message"], "No document");
                     break;
                 }
@@ -389,7 +388,7 @@ fn devtools_title_overrides_target_title() {
 }
 
 /// Closing a connection must clear any inspect-mode/highlight state its
-/// session set on the document (e.g. DevTools window closed mid-picking)
+/// session set on the document (e.g. `DevTools` window closed mid-picking)
 #[test]
 fn connection_close_clears_devtools_state() {
     let html = "<html><body><div id=\"d\">Hello</div></body></html>";
@@ -435,10 +434,10 @@ fn connection_close_clears_devtools_state() {
         &mut ws,
         1,
         "Overlay.setInspectMode",
-        json!({ "mode": "searchForNode", "highlightConfig": {} }),
+        &json!({ "mode": "searchForNode", "highlightConfig": {} }),
     );
-    pump(&mut server, &mut provider, &|p| {
-        p.0.devtools().element_picker
+    pump(&mut server, &mut provider, &|prov| {
+        prov.0.devtools().element_picker
     });
     server.notify_picker_event(
         PickerEvent::Hovered {
@@ -452,8 +451,8 @@ fn connection_close_clears_devtools_state() {
 
     // Closing the connection clears the state left on the document
     ws.close(None).expect("close ws");
-    pump(&mut server, &mut provider, &|p| {
-        !p.0.devtools().element_picker && p.0.devtools().highlight_node.is_none()
+    pump(&mut server, &mut provider, &|prov| {
+        !prov.0.devtools().element_picker && prov.0.devtools().highlight_node.is_none()
     });
 }
 
@@ -462,13 +461,74 @@ enum PickerKind {
     Picked(f32, f32),
 }
 
-fn client_session(addr: std::net::SocketAddr, doc_id: usize, picker_sender: Sender<PickerKind>) {
+struct TestClient {
+    ws: Ws,
+    events: Vec<serde_json::Value>,
+    next_id: u64,
+}
+
+impl TestClient {
+    fn connect(ws_url: &str) -> Self {
+        let (ws, _response) = tungstenite::connect(ws_url).expect("websocket connect");
+        Self {
+            ws,
+            events: Vec::new(),
+            next_id: 0,
+        }
+    }
+
+    fn send(&mut self, method: &str, params: &serde_json::Value) -> u64 {
+        self.next_id += 1;
+        send_command(&mut self.ws, self.next_id, method, params);
+        self.next_id
+    }
+
+    fn call(&mut self, method: &str, params: &serde_json::Value) -> serde_json::Value {
+        let id = self.send(method, params);
+        read_reply(&mut self.ws, id, &mut self.events)
+    }
+
+    fn call_error(&mut self, method: &str, params: &serde_json::Value) {
+        let id = self.send(method, params);
+        expect_error(&mut self.ws, id);
+    }
+
+    fn read_event(&mut self, method: &str) -> serde_json::Value {
+        read_event(&mut self.ws, method, &mut self.events)
+    }
+}
+
+fn find_node<'a>(
+    node: &'a serde_json::Value,
+    pred: &dyn Fn(&serde_json::Value) -> bool,
+) -> Option<&'a serde_json::Value> {
+    if pred(node) {
+        return Some(node);
+    }
+    node["children"]
+        .as_array()?
+        .iter()
+        .find_map(|child| find_node(child, pred))
+}
+
+fn client_session(addr: std::net::SocketAddr, doc_id: usize, picker_sender: &Sender<PickerKind>) {
+    let ws_url = verify_http_discovery(addr, doc_id);
+    let mut client = TestClient::connect(&ws_url);
+    let (root_id, container_id) = verify_dom_inspection(&mut client);
+    verify_matched_and_computed_styles(&mut client, root_id, container_id);
+    verify_inline_style_editing(&mut client, container_id);
+    verify_box_model_and_overlay(&mut client, root_id, container_id, picker_sender);
+    verify_dom_mutations_and_errors(&mut client, root_id, container_id);
+}
+
+fn verify_http_discovery(addr: std::net::SocketAddr, doc_id: usize) -> String {
     // HTTP discovery: /json/list should advertise our document
     let mut http = TcpStream::connect(addr).expect("connect for /json/list");
     http.write_all(format!("GET /json/list HTTP/1.1\r\nHost: {addr}\r\n\r\n").as_bytes())
-        .unwrap();
+        .expect("write /json/list request");
     let mut response = String::new();
-    http.read_to_string(&mut response).unwrap();
+    http.read_to_string(&mut response)
+        .expect("read /json/list response");
     let body = response.split("\r\n\r\n").nth(1).expect("http body");
     let list: serde_json::Value = serde_json::from_str(body).expect("valid /json/list body");
     let targets = list.as_array().expect("target list");
@@ -477,7 +537,8 @@ fn client_session(addr: std::net::SocketAddr, doc_id: usize, picker_sender: Send
     assert_eq!(targets[0]["type"], "page");
     let ws_url = targets[0]["webSocketDebuggerUrl"]
         .as_str()
-        .expect("webSocketDebuggerUrl");
+        .expect("webSocketDebuggerUrl")
+        .to_string();
     assert!(ws_url.ends_with(&format!("/devtools/page/{doc_id}")));
     // Must be the regular devtools app (not the screencast app, which routes
     // inspect mode away from the Overlay domain) and must use 127.0.0.1
@@ -492,49 +553,39 @@ fn client_session(addr: std::net::SocketAddr, doc_id: usize, picker_sender: Send
     // HTTP discovery: /json/version
     let mut http = TcpStream::connect(addr).expect("connect for /json/version");
     http.write_all(format!("GET /json/version HTTP/1.1\r\nHost: {addr}\r\n\r\n").as_bytes())
-        .unwrap();
+        .expect("write /json/version request");
     let mut response = String::new();
-    http.read_to_string(&mut response).unwrap();
+    http.read_to_string(&mut response)
+        .expect("read /json/version response");
     let body = response.split("\r\n\r\n").nth(1).expect("http body");
     let version: serde_json::Value = serde_json::from_str(body).expect("valid /json/version body");
     assert_eq!(version["Browser"], "Pageframe");
 
-    // WebSocket CDP session
-    let (mut ws, _response) = tungstenite::connect(ws_url).expect("websocket connect");
-    let mut events = Vec::new();
-    let mut next_id = 0u64;
-    let mut send = |ws: &mut Ws, method: &str, params: serde_json::Value| -> u64 {
-        next_id += 1;
-        send_command(ws, next_id, method, params);
-        next_id
-    };
+    ws_url
+}
 
+fn verify_dom_inspection(client: &mut TestClient) -> (u64, u64) {
     // Frontend startup: enables and stubs must not error
-    let id = send(&mut ws, "Page.enable", json!({}));
-    read_reply(&mut ws, id, &mut events);
-    let id = send(&mut ws, "Runtime.enable", json!({}));
-    read_reply(&mut ws, id, &mut events);
-    let id = send(&mut ws, "DOM.enable", json!({}));
-    read_reply(&mut ws, id, &mut events);
-    let id = send(&mut ws, "CSS.enable", json!({}));
-    read_reply(&mut ws, id, &mut events);
-    let id = send(&mut ws, "Overlay.enable", json!({}));
-    read_reply(&mut ws, id, &mut events);
-    let id = send(
-        &mut ws,
+    for method in [
+        "Page.enable",
+        "Runtime.enable",
+        "DOM.enable",
+        "CSS.enable",
+        "Overlay.enable",
+    ] {
+        client.call(method, &json!({}));
+    }
+    client.call(
         "Target.setAutoAttach",
-        json!({ "autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true }),
+        &json!({ "autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true }),
     );
-    read_reply(&mut ws, id, &mut events);
 
     // Page.getResourceTree provides the frame tree
-    let id = send(&mut ws, "Page.getResourceTree", json!({}));
-    let result = read_reply(&mut ws, id, &mut events);
+    let result = client.call("Page.getResourceTree", &json!({}));
     assert!(result["frameTree"]["frame"]["id"].is_string());
 
     // DOM.getDocument
-    let id = send(&mut ws, "DOM.getDocument", json!({ "depth": 2 }));
-    let result = read_reply(&mut ws, id, &mut events);
+    let result = client.call("DOM.getDocument", &json!({ "depth": 2 }));
     let root = &result["root"];
     assert_eq!(root["nodeType"], 9);
     assert_eq!(root["nodeName"], "#document");
@@ -542,317 +593,329 @@ fn client_session(addr: std::net::SocketAddr, doc_id: usize, picker_sender: Send
     assert_eq!(html_node["nodeName"], "HTML");
     let body = html_node["children"]
         .as_array()
-        .unwrap()
+        .expect("html children array")
         .iter()
         .find(|child| child["nodeName"] == "BODY")
         .expect("body node");
-    let body_id = body["nodeId"].as_u64().unwrap();
+    let body_id = body["nodeId"].as_u64().expect("body nodeId");
 
     // DOM.requestChildNodes emits DOM.setChildNodes before the reply
-    let id = send(
-        &mut ws,
-        "DOM.requestChildNodes",
-        json!({ "nodeId": body_id }),
-    );
-    read_reply(&mut ws, id, &mut events);
-    let set_children = events
+    client.call("DOM.requestChildNodes", &json!({ "nodeId": body_id }));
+    let set_children = client
+        .events
         .iter()
         .find(|event| event["method"] == "DOM.setChildNodes")
         .expect("DOM.setChildNodes event");
     assert_eq!(set_children["params"]["parentId"], body_id);
-    let body_children = set_children["params"]["nodes"].as_array().unwrap();
+    let body_children = set_children["params"]["nodes"]
+        .as_array()
+        .expect("body children array");
     assert_eq!(body_children.len(), 6);
     assert_eq!(body_children[0]["nodeName"], "DIV");
     let comment = &body_children[5];
     assert_eq!(comment["nodeName"], "#comment");
     assert_eq!(comment["nodeValue"], " marker comment ");
-    events.clear();
+    client.events.clear();
 
     // DOM.querySelector for the flex container
-    let root_id = root["nodeId"].as_u64().unwrap();
-    let id = send(
-        &mut ws,
+    let root_id = root["nodeId"].as_u64().expect("root nodeId");
+    let result = client.call(
         "DOM.querySelector",
-        json!({ "nodeId": root_id, "selector": "#container" }),
+        &json!({ "nodeId": root_id, "selector": "#container" }),
     );
-    let result = read_reply(&mut ws, id, &mut events);
-    let container_id = result["nodeId"].as_u64().unwrap();
+    let container_id = result["nodeId"].as_u64().expect("container nodeId");
     assert_ne!(container_id, 0);
-    events.clear();
+    client.events.clear();
 
     // DOM.querySelector is scoped to its context node: #abs exists in the
     // document but not within #container
-    let id = send(
-        &mut ws,
+    let result = client.call(
         "DOM.querySelector",
-        json!({ "nodeId": container_id, "selector": "#abs" }),
+        &json!({ "nodeId": container_id, "selector": "#abs" }),
     );
-    let result = read_reply(&mut ws, id, &mut events);
     assert_eq!(result["nodeId"], 0);
-    let id = send(
-        &mut ws,
+    let result = client.call(
         "DOM.querySelector",
-        json!({ "nodeId": root_id, "selector": "#para" }),
+        &json!({ "nodeId": root_id, "selector": "#para" }),
     );
-    let result = read_reply(&mut ws, id, &mut events);
-    let para_id = result["nodeId"].as_u64().unwrap();
+    let para_id = result["nodeId"].as_u64().expect("para nodeId");
     assert_ne!(para_id, 0);
-    let id = send(
-        &mut ws,
+    let result = client.call(
         "DOM.querySelector",
-        json!({ "nodeId": para_id, "selector": "span" }),
+        &json!({ "nodeId": para_id, "selector": "span" }),
     );
-    let result = read_reply(&mut ws, id, &mut events);
-    assert_ne!(result["nodeId"].as_u64().unwrap(), 0);
-    events.clear();
+    assert_ne!(result["nodeId"].as_u64().expect("span nodeId"), 0);
+    client.events.clear();
 
     // An invalid selector is a protocol error, not "no match"
-    let id = send(
-        &mut ws,
+    client.call_error(
         "DOM.querySelector",
-        json!({ "nodeId": root_id, "selector": "div[" }),
+        &json!({ "nodeId": root_id, "selector": "div[" }),
     );
-    expect_error(&mut ws, id);
-
     // A nonexistent context node is a protocol error
-    let id = send(
-        &mut ws,
+    client.call_error(
         "DOM.querySelector",
-        json!({ "nodeId": 999_999, "selector": "div" }),
+        &json!({ "nodeId": 999_999, "selector": "div" }),
     );
-    expect_error(&mut ws, id);
 
+    (root_id, container_id)
+}
+
+fn verify_matched_and_computed_styles(client: &mut TestClient, root_id: u64, container_id: u64) {
     // CSS.getMatchedStylesForNode: the inline style attribute should be
     // reported as the inlineStyle
-    let id = send(
-        &mut ws,
+    let result = client.call(
         "CSS.getMatchedStylesForNode",
-        json!({ "nodeId": container_id }),
+        &json!({ "nodeId": container_id }),
     );
-    let result = read_reply(&mut ws, id, &mut events);
-    let inline_props = result["inlineStyle"]["cssProperties"].as_array().unwrap();
+    let inline_props = result["inlineStyle"]["cssProperties"]
+        .as_array()
+        .expect("inlineStyle cssProperties");
     assert!(
         inline_props
             .iter()
-            .any(|p| p["name"] == "display" && p["value"] == "flex")
+            .any(|prop| prop["name"] == "display" && prop["value"] == "flex")
     );
     // Matched rules should include user-agent rules (e.g. for div)
-    let matched = result["matchedCSSRules"].as_array().unwrap();
-    assert!(matched.iter().any(|m| {
-        m["rule"]["origin"] == "user-agent"
-            && m["rule"]["selectorList"]["text"]
+    let matched = result["matchedCSSRules"]
+        .as_array()
+        .expect("matchedCSSRules");
+    assert!(matched.iter().any(|rule_match| {
+        rule_match["rule"]["origin"] == "user-agent"
+            && rule_match["rule"]["selectorList"]["text"]
                 .as_str()
-                .unwrap()
+                .expect("selectorList text")
                 .contains("div")
     }));
     // Inherited entries should be present (body, html ancestors)
-    assert!(!result["inherited"].as_array().unwrap().is_empty());
+    let inherited = result["inherited"].as_array().expect("inherited array");
+    assert_ne!(inherited.len(), 0, "inherited styles should be present");
 
     // CSS.getComputedStyleForNode
-    let id = send(
-        &mut ws,
+    let result = client.call(
         "CSS.getComputedStyleForNode",
-        json!({ "nodeId": container_id }),
+        &json!({ "nodeId": container_id }),
     );
-    let result = read_reply(&mut ws, id, &mut events);
-    let computed = result["computedStyle"].as_array().unwrap();
+    let computed = result["computedStyle"].as_array().expect("computedStyle");
     assert!(
         computed
             .iter()
-            .any(|p| p["name"] == "display" && p["value"] == "flex")
+            .any(|prop| prop["name"] == "display" && prop["value"] == "flex")
     );
     // width/height report used (post-layout) pixel values, not the
     // specified `auto`, so the Box Model diagram shows real dimensions
     for name in ["width", "height"] {
         let value = computed
             .iter()
-            .find(|p| p["name"] == name)
-            .and_then(|p| p["value"].as_str())
-            .unwrap();
+            .find(|prop| prop["name"] == name)
+            .and_then(|prop| prop["value"].as_str())
+            .expect("computed box value");
         assert!(value.ends_with("px"), "{name} should be in px: {value}");
-        assert!(value.trim_end_matches("px").parse::<f64>().unwrap() > 0.0);
+        assert!(
+            value
+                .trim_end_matches("px")
+                .parse::<f64>()
+                .expect("numeric px value")
+                > 0.0
+        );
     }
 
     // Inset properties resolve to used px values for positioned elements
-    let id = send(
-        &mut ws,
+    let result = client.call(
         "DOM.querySelector",
-        json!({ "nodeId": root_id, "selector": "#abs" }),
+        &json!({ "nodeId": root_id, "selector": "#abs" }),
     );
-    let result = read_reply(&mut ws, id, &mut events);
-    let abs_id = result["nodeId"].as_u64().unwrap();
+    let abs_id = result["nodeId"].as_u64().expect("abs nodeId");
     assert_ne!(abs_id, 0);
-    events.clear();
-    let id = send(
-        &mut ws,
-        "CSS.getComputedStyleForNode",
-        json!({ "nodeId": abs_id }),
-    );
-    let result = read_reply(&mut ws, id, &mut events);
-    let computed = result["computedStyle"].as_array().unwrap();
+    client.events.clear();
+    let result = client.call("CSS.getComputedStyleForNode", &json!({ "nodeId": abs_id }));
+    let computed = result["computedStyle"].as_array().expect("computedStyle");
     for (name, expected) in [("top", "20px"), ("left", "30px"), ("width", "50px")] {
         let value = computed
             .iter()
-            .find(|p| p["name"] == name)
-            .and_then(|p| p["value"].as_str())
-            .unwrap();
+            .find(|prop| prop["name"] == name)
+            .and_then(|prop| prop["value"].as_str())
+            .expect("computed inset value");
         assert_eq!(value, expected, "used value for {name}");
     }
 
     // Reported width/height are box-sizing aware: border-box elements
     // report their border-box size
-    let id = send(
-        &mut ws,
+    let result = client.call(
         "DOM.querySelector",
-        json!({ "nodeId": root_id, "selector": "#bb" }),
+        &json!({ "nodeId": root_id, "selector": "#bb" }),
     );
-    let result = read_reply(&mut ws, id, &mut events);
-    let bb_id = result["nodeId"].as_u64().unwrap();
+    let bb_id = result["nodeId"].as_u64().expect("bb nodeId");
     assert_ne!(bb_id, 0);
-    events.clear();
-    let id = send(
-        &mut ws,
-        "CSS.getComputedStyleForNode",
-        json!({ "nodeId": bb_id }),
-    );
-    let result = read_reply(&mut ws, id, &mut events);
-    let computed = result["computedStyle"].as_array().unwrap();
+    client.events.clear();
+    let result = client.call("CSS.getComputedStyleForNode", &json!({ "nodeId": bb_id }));
+    let computed = result["computedStyle"].as_array().expect("computedStyle");
     for (name, expected) in [("width", "60px"), ("height", "50px")] {
         let value = computed
             .iter()
-            .find(|p| p["name"] == name)
-            .and_then(|p| p["value"].as_str())
-            .unwrap();
+            .find(|prop| prop["name"] == name)
+            .and_then(|prop| prop["value"].as_str())
+            .expect("computed border-box value");
         assert_eq!(value, expected, "border-box used value for {name}");
     }
+}
 
+fn verify_inline_style_editing(client: &mut TestClient, container_id: u64) {
     // CSS.getInlineStylesForNode
-    let id = send(
-        &mut ws,
+    let result = client.call(
         "CSS.getInlineStylesForNode",
-        json!({ "nodeId": container_id }),
+        &json!({ "nodeId": container_id }),
     );
-    let result = read_reply(&mut ws, id, &mut events);
     let inline_style = &result["inlineStyle"];
-    let inline_props = inline_style["cssProperties"].as_array().unwrap();
-    assert!(inline_props.iter().any(|p| p["name"] == "display"));
+    let inline_props = inline_style["cssProperties"]
+        .as_array()
+        .expect("inlineStyle cssProperties");
+    assert!(inline_props.iter().any(|prop| prop["name"] == "display"));
 
     // The inline style is editable: it carries a synthetic style sheet id
     // and source ranges into its serialized cssText
-    let sheet_id = inline_style["styleSheetId"].as_str().unwrap().to_string();
-    let css_text = inline_style["cssText"].as_str().unwrap().to_string();
+    let sheet_id = inline_style["styleSheetId"]
+        .as_str()
+        .expect("styleSheetId")
+        .to_string();
+    let css_text = inline_style["cssText"]
+        .as_str()
+        .expect("cssText")
+        .to_string();
     assert_eq!(
-        inline_style["range"]["endColumn"].as_u64().unwrap(),
-        css_text.len() as u64
+        inline_style["range"]["endColumn"]
+            .as_u64()
+            .expect("range endColumn"),
+        u64::try_from(css_text.len()).expect("css_text len fits in u64")
     );
     let first_prop = &inline_props[0];
     let range = &first_prop["range"];
     assert_eq!(range["startLine"], 0);
-    let start = range["startColumn"].as_u64().unwrap() as usize;
-    let end = range["endColumn"].as_u64().unwrap() as usize;
-    assert_eq!(&css_text[start..end], first_prop["text"].as_str().unwrap());
+    let start = usize::try_from(range["startColumn"].as_u64().expect("startColumn"))
+        .expect("startColumn fits in usize");
+    let end = usize::try_from(range["endColumn"].as_u64().expect("endColumn"))
+        .expect("endColumn fits in usize");
+    assert_eq!(
+        &css_text[start..end],
+        first_prop["text"].as_str().expect("first_prop text")
+    );
 
     // CSS.getStyleSheetText returns the text the ranges refer to
-    let id = send(
-        &mut ws,
+    let result = client.call(
         "CSS.getStyleSheetText",
-        json!({ "styleSheetId": sheet_id }),
+        &json!({ "styleSheetId": sheet_id }),
     );
-    let result = read_reply(&mut ws, id, &mut events);
-    assert_eq!(result["text"].as_str().unwrap(), css_text);
+    assert_eq!(result["text"].as_str().expect("sheet text"), css_text);
 
     // Unknown style sheet ids are an error
-    let id = send(
-        &mut ws,
+    client.call_error(
         "CSS.getStyleSheetText",
-        json!({ "styleSheetId": "no-such-sheet" }),
+        &json!({ "styleSheetId": "no-such-sheet" }),
     );
-    expect_error(&mut ws, id);
-    events.clear();
+    client.events.clear();
 
     // CSS.setStyleTexts replaces the element's style attribute and returns
     // the new style (re-serialized, with fresh ranges)
-    let id = send(
-        &mut ws,
+    let result = client.call(
         "CSS.setStyleTexts",
-        json!({ "edits": [{
+        &json!({ "edits": [{
             "styleSheetId": sheet_id,
             "range": { "startLine": 0, "startColumn": 0, "endLine": 0, "endColumn": css_text.len() },
             "text": "display: flex; background-color: rgb(0, 128, 0);",
         }] }),
     );
-    let result = read_reply(&mut ws, id, &mut events);
     let new_style = &result["styles"][0];
-    let new_props = new_style["cssProperties"].as_array().unwrap();
+    let new_props = new_style["cssProperties"]
+        .as_array()
+        .expect("new_style cssProperties");
     assert!(
         new_props
             .iter()
-            .any(|p| p["name"] == "background-color" && p["value"] == "rgb(0, 128, 0)")
+            .any(|prop| prop["name"] == "background-color" && prop["value"] == "rgb(0, 128, 0)")
     );
-    assert_eq!(new_style["styleSheetId"].as_str().unwrap(), sheet_id);
-    assert!(events.iter().any(|e| e["method"] == "CSS.styleSheetChanged"
-        && e["params"]["styleSheetId"] == json!(sheet_id)));
-    assert!(events.iter().any(|e| e["method"] == "DOM.attributeModified"
-        && e["params"]["nodeId"] == json!(container_id)
-        && e["params"]["name"] == "style"));
-    events.clear();
+    assert_eq!(
+        new_style["styleSheetId"]
+            .as_str()
+            .expect("new_style styleSheetId"),
+        sheet_id
+    );
+    assert!(client.events.iter().any(|event| {
+        event["method"] == "CSS.styleSheetChanged"
+            && event["params"]["styleSheetId"] == json!(sheet_id)
+    }));
+    assert!(client.events.iter().any(|event| {
+        event["method"] == "DOM.attributeModified"
+            && event["params"]["nodeId"] == json!(container_id)
+            && event["params"]["name"] == "style"
+    }));
+    client.events.clear();
 
     // The edit is reflected in the document's styles and sheet text
-    let id = send(
-        &mut ws,
+    let result = client.call(
         "CSS.getComputedStyleForNode",
-        json!({ "nodeId": container_id }),
+        &json!({ "nodeId": container_id }),
     );
-    let result = read_reply(&mut ws, id, &mut events);
-    let computed = result["computedStyle"].as_array().unwrap();
+    let computed = result["computedStyle"].as_array().expect("computedStyle");
     assert!(
         computed
             .iter()
-            .any(|p| p["name"] == "background-color" && p["value"] == "rgb(0, 128, 0)")
+            .any(|prop| prop["name"] == "background-color" && prop["value"] == "rgb(0, 128, 0)")
     );
-    let id = send(
-        &mut ws,
+    let result = client.call(
         "CSS.getStyleSheetText",
-        json!({ "styleSheetId": sheet_id }),
+        &json!({ "styleSheetId": sheet_id }),
     );
-    let result = read_reply(&mut ws, id, &mut events);
     assert!(
         result["text"]
             .as_str()
-            .unwrap()
+            .expect("updated sheet text")
             .contains("background-color")
     );
 
+    verify_inline_subrange_and_disable_edits(client, container_id, &sheet_id);
+    verify_inline_batch_and_restore_edits(client, container_id, &sheet_id, &css_text);
+}
+
+fn verify_inline_subrange_and_disable_edits(
+    client: &mut TestClient,
+    container_id: u64,
+    sheet_id: &str,
+) {
+    verify_inline_subrange_edits(client, container_id, sheet_id);
+    verify_inline_disable_and_reenable_edits(client, container_id, sheet_id);
+}
+
+fn verify_inline_subrange_edits(client: &mut TestClient, container_id: u64, sheet_id: &str) {
     // Editing a single property's sub-range (as the frontend does when one
     // declaration is edited inline) must preserve the other declarations,
     // including multi-token shorthand values
-    let id = send(
-        &mut ws,
+    let result = client.call(
         "CSS.getInlineStylesForNode",
-        json!({ "nodeId": container_id }),
+        &json!({ "nodeId": container_id }),
     );
-    let result = read_reply(&mut ws, id, &mut events);
-    let props = result["inlineStyle"]["cssProperties"].as_array().unwrap();
+    let props = result["inlineStyle"]["cssProperties"]
+        .as_array()
+        .expect("inlineStyle cssProperties");
     let bg_range = props
         .iter()
-        .find(|p| p["name"] == "background-color")
-        .unwrap()["range"]
+        .find(|prop| prop["name"] == "background-color")
+        .expect("background-color prop")["range"]
         .clone();
-    let id = send(
-        &mut ws,
+    let result = client.call(
         "CSS.setStyleTexts",
-        json!({ "edits": [{
+        &json!({ "edits": [{
             "styleSheetId": sheet_id,
             "range": bg_range,
             "text": "outline: 3px solid blue;",
         }] }),
     );
-    let result = read_reply(&mut ws, id, &mut events);
-    let new_props = result["styles"][0]["cssProperties"].as_array().unwrap();
+    let new_props = result["styles"][0]["cssProperties"]
+        .as_array()
+        .expect("subrange cssProperties");
     assert!(
         new_props
             .iter()
-            .any(|p| p["name"] == "display" && p["value"] == "flex"),
+            .any(|prop| prop["name"] == "display" && prop["value"] == "flex"),
         "sub-range edit must preserve other declarations"
     );
     // The authored shorthand round-trips verbatim (DevTools re-commits the
@@ -860,18 +923,20 @@ fn client_session(addr: std::net::SocketAddr, doc_id: usize, picker_sender: Send
     assert!(
         new_props
             .iter()
-            .any(|p| p["name"] == "outline" && p["value"] == "3px solid blue"),
+            .any(|prop| prop["name"] == "outline" && prop["value"] == "3px solid blue"),
         "shorthand edit must be preserved as authored"
     );
-    assert!(!new_props.iter().any(|p| p["name"] == "background-color"));
-    // ...while the parsed style applies the shorthand's longhands
-    let id = send(
-        &mut ws,
-        "CSS.getComputedStyleForNode",
-        json!({ "nodeId": container_id }),
+    assert!(
+        !new_props
+            .iter()
+            .any(|prop| prop["name"] == "background-color")
     );
-    let result = read_reply(&mut ws, id, &mut events);
-    let computed = result["computedStyle"].as_array().unwrap();
+    // ...while the parsed style applies the shorthand's longhands
+    let result = client.call(
+        "CSS.getComputedStyleForNode",
+        &json!({ "nodeId": container_id }),
+    );
+    let computed = result["computedStyle"].as_array().expect("computedStyle");
     for (name, value) in [
         ("outline-width", "3px"),
         ("outline-style", "solid"),
@@ -880,80 +945,108 @@ fn client_session(addr: std::net::SocketAddr, doc_id: usize, picker_sender: Send
         assert!(
             computed
                 .iter()
-                .any(|p| p["name"] == name && p["value"] == value),
+                .any(|prop| prop["name"] == name && prop["value"] == value),
             "shorthand edit must apply {name}: {value}"
         );
     }
-    events.clear();
+    client.events.clear();
+}
 
+fn verify_inline_disable_and_reenable_edits(
+    client: &mut TestClient,
+    container_id: u64,
+    sheet_id: &str,
+) {
     // Disabling a declaration via its checkbox comments it out; the
     // commented declaration is reported as a disabled property (with the
     // comment as its text/range) so re-enabling round-trips
-    let id = send(
-        &mut ws,
+    let result = client.call(
         "CSS.getInlineStylesForNode",
-        json!({ "nodeId": container_id }),
+        &json!({ "nodeId": container_id }),
     );
-    let result = read_reply(&mut ws, id, &mut events);
-    let props = result["inlineStyle"]["cssProperties"].as_array().unwrap();
-    let display_range = props.iter().find(|p| p["name"] == "display").unwrap()["range"].clone();
-    let id = send(
-        &mut ws,
+    let props = result["inlineStyle"]["cssProperties"]
+        .as_array()
+        .expect("inlineStyle cssProperties");
+    let display_range = props
+        .iter()
+        .find(|prop| prop["name"] == "display")
+        .expect("display prop")["range"]
+        .clone();
+    let result = client.call(
         "CSS.setStyleTexts",
-        json!({ "edits": [{
+        &json!({ "edits": [{
             "styleSheetId": sheet_id,
             "range": display_range,
             "text": "/* display: flex; */",
         }] }),
     );
-    let result = read_reply(&mut ws, id, &mut events);
-    let props = result["styles"][0]["cssProperties"].as_array().unwrap();
-    let disabled_prop = props.iter().find(|p| p["name"] == "display").unwrap();
+    let props = result["styles"][0]["cssProperties"]
+        .as_array()
+        .expect("disabled cssProperties");
+    let disabled_prop = props
+        .iter()
+        .find(|prop| prop["name"] == "display")
+        .expect("disabled display prop");
     assert_eq!(disabled_prop["value"], "flex");
     assert_eq!(disabled_prop["disabled"], true);
     assert_eq!(disabled_prop["text"], "/* display: flex; */");
     // Re-enable it: the frontend replaces the comment's range with the
     // plain declaration
     let range = disabled_prop["range"].clone();
-    let id = send(
-        &mut ws,
+    let result = client.call(
         "CSS.setStyleTexts",
-        json!({ "edits": [{
+        &json!({ "edits": [{
             "styleSheetId": sheet_id,
             "range": range,
             "text": "display: flex;",
         }] }),
     );
-    let result = read_reply(&mut ws, id, &mut events);
-    let props = result["styles"][0]["cssProperties"].as_array().unwrap();
-    let prop = props.iter().find(|p| p["name"] == "display").unwrap();
+    let props = result["styles"][0]["cssProperties"]
+        .as_array()
+        .expect("re-enabled cssProperties");
+    let prop = props
+        .iter()
+        .find(|entry| entry["name"] == "display")
+        .expect("re-enabled display prop");
     assert_eq!(prop["disabled"], false);
     assert!(
         !result["styles"][0]["cssText"]
             .as_str()
-            .unwrap()
+            .expect("re-enabled cssText")
             .contains("/*")
     );
-    events.clear();
+    client.events.clear();
+}
 
+fn verify_inline_batch_and_restore_edits(
+    client: &mut TestClient,
+    container_id: u64,
+    sheet_id: &str,
+    original_css_text: &str,
+) {
     // A batch of edits all carries ranges computed against the same original
     // snapshot of the sheet text: applying an earlier edit must not shift the
     // offsets that later edits in the batch refer to
-    let id = send(
-        &mut ws,
+    let result = client.call(
         "CSS.getInlineStylesForNode",
-        json!({ "nodeId": container_id }),
+        &json!({ "nodeId": container_id }),
     );
-    let result = read_reply(&mut ws, id, &mut events);
-    let props = result["inlineStyle"]["cssProperties"].as_array().unwrap();
-    let display_range = props.iter().find(|p| p["name"] == "display").unwrap()["range"].clone();
-    let outline_range = props.iter().find(|p| p["name"] == "outline").unwrap()["range"].clone();
-    let id = send(
-        &mut ws,
+    let props = result["inlineStyle"]["cssProperties"]
+        .as_array()
+        .expect("batch cssProperties");
+    let display_range = props
+        .iter()
+        .find(|entry| entry["name"] == "display")
+        .expect("display prop")["range"]
+        .clone();
+    let outline_range = props
+        .iter()
+        .find(|entry| entry["name"] == "outline")
+        .expect("outline prop")["range"]
+        .clone();
+    let result = client.call(
         "CSS.setStyleTexts",
-        json!({ "edits": [
-            // The first edit changes the text's length; the second edit's
-            // range still refers to the original (pre-edit) offsets
+        &json!({ "edits": [
             {
                 "styleSheetId": sheet_id,
                 "range": display_range,
@@ -966,330 +1059,308 @@ fn client_session(addr: std::net::SocketAddr, doc_id: usize, picker_sender: Send
             },
         ] }),
     );
-    let result = read_reply(&mut ws, id, &mut events);
-    let styles = result["styles"].as_array().unwrap();
+    let styles = result["styles"].as_array().expect("batch styles");
     assert_eq!(styles.len(), 2, "one resulting style per edit");
     for style in styles {
-        let props = style["cssProperties"].as_array().unwrap();
+        let props = style["cssProperties"]
+            .as_array()
+            .expect("style cssProperties");
         assert!(
             props
                 .iter()
-                .any(|p| p["name"] == "display" && p["value"] == "inline-block"),
+                .any(|entry| entry["name"] == "display" && entry["value"] == "inline-block"),
             "batched edit 1 must apply"
         );
         assert!(
             props
                 .iter()
-                .any(|p| p["name"] == "outline" && p["value"] == "1px dashed red"),
+                .any(|entry| entry["name"] == "outline" && entry["value"] == "1px dashed red"),
             "batched edit 2 must apply at its original offsets"
         );
     }
-    events.clear();
+    client.events.clear();
 
     // Restore the original inline style (replacing the whole sheet text)
-    let id = send(
-        &mut ws,
+    let result = client.call(
         "CSS.getStyleSheetText",
-        json!({ "styleSheetId": sheet_id }),
+        &json!({ "styleSheetId": sheet_id }),
     );
-    let result = read_reply(&mut ws, id, &mut events);
-    let current_len = result["text"].as_str().unwrap().len();
-    let id = send(
-        &mut ws,
+    let current_len = result["text"].as_str().expect("current sheet text").len();
+    client.call(
         "CSS.setStyleTexts",
-        json!({ "edits": [{
+        &json!({ "edits": [{
             "styleSheetId": sheet_id,
             "range": { "startLine": 0, "startColumn": 0, "endLine": 0, "endColumn": current_len },
-            "text": css_text,
+            "text": original_css_text,
         }] }),
     );
-    read_reply(&mut ws, id, &mut events);
-    events.clear();
+    client.events.clear();
+}
 
+fn verify_box_model_and_overlay(
+    client: &mut TestClient,
+    root_id: u64,
+    container_id: u64,
+    picker_sender: &Sender<PickerKind>,
+) {
     // DOM.getBoxModel
-    let id = send(
-        &mut ws,
-        "DOM.getBoxModel",
-        json!({ "nodeId": container_id }),
-    );
-    let result = read_reply(&mut ws, id, &mut events);
+    let result = client.call("DOM.getBoxModel", &json!({ "nodeId": container_id }));
     let model = &result["model"];
-    assert_eq!(model["border"].as_array().unwrap().len(), 8);
-    assert!(model["width"].as_i64().unwrap() > 0);
-    assert!(model["height"].as_i64().unwrap() > 0);
+    assert_eq!(model["border"].as_array().expect("border quad").len(), 8);
+    assert!(model["width"].as_i64().expect("model width") > 0);
+    assert!(model["height"].as_i64().expect("model height") > 0);
 
     // A non-atomic inline element that wraps across line boxes has no layout
     // box of its own: getBoxModel must report the bounding rect of its
     // line-box fragments
-    let id = send(
-        &mut ws,
+    let result = client.call(
         "DOM.querySelector",
-        json!({ "nodeId": root_id, "selector": "#wrapped" }),
+        &json!({ "nodeId": root_id, "selector": "#wrapped" }),
     );
-    let result = read_reply(&mut ws, id, &mut events);
-    let wrapped_id = result["nodeId"].as_u64().unwrap();
+    let wrapped_id = result["nodeId"].as_u64().expect("wrapped nodeId");
     assert_ne!(wrapped_id, 0);
-    events.clear();
+    client.events.clear();
 
-    let id = send(&mut ws, "DOM.getBoxModel", json!({ "nodeId": wrapped_id }));
-    let result = read_reply(&mut ws, id, &mut events);
+    let result = client.call("DOM.getBoxModel", &json!({ "nodeId": wrapped_id }));
     let model = &result["model"];
-    assert!(model["width"].as_i64().unwrap() > 0);
-    assert!(model["height"].as_i64().unwrap() > 0);
+    assert!(model["width"].as_i64().expect("wrapped width") > 0);
+    assert!(model["height"].as_i64().expect("wrapped height") > 0);
 
     // Overlay.highlightNode / hideHighlight
-    let id = send(
-        &mut ws,
+    client.call(
         "Overlay.highlightNode",
-        json!({ "nodeId": container_id, "highlightConfig": { "contentColor": { "r": 111, "g": 168, "b": 220, "a": 0.66 } } }),
+        &json!({ "nodeId": container_id, "highlightConfig": { "contentColor": { "r": 111, "g": 168, "b": 220, "a": 0.66 } } }),
     );
-    read_reply(&mut ws, id, &mut events);
-    let id = send(&mut ws, "Overlay.hideHighlight", json!({}));
-    read_reply(&mut ws, id, &mut events);
+    client.call("Overlay.hideHighlight", &json!({}));
 
     // Page.startScreencast (sent by the chrome://inspect screencast app)
     // reports the screencast as not visible, since frames are not supported
-    let id = send(
-        &mut ws,
+    client.call(
         "Page.startScreencast",
-        json!({ "format": "jpeg", "quality": 80, "maxWidth": 800, "maxHeight": 600 }),
+        &json!({ "format": "jpeg", "quality": 80, "maxWidth": 800, "maxHeight": 600 }),
     );
-    read_reply(&mut ws, id, &mut events);
-    assert!(
-        events
-            .iter()
-            .any(|e| e["method"] == "Page.screencastVisibilityChanged"
-                && e["params"]["visible"] == false)
-    );
-    events.clear();
+    assert!(client.events.iter().any(|event| {
+        event["method"] == "Page.screencastVisibilityChanged" && event["params"]["visible"] == false
+    }));
+    client.events.clear();
 
     // Element picker: after setInspectMode, simulated mouse events should
     // produce nodeHighlightRequested/inspectNodeRequested events
-    let id = send(
-        &mut ws,
+    client.call(
         "Overlay.setInspectMode",
-        json!({ "mode": "searchForNode", "highlightConfig": {} }),
+        &json!({ "mode": "searchForNode", "highlightConfig": {} }),
     );
-    read_reply(&mut ws, id, &mut events);
 
-    picker_sender.send(PickerKind::Hovered(10.0, 10.0)).unwrap();
-    let params = read_event(&mut ws, "Overlay.nodeHighlightRequested", &mut events);
-    let hovered_id = params["nodeId"].as_u64().unwrap();
+    picker_sender
+        .send(PickerKind::Hovered(10.0, 10.0))
+        .expect("send hovered picker event");
+    let params = client.read_event("Overlay.nodeHighlightRequested");
+    let hovered_id = params["nodeId"].as_u64().expect("hovered nodeId");
     assert_ne!(hovered_id, 0);
     // The hovered node's ancestor path is described (before the highlight
     // event) via setChildNodes, so the frontend can reveal it in realtime
-    assert!(events.iter().any(|e| e["method"] == "DOM.setChildNodes"));
-    events.clear();
+    assert!(
+        client
+            .events
+            .iter()
+            .any(|event| event["method"] == "DOM.setChildNodes")
+    );
+    client.events.clear();
 
-    picker_sender.send(PickerKind::Picked(10.0, 10.0)).unwrap();
-    let params = read_event(&mut ws, "Overlay.inspectNodeRequested", &mut events);
-    let backend_id = params["backendNodeId"].as_u64().unwrap();
+    picker_sender
+        .send(PickerKind::Picked(10.0, 10.0))
+        .expect("send picked picker event");
+    let params = client.read_event("Overlay.inspectNodeRequested");
+    let backend_id = params["backendNodeId"]
+        .as_u64()
+        .expect("picked backendNodeId");
     assert_eq!(backend_id, hovered_id);
 
     // Frontend reveals the picked node
-    let id = send(
-        &mut ws,
+    let result = client.call(
         "DOM.pushNodesByBackendIdsToFrontend",
-        json!({ "backendNodeIds": [backend_id] }),
+        &json!({ "backendNodeIds": [backend_id] }),
     );
-    let result = read_reply(&mut ws, id, &mut events);
-    assert_eq!(result["nodeIds"][0].as_u64().unwrap(), backend_id);
+    assert_eq!(
+        result["nodeIds"][0].as_u64().expect("pushed nodeId"),
+        backend_id
+    );
     // The node's ancestor path was already sent while hovering, so it is
     // not resent here
-    assert!(!events.iter().any(|e| e["method"] == "DOM.setChildNodes"));
-    events.clear();
+    assert!(
+        !client
+            .events
+            .iter()
+            .any(|event| event["method"] == "DOM.setChildNodes")
+    );
+    client.events.clear();
 
     // Pushing the same node again must not resend children the frontend
     // already knows (that would replace its node objects and break the
     // tree's selection/expansion state)
-    let id = send(
-        &mut ws,
+    let result = client.call(
         "DOM.pushNodesByBackendIdsToFrontend",
-        json!({ "backendNodeIds": [backend_id] }),
+        &json!({ "backendNodeIds": [backend_id] }),
     );
-    let result = read_reply(&mut ws, id, &mut events);
-    assert_eq!(result["nodeIds"][0].as_u64().unwrap(), backend_id);
-    assert!(!events.iter().any(|e| e["method"] == "DOM.setChildNodes"));
-    events.clear();
+    assert_eq!(
+        result["nodeIds"][0].as_u64().expect("re-pushed nodeId"),
+        backend_id
+    );
+    assert!(
+        !client
+            .events
+            .iter()
+            .any(|event| event["method"] == "DOM.setChildNodes")
+    );
+    client.events.clear();
+}
 
+fn verify_dom_mutations_and_errors(client: &mut TestClient, root_id: u64, container_id: u64) {
+    verify_dom_attribute_mutations(client, container_id);
+    verify_dom_node_value_and_error_handling(client, root_id, container_id);
+}
+
+fn verify_dom_attribute_mutations(client: &mut TestClient, container_id: u64) {
     // DOM.setAttributeValue sets the attribute and confirms it via an
     // attributeModified event
-    let id = send(
-        &mut ws,
+    client.call(
         "DOM.setAttributeValue",
-        json!({ "nodeId": container_id, "name": "data-x", "value": "1" }),
+        &json!({ "nodeId": container_id, "name": "data-x", "value": "1" }),
     );
-    read_reply(&mut ws, id, &mut events);
-    assert!(events.iter().any(|e| e["method"] == "DOM.attributeModified"
-        && e["params"]["nodeId"] == container_id
-        && e["params"]["name"] == "data-x"
-        && e["params"]["value"] == "1"));
-    events.clear();
-    let id = send(
-        &mut ws,
-        "DOM.getOuterHTML",
-        json!({ "nodeId": container_id }),
-    );
-    let result = read_reply(&mut ws, id, &mut events);
+    assert!(client.events.iter().any(|event| {
+        event["method"] == "DOM.attributeModified"
+            && event["params"]["nodeId"] == container_id
+            && event["params"]["name"] == "data-x"
+            && event["params"]["value"] == "1"
+    }));
+    client.events.clear();
+    let result = client.call("DOM.getOuterHTML", &json!({ "nodeId": container_id }));
     assert!(
         result["outerHTML"]
             .as_str()
-            .unwrap()
+            .expect("outerHTML after setAttributeValue")
             .contains("data-x=\"1\"")
     );
 
     // DOM.setAttributesAsText replaces the attribute being edited with the
     // attributes parsed from the raw markup text
-    let id = send(
-        &mut ws,
+    client.call(
         "DOM.setAttributesAsText",
-        json!({ "nodeId": container_id, "name": "data-x", "text": "data-y='2' flag" }),
+        &json!({ "nodeId": container_id, "name": "data-x", "text": "data-y='2' flag" }),
     );
-    read_reply(&mut ws, id, &mut events);
-    assert!(
-        events
-            .iter()
-            .any(|e| e["method"] == "DOM.attributeRemoved" && e["params"]["name"] == "data-x")
-    );
-    assert!(events.iter().any(|e| e["method"] == "DOM.attributeModified"
-        && e["params"]["name"] == "data-y"
-        && e["params"]["value"] == "2"));
-    assert!(
-        events
-            .iter()
-            .any(|e| e["method"] == "DOM.attributeModified" && e["params"]["name"] == "flag")
-    );
-    events.clear();
-    let id = send(
-        &mut ws,
-        "DOM.getOuterHTML",
-        json!({ "nodeId": container_id }),
-    );
-    let result = read_reply(&mut ws, id, &mut events);
-    let outer = result["outerHTML"].as_str().unwrap();
+    assert!(client.events.iter().any(|event| {
+        event["method"] == "DOM.attributeRemoved" && event["params"]["name"] == "data-x"
+    }));
+    assert!(client.events.iter().any(|event| {
+        event["method"] == "DOM.attributeModified"
+            && event["params"]["name"] == "data-y"
+            && event["params"]["value"] == "2"
+    }));
+    assert!(client.events.iter().any(|event| {
+        event["method"] == "DOM.attributeModified" && event["params"]["name"] == "flag"
+    }));
+    client.events.clear();
+    let result = client.call("DOM.getOuterHTML", &json!({ "nodeId": container_id }));
+    let outer = result["outerHTML"]
+        .as_str()
+        .expect("outerHTML after setAttributesAsText");
     assert!(outer.contains("data-y=\"2\""));
     assert!(outer.contains("flag"));
     assert!(!outer.contains("data-x"));
 
     // DOM.removeAttribute
-    let id = send(
-        &mut ws,
+    client.call(
         "DOM.removeAttribute",
-        json!({ "nodeId": container_id, "name": "data-y" }),
+        &json!({ "nodeId": container_id, "name": "data-y" }),
     );
-    read_reply(&mut ws, id, &mut events);
+    assert!(client.events.iter().any(|event| {
+        event["method"] == "DOM.attributeRemoved" && event["params"]["name"] == "data-y"
+    }));
+    client.events.clear();
+    let result = client.call("DOM.getOuterHTML", &json!({ "nodeId": container_id }));
     assert!(
-        events
-            .iter()
-            .any(|e| e["method"] == "DOM.attributeRemoved" && e["params"]["name"] == "data-y")
+        !result["outerHTML"]
+            .as_str()
+            .expect("outerHTML after removeAttribute")
+            .contains("data-y")
     );
-    events.clear();
-    let id = send(
-        &mut ws,
-        "DOM.getOuterHTML",
-        json!({ "nodeId": container_id }),
-    );
-    let result = read_reply(&mut ws, id, &mut events);
-    assert!(!result["outerHTML"].as_str().unwrap().contains("data-y"));
+}
 
+fn verify_dom_node_value_and_error_handling(
+    client: &mut TestClient,
+    root_id: u64,
+    container_id: u64,
+) {
     // DOM.setNodeValue edits text nodes and comments
-    fn find_node<'a>(
-        node: &'a serde_json::Value,
-        pred: &dyn Fn(&serde_json::Value) -> bool,
-    ) -> Option<&'a serde_json::Value> {
-        if pred(node) {
-            return Some(node);
-        }
-        node["children"]
-            .as_array()?
-            .iter()
-            .find_map(|child| find_node(child, pred))
-    }
-    let id = send(&mut ws, "DOM.getDocument", json!({ "depth": -1 }));
-    let result = read_reply(&mut ws, id, &mut events);
-    events.clear();
-    let text_id = find_node(&result["root"], &|n| {
-        n["nodeType"] == 3 && n["nodeValue"] == "Hello"
+    let result = client.call("DOM.getDocument", &json!({ "depth": -1 }));
+    client.events.clear();
+    let text_id = find_node(&result["root"], &|node| {
+        node["nodeType"] == 3 && node["nodeValue"] == "Hello"
     })
     .expect("text node")["nodeId"]
         .as_u64()
-        .unwrap();
-    let comment_id =
-        find_node(&result["root"], &|n| n["nodeType"] == 8).expect("comment node")["nodeId"]
-            .as_u64()
-            .unwrap();
-    let id = send(
-        &mut ws,
+        .expect("text nodeId");
+    let comment_id = find_node(&result["root"], &|node| node["nodeType"] == 8)
+        .expect("comment node")["nodeId"]
+        .as_u64()
+        .expect("comment nodeId");
+    client.call(
         "DOM.setNodeValue",
-        json!({ "nodeId": text_id, "value": "Howdy" }),
+        &json!({ "nodeId": text_id, "value": "Howdy" }),
     );
-    read_reply(&mut ws, id, &mut events);
+    assert!(client.events.iter().any(|event| {
+        event["method"] == "DOM.characterDataModified"
+            && event["params"]["nodeId"] == text_id
+            && event["params"]["characterData"] == "Howdy"
+    }));
+    client.events.clear();
+    let result = client.call("DOM.getOuterHTML", &json!({ "nodeId": container_id }));
     assert!(
-        events
-            .iter()
-            .any(|e| e["method"] == "DOM.characterDataModified"
-                && e["params"]["nodeId"] == text_id
-                && e["params"]["characterData"] == "Howdy")
+        result["outerHTML"]
+            .as_str()
+            .expect("outerHTML after setNodeValue")
+            .contains("Howdy")
     );
-    events.clear();
-    let id = send(
-        &mut ws,
-        "DOM.getOuterHTML",
-        json!({ "nodeId": container_id }),
-    );
-    let result = read_reply(&mut ws, id, &mut events);
-    assert!(result["outerHTML"].as_str().unwrap().contains("Howdy"));
-    let id = send(
-        &mut ws,
+    client.call(
         "DOM.setNodeValue",
-        json!({ "nodeId": comment_id, "value": " edited " }),
+        &json!({ "nodeId": comment_id, "value": " edited " }),
     );
-    read_reply(&mut ws, id, &mut events);
-    events.clear();
-    let id = send(&mut ws, "DOM.getOuterHTML", json!({ "nodeId": comment_id }));
-    let result = read_reply(&mut ws, id, &mut events);
+    client.events.clear();
+    let result = client.call("DOM.getOuterHTML", &json!({ "nodeId": comment_id }));
     assert_eq!(result["outerHTML"], "<!-- edited -->");
 
     // Void elements are serialized without closing tags (a closing tag
     // would re-parse into a different document); non-void empty elements
     // keep their explicit closing tag
-    let id = send(
-        &mut ws,
+    let result = client.call(
         "DOM.querySelector",
-        json!({ "nodeId": root_id, "selector": "#voids" }),
+        &json!({ "nodeId": root_id, "selector": "#voids" }),
     );
-    let result = read_reply(&mut ws, id, &mut events);
-    let voids_id = result["nodeId"].as_u64().unwrap();
-    let id = send(&mut ws, "DOM.getOuterHTML", json!({ "nodeId": voids_id }));
-    let result = read_reply(&mut ws, id, &mut events);
+    let voids_id = result["nodeId"].as_u64().expect("voids nodeId");
+    let result = client.call("DOM.getOuterHTML", &json!({ "nodeId": voids_id }));
     assert_eq!(
         result["outerHTML"],
         "<div id=\"voids\"><img alt=\"x\"><br>text<input type=\"text\"></div>"
     );
     // Elements are not character data nodes
-    let id = send(
-        &mut ws,
+    client.call_error(
         "DOM.setNodeValue",
-        json!({ "nodeId": container_id, "value": "nope" }),
+        &json!({ "nodeId": container_id, "value": "nope" }),
     );
-    expect_error(&mut ws, id);
 
     // Turning inspect mode off after picking is a no-op
-    let id = send(
-        &mut ws,
+    client.call(
         "Overlay.setInspectMode",
-        json!({ "mode": "none", "highlightConfig": {} }),
+        &json!({ "mode": "none", "highlightConfig": {} }),
     );
-    read_reply(&mut ws, id, &mut events);
 
     // Unknown methods produce a method-not-found error, not a hang
-    next_id += 1;
-    send_command(&mut ws, next_id, "Bogus.method", json!({}));
+    let bogus_id = client.send("Bogus.method", &json!({}));
     loop {
-        let msg = ws.read().expect("read ws message");
+        let msg = client.ws.read().expect("read ws message");
         let Message::Text(text) = msg else { continue };
         let parsed: serde_json::Value = serde_json::from_str(&text).expect("valid json");
-        if parsed.get("id").and_then(|i| i.as_u64()) == Some(next_id) {
+        if parsed.get("id").and_then(serde_json::Value::as_u64) == Some(bogus_id) {
             assert_eq!(parsed["error"]["code"], -32601);
             break;
         }
@@ -1325,14 +1396,14 @@ fn run_structural_session(html: &str, client: impl FnOnce(std::net::SocketAddr, 
             struct DoneGuard(Arc<Mutex<bool>>);
             impl Drop for DoneGuard {
                 fn drop(&mut self) {
-                    *self.0.lock().unwrap() = true;
+                    *self.0.lock().expect("done mutex poisoned") = true;
                 }
             }
             let _guard = DoneGuard(done2);
             client(addr, doc_id);
         });
 
-        while !*done.lock().unwrap() {
+        while !*done.lock().expect("done mutex poisoned") {
             if wake_receiver
                 .recv_timeout(Duration::from_millis(50))
                 .is_ok()
@@ -1346,7 +1417,11 @@ fn run_structural_session(html: &str, client: impl FnOnce(std::net::SocketAddr, 
 /// Find a node with the given "id" attribute anywhere in a `children` subtree
 fn find_by_id<'a>(node: &'a serde_json::Value, id: &str) -> Option<&'a serde_json::Value> {
     let attrs = node["attributes"].as_array();
-    if attrs.is_some_and(|attrs| attrs.windows(2).any(|w| w[0] == "id" && w[1] == id)) {
+    if attrs.is_some_and(|attrs| {
+        attrs
+            .windows(2)
+            .any(|pair| pair[0] == "id" && pair[1] == id)
+    }) {
         return Some(node);
     }
     node["children"]
@@ -1356,7 +1431,9 @@ fn find_by_id<'a>(node: &'a serde_json::Value, id: &str) -> Option<&'a serde_jso
 }
 
 fn node_id_of(root: &serde_json::Value, id: &str) -> u64 {
-    find_by_id(root, id).expect(id)["nodeId"].as_u64().unwrap()
+    find_by_id(root, id).expect(id)["nodeId"]
+        .as_u64()
+        .expect("nodeId should be u64")
 }
 
 #[test]
@@ -1369,19 +1446,26 @@ fn remove_node() {
                 .expect("ws connect");
         let mut events = Vec::new();
 
-        send_command(&mut ws, 1, "DOM.getDocument", json!({ "depth": -1 }));
+        send_command(&mut ws, 1, "DOM.getDocument", &json!({ "depth": -1 }));
         let root = read_reply(&mut ws, 1, &mut events)["root"].clone();
         let list_id = node_id_of(&root, "list");
         let a_id = node_id_of(&root, "a");
 
         // Removing a node whose parent's children are known emits childNodeRemoved
-        send_command(&mut ws, 2, "DOM.removeNode", json!({ "nodeId": a_id }));
+        send_command(&mut ws, 2, "DOM.removeNode", &json!({ "nodeId": a_id }));
         read_reply(&mut ws, 2, &mut events);
-        assert!(events.iter().any(|e| e["method"] == "DOM.childNodeRemoved"
-            && e["params"]["parentNodeId"] == list_id
-            && e["params"]["nodeId"] == a_id));
+        assert!(events.iter().any(|event| {
+            event["method"] == "DOM.childNodeRemoved"
+                && event["params"]["parentNodeId"] == list_id
+                && event["params"]["nodeId"] == a_id
+        }));
         events.clear();
-        send_command(&mut ws, 3, "DOM.getOuterHTML", json!({ "nodeId": list_id }));
+        send_command(
+            &mut ws,
+            3,
+            "DOM.getOuterHTML",
+            &json!({ "nodeId": list_id }),
+        );
         let result = read_reply(&mut ws, 3, &mut events);
         assert_eq!(
             result["outerHTML"],
@@ -1389,12 +1473,12 @@ fn remove_node() {
         );
 
         // The removed node is gone
-        send_command(&mut ws, 4, "DOM.getOuterHTML", json!({ "nodeId": a_id }));
+        send_command(&mut ws, 4, "DOM.getOuterHTML", &json!({ "nodeId": a_id }));
         expect_error(&mut ws, 4);
 
         // The document element cannot be removed
         let html_id = root["children"][0]["nodeId"].as_u64().unwrap();
-        send_command(&mut ws, 5, "DOM.removeNode", json!({ "nodeId": html_id }));
+        send_command(&mut ws, 5, "DOM.removeNode", &json!({ "nodeId": html_id }));
         expect_error(&mut ws, 5);
     });
 }
@@ -1409,7 +1493,7 @@ fn set_outer_html() {
                 .expect("ws connect");
         let mut events = Vec::new();
 
-        send_command(&mut ws, 1, "DOM.getDocument", json!({ "depth": -1 }));
+        send_command(&mut ws, 1, "DOM.getDocument", &json!({ "depth": -1 }));
         let root = read_reply(&mut ws, 1, &mut events)["root"].clone();
         let list_id = node_id_of(&root, "list");
         let a_id = node_id_of(&root, "a");
@@ -1420,12 +1504,12 @@ fn set_outer_html() {
             &mut ws,
             2,
             "DOM.setOuterHTML",
-            json!({ "nodeId": a_id, "outerHTML": "<h1 id=\"x\">x</h1>text<!--c-->" }),
+            &json!({ "nodeId": a_id, "outerHTML": "<h1 id=\"x\">x</h1>text<!--c-->" }),
         );
         read_reply(&mut ws, 2, &mut events);
         let kinds: Vec<&str> = events
             .iter()
-            .map(|e| e["method"].as_str().unwrap())
+            .map(|event| event["method"].as_str().unwrap())
             .collect();
         assert_eq!(
             kinds,
@@ -1438,8 +1522,13 @@ fn set_outer_html() {
             "{events:#?}"
         );
         assert_eq!(events[3]["params"]["nodeId"], a_id);
-        let inserted: Vec<&serde_json::Value> = events[..3].iter().map(|e| &e["params"]).collect();
-        assert!(inserted.iter().all(|p| p["parentNodeId"] == list_id));
+        let inserted: Vec<&serde_json::Value> =
+            events[..3].iter().map(|event| &event["params"]).collect();
+        assert!(
+            inserted
+                .iter()
+                .all(|params| params["parentNodeId"] == list_id)
+        );
         assert_eq!(inserted[0]["previousNodeId"], 0);
         assert_eq!(inserted[0]["node"]["nodeName"], "H1");
         assert_eq!(inserted[1]["previousNodeId"], inserted[0]["node"]["nodeId"]);
@@ -1447,7 +1536,12 @@ fn set_outer_html() {
         assert_eq!(inserted[2]["previousNodeId"], inserted[1]["node"]["nodeId"]);
         assert_eq!(inserted[2]["node"]["nodeType"], 8);
         events.clear();
-        send_command(&mut ws, 3, "DOM.getOuterHTML", json!({ "nodeId": list_id }));
+        send_command(
+            &mut ws,
+            3,
+            "DOM.getOuterHTML",
+            &json!({ "nodeId": list_id }),
+        );
         let result = read_reply(&mut ws, 3, &mut events);
         assert_eq!(
             result["outerHTML"],
@@ -1456,16 +1550,21 @@ fn set_outer_html() {
 
         // Markup is parsed in the context of the node's parent (a `<tr>`
         // parsed outside a table would lose its tags)
-        let rows_id = node_id_of(&root, "rows");
+        let tbody_id = node_id_of(&root, "rows");
         let row_id = node_id_of(&root, "row");
         send_command(
             &mut ws,
             4,
             "DOM.setOuterHTML",
-            json!({ "nodeId": row_id, "outerHTML": "<tr><td>y</td></tr><tr><td>z</td></tr>" }),
+            &json!({ "nodeId": row_id, "outerHTML": "<tr><td>y</td></tr><tr><td>z</td></tr>" }),
         );
         read_reply(&mut ws, 4, &mut events);
-        send_command(&mut ws, 5, "DOM.getOuterHTML", json!({ "nodeId": rows_id }));
+        send_command(
+            &mut ws,
+            5,
+            "DOM.getOuterHTML",
+            &json!({ "nodeId": tbody_id }),
+        );
         let result = read_reply(&mut ws, 5, &mut events);
         assert_eq!(
             result["outerHTML"],
@@ -1479,18 +1578,16 @@ fn set_outer_html() {
             &mut ws,
             6,
             "DOM.setOuterHTML",
-            json!({ "nodeId": b_id, "outerHTML": "" }),
+            &json!({ "nodeId": b_id, "outerHTML": "" }),
         );
         read_reply(&mut ws, 6, &mut events);
-        assert!(
-            events
-                .iter()
-                .any(|e| e["method"] == "DOM.childNodeRemoved" && e["params"]["nodeId"] == b_id)
-        );
+        assert!(events.iter().any(|event| {
+            event["method"] == "DOM.childNodeRemoved" && event["params"]["nodeId"] == b_id
+        }));
         assert!(
             !events
                 .iter()
-                .any(|e| e["method"] == "DOM.childNodeInserted")
+                .any(|event| event["method"] == "DOM.childNodeInserted")
         );
     });
 }
@@ -1505,7 +1602,7 @@ fn move_to() {
                 .expect("ws connect");
         let mut events = Vec::new();
 
-        send_command(&mut ws, 1, "DOM.getDocument", json!({ "depth": -1 }));
+        send_command(&mut ws, 1, "DOM.getDocument", &json!({ "depth": -1 }));
         let root = read_reply(&mut ws, 1, &mut events)["root"].clone();
         let list_id = node_id_of(&root, "list");
         let other_id = node_id_of(&root, "other");
@@ -1516,7 +1613,7 @@ fn move_to() {
             &mut ws,
             2,
             "DOM.moveTo",
-            json!({ "nodeId": c_id, "targetNodeId": list_id, "insertBeforeNodeId": a_id }),
+            &json!({ "nodeId": c_id, "targetNodeId": list_id, "insertBeforeNodeId": a_id }),
         );
         let result = read_reply(&mut ws, 2, &mut events);
         assert_eq!(result["nodeId"], c_id);
@@ -1529,7 +1626,12 @@ fn move_to() {
         assert_eq!(events[1]["params"]["previousNodeId"], 0);
         assert_eq!(events[1]["params"]["node"]["nodeId"], c_id);
         events.clear();
-        send_command(&mut ws, 3, "DOM.getOuterHTML", json!({ "nodeId": list_id }));
+        send_command(
+            &mut ws,
+            3,
+            "DOM.getOuterHTML",
+            &json!({ "nodeId": list_id }),
+        );
         let result = read_reply(&mut ws, 3, &mut events);
         assert_eq!(
             result["outerHTML"],
@@ -1541,12 +1643,12 @@ fn move_to() {
             &mut ws,
             4,
             "DOM.moveTo",
-            json!({ "nodeId": a_id, "targetNodeId": other_id }),
+            &json!({ "nodeId": a_id, "targetNodeId": other_id }),
         );
         read_reply(&mut ws, 4, &mut events);
         let inserted = events
             .iter()
-            .find(|e| e["method"] == "DOM.childNodeInserted")
+            .find(|event| event["method"] == "DOM.childNodeInserted")
             .expect("childNodeInserted");
         assert_eq!(inserted["params"]["parentNodeId"], other_id);
         assert_eq!(inserted["params"]["previousNodeId"], s_id);
@@ -1555,7 +1657,7 @@ fn move_to() {
             &mut ws,
             5,
             "DOM.getOuterHTML",
-            json!({ "nodeId": other_id }),
+            &json!({ "nodeId": other_id }),
         );
         let result = read_reply(&mut ws, 5, &mut events);
         assert_eq!(
@@ -1569,18 +1671,22 @@ fn move_to() {
             &mut ws,
             6,
             "DOM.moveTo",
-            json!({ "nodeId": list_id, "targetNodeId": b_id }),
+            &json!({ "nodeId": list_id, "targetNodeId": b_id }),
         );
         expect_error(&mut ws, 6);
         send_command(
             &mut ws,
             7,
             "DOM.moveTo",
-            json!({ "nodeId": b_id, "targetNodeId": other_id, "insertBeforeNodeId": c_id }),
+            &json!({ "nodeId": b_id, "targetNodeId": other_id, "insertBeforeNodeId": c_id }),
         );
         expect_error(&mut ws, 7);
     });
 
+    verify_move_to_unloaded_target(html);
+}
+
+fn verify_move_to_unloaded_target(html: &str) {
     // Moving into a node whose children the frontend hasn't loaded updates
     // its child count instead
     run_structural_session(html, |addr, doc_id| {
@@ -1589,20 +1695,20 @@ fn move_to() {
                 .expect("ws connect");
         let mut events = Vec::new();
         // Depth 3 sends html, body and body's children, but not theirs
-        send_command(&mut ws, 1, "DOM.getDocument", json!({ "depth": 3 }));
+        send_command(&mut ws, 1, "DOM.getDocument", &json!({ "depth": 3 }));
         let root = read_reply(&mut ws, 1, &mut events)["root"].clone();
         let body = &root["children"][0]["children"][1];
         assert_eq!(body["nodeName"], "BODY");
         let other = find_by_id(body, "other").expect("other");
         assert!(other["children"].as_array().is_none());
-        let other_id = other["nodeId"].as_u64().unwrap();
+        let other_id = other["nodeId"].as_u64().expect("other nodeId");
         let list_id = node_id_of(body, "list");
 
         send_command(
             &mut ws,
             2,
             "DOM.moveTo",
-            json!({ "nodeId": list_id, "targetNodeId": other_id }),
+            &json!({ "nodeId": list_id, "targetNodeId": other_id }),
         );
         read_reply(&mut ws, 2, &mut events);
         assert_eq!(events.len(), 2);
@@ -1620,10 +1726,12 @@ type Mutation = (Box<dyn FnOnce(&mut BaseDocument) + Send>, Sender<()>);
 
 /// Apply a mutation to the document (as the embedder would, outside of any
 /// CDP command) and wait until it has been applied
-fn mutate(mutations: &Sender<Mutation>, f: impl FnOnce(&mut BaseDocument) + Send + 'static) {
+fn mutate(mutations: &Sender<Mutation>, apply: impl FnOnce(&mut BaseDocument) + Send + 'static) {
     let (ack_sender, ack_receiver) = channel();
-    mutations.send((Box::new(f), ack_sender)).unwrap();
-    ack_receiver.recv().unwrap();
+    mutations
+        .send((Box::new(apply), ack_sender))
+        .expect("send mutation");
+    ack_receiver.recv().expect("receive mutation ack");
 }
 
 /// Like `run_structural_session`, but the client can also mutate the
@@ -1659,14 +1767,14 @@ fn run_mutation_session(
             struct DoneGuard(Arc<Mutex<bool>>);
             impl Drop for DoneGuard {
                 fn drop(&mut self) {
-                    *self.0.lock().unwrap() = true;
+                    *self.0.lock().expect("done mutex poisoned") = true;
                 }
             }
             let _guard = DoneGuard(done2);
             client(addr, doc_id, mutation_sender);
         });
 
-        while !*done.lock().unwrap() {
+        while !*done.lock().expect("done mutex poisoned") {
             if wake_receiver
                 .recv_timeout(Duration::from_millis(10))
                 .is_ok()
@@ -1691,7 +1799,7 @@ fn element_ids(doc: &BaseDocument, ids: &[&str]) -> Vec<pageframe_traits::node_i
 /// The mutation events received before the reply to a no-op command
 fn mutation_events(ws: &mut Ws, id: u64) -> Vec<serde_json::Value> {
     let mut events = Vec::new();
-    send_command(ws, id, "Runtime.runIfWaitingForDebugger", json!({}));
+    send_command(ws, id, "Runtime.runIfWaitingForDebugger", &json!({}));
     read_reply(ws, id, &mut events);
     events
 }
@@ -1712,11 +1820,11 @@ fn live_mutations() {
                 unreachable!()
             };
             let mut mutr = doc.mutate();
-            let p = mutr.create_element(pageframe_dom::qual_name!("p"), vec![]);
-            mutr.append_children(list, &[p]);
-            mutr.remove_and_drop_node(p);
+            let para = mutr.create_element(pageframe_dom::qual_name!("p"), vec![]);
+            mutr.append_children(list, &[para]);
+            mutr.remove_and_drop_node(para);
         });
-        send_command(&mut ws, 1, "DOM.getDocument", json!({ "depth": -1 }));
+        send_command(&mut ws, 1, "DOM.getDocument", &json!({ "depth": -1 }));
         let root = read_reply(&mut ws, 1, &mut events)["root"].clone();
         assert!(events.is_empty(), "{events:?}");
         let list_id = node_id_of(&root, "list");
@@ -1733,10 +1841,10 @@ fn live_mutations() {
                 name: pageframe_dom::qual_name!("id"),
                 value: "c".into(),
             };
-            let p = mutr.create_element(pageframe_dom::qual_name!("p"), vec![attr]);
+            let para = mutr.create_element(pageframe_dom::qual_name!("p"), vec![attr]);
             let text = mutr.create_text_node("c");
-            mutr.append_children(p, &[text]);
-            mutr.append_children(list, &[p]);
+            mutr.append_children(para, &[text]);
+            mutr.append_children(list, &[para]);
         });
         let event = read_event(&mut ws, "DOM.childNodeInserted", &mut events);
         assert_eq!(event["parentNodeId"], list_id);
@@ -1748,24 +1856,24 @@ fn live_mutations() {
         // Attribute and text changes (repeated changes are reported once,
         // with the current value)
         mutate(&mutations, |doc| {
-            let [b] = element_ids(doc, &["b"])[..] else {
+            let [item_b] = element_ids(doc, &["b"])[..] else {
                 unreachable!()
             };
-            let text = doc.get_node(b).unwrap().children[0];
+            let text = doc.get_node(item_b).unwrap().children[0];
             let mut mutr = doc.mutate();
-            mutr.set_attribute(b, pageframe_dom::qual_name!("class"), "x");
-            mutr.set_attribute(b, pageframe_dom::qual_name!("class"), "y");
-            mutr.set_attribute(b, pageframe_dom::qual_name!("title"), "t");
-            mutr.clear_attribute(b, pageframe_dom::qual_name!("title"));
+            mutr.set_attribute(item_b, pageframe_dom::qual_name!("class"), "x");
+            mutr.set_attribute(item_b, pageframe_dom::qual_name!("class"), "y");
+            mutr.set_attribute(item_b, pageframe_dom::qual_name!("title"), "t");
+            mutr.clear_attribute(item_b, pageframe_dom::qual_name!("title"));
             mutr.set_node_text(text, "bb");
         });
         let events = mutation_events(&mut ws, 2);
         let summary: Vec<(String, serde_json::Value)> = events
             .iter()
-            .map(|e| {
+            .map(|event| {
                 (
-                    e["method"].as_str().unwrap().to_string(),
-                    e["params"].clone(),
+                    event["method"].as_str().unwrap().to_string(),
+                    event["params"].clone(),
                 )
             })
             .collect();
@@ -1787,50 +1895,59 @@ fn live_mutations() {
             ]
         );
 
-        // An insertion undone in the same batch is not reported; a move is
-        // reported as a removal and an insertion
-        mutate(&mutations, |doc| {
-            let [list, a, c] = element_ids(doc, &["list", "a", "c"])[..] else {
-                unreachable!()
-            };
-            let mut mutr = doc.mutate();
-            let p = mutr.create_element(pageframe_dom::qual_name!("p"), vec![]);
-            mutr.append_children(list, &[p]);
-            mutr.remove_and_drop_node(p);
-            mutr.insert_nodes_before(a, &[c]);
-        });
-        let events = mutation_events(&mut ws, 3);
-        let kinds: Vec<&str> = events
-            .iter()
-            .map(|e| e["method"].as_str().unwrap())
-            .collect();
-        assert_eq!(kinds, ["DOM.childNodeRemoved", "DOM.childNodeInserted"]);
-        assert_eq!(events[0]["params"]["nodeId"], c_id);
-        assert_eq!(events[1]["params"]["node"]["nodeId"], c_id);
-        assert_eq!(events[1]["params"]["previousNodeId"], 0);
-
-        // Insertions are reported in the order they were made
-        mutate(&mutations, |doc| {
-            let [list, b] = element_ids(doc, &["list", "b"])[..] else {
-                unreachable!()
-            };
-            let mut mutr = doc.mutate();
-            let x = mutr.create_element(pageframe_dom::qual_name!("i"), vec![]);
-            let y = mutr.create_element(pageframe_dom::qual_name!("u"), vec![]);
-            mutr.append_children(list, &[x]);
-            mutr.insert_nodes_before(b, &[y]);
-        });
-        let events = mutation_events(&mut ws, 4);
-        let names: Vec<&serde_json::Value> = events
-            .iter()
-            .map(|e| &e["params"]["node"]["localName"])
-            .collect();
-        assert_eq!(names, ["i", "u"]);
-        assert_eq!(
-            events[0]["params"]["previousNodeId"],
-            find_by_id(&root, "b").unwrap()["nodeId"]
-        );
+        verify_live_mutation_moves_and_order(&mut ws, &mutations, &root, &c_id);
     });
+}
+
+fn verify_live_mutation_moves_and_order(
+    ws: &mut Ws,
+    mutations: &Sender<Mutation>,
+    root: &serde_json::Value,
+    c_id: &serde_json::Value,
+) {
+    // An insertion undone in the same batch is not reported; a move is
+    // reported as a removal and an insertion
+    mutate(mutations, |doc| {
+        let [list, item_a, item_c] = element_ids(doc, &["list", "a", "c"])[..] else {
+            unreachable!()
+        };
+        let mut mutr = doc.mutate();
+        let para = mutr.create_element(pageframe_dom::qual_name!("p"), vec![]);
+        mutr.append_children(list, &[para]);
+        mutr.remove_and_drop_node(para);
+        mutr.insert_nodes_before(item_a, &[item_c]);
+    });
+    let events = mutation_events(ws, 3);
+    let kinds: Vec<&str> = events
+        .iter()
+        .map(|event| event["method"].as_str().expect("event method"))
+        .collect();
+    assert_eq!(kinds, ["DOM.childNodeRemoved", "DOM.childNodeInserted"]);
+    assert_eq!(events[0]["params"]["nodeId"], *c_id);
+    assert_eq!(events[1]["params"]["node"]["nodeId"], *c_id);
+    assert_eq!(events[1]["params"]["previousNodeId"], 0);
+
+    // Insertions are reported in the order they were made
+    mutate(mutations, |doc| {
+        let [list, item_b] = element_ids(doc, &["list", "b"])[..] else {
+            unreachable!()
+        };
+        let mut mutr = doc.mutate();
+        let italic = mutr.create_element(pageframe_dom::qual_name!("i"), vec![]);
+        let underline = mutr.create_element(pageframe_dom::qual_name!("u"), vec![]);
+        mutr.append_children(list, &[italic]);
+        mutr.insert_nodes_before(item_b, &[underline]);
+    });
+    let events = mutation_events(ws, 4);
+    let names: Vec<&serde_json::Value> = events
+        .iter()
+        .map(|event| &event["params"]["node"]["localName"])
+        .collect();
+    assert_eq!(names, ["i", "u"]);
+    assert_eq!(
+        events[0]["params"]["previousNodeId"],
+        find_by_id(root, "b").expect("b element")["nodeId"]
+    );
 }
 
 #[test]
@@ -1843,7 +1960,7 @@ fn live_mutations_in_unloaded_nodes() {
         let mut events = Vec::new();
 
         // Only the document and its `<html>` child are known to the frontend
-        send_command(&mut ws, 1, "DOM.getDocument", json!({ "depth": 1 }));
+        send_command(&mut ws, 1, "DOM.getDocument", &json!({ "depth": 1 }));
         let root = read_reply(&mut ws, 1, &mut events)["root"].clone();
         let html_id = root["children"][0]["nodeId"].clone();
 
@@ -1855,8 +1972,8 @@ fn live_mutations_in_unloaded_nodes() {
             };
             let html = doc.root_element().id;
             let mut mutr = doc.mutate();
-            let p = mutr.create_element(pageframe_dom::qual_name!("p"), vec![]);
-            mutr.append_children(list, &[p]);
+            let para = mutr.create_element(pageframe_dom::qual_name!("p"), vec![]);
+            mutr.append_children(list, &[para]);
             mutr.set_attribute(list, pageframe_dom::qual_name!("class"), "x");
             let body = mutr.create_element(pageframe_dom::qual_name!("footer"), vec![]);
             mutr.append_children(html, &[body]);
@@ -1864,7 +1981,7 @@ fn live_mutations_in_unloaded_nodes() {
         let events = mutation_events(&mut ws, 2);
         let summary: Vec<(&str, &serde_json::Value)> = events
             .iter()
-            .map(|e| (e["method"].as_str().unwrap(), &e["params"]))
+            .map(|event| (event["method"].as_str().unwrap(), &event["params"]))
             .collect();
         assert_eq!(
             summary,
@@ -1880,7 +1997,7 @@ fn live_mutations_in_unloaded_nodes() {
 fn matched_rule<'a>(matched: &'a serde_json::Value, selector: &str) -> &'a serde_json::Value {
     matched["matchedCSSRules"]
         .as_array()
-        .unwrap()
+        .expect("matchedCSSRules should be array")
         .iter()
         .map(|rule_match| &rule_match["rule"])
         .find(|rule| rule["selectorList"]["text"] == selector)
@@ -1892,15 +2009,15 @@ fn computed_value(ws: &mut Ws, id: u64, node_id: u64, name: &str) -> serde_json:
         ws,
         id,
         "CSS.getComputedStyleForNode",
-        json!({ "nodeId": node_id }),
+        &json!({ "nodeId": node_id }),
     );
     let result = read_reply(ws, id, &mut Vec::new());
     result["computedStyle"]
         .as_array()
-        .unwrap()
+        .expect("computedStyle should be array")
         .iter()
-        .find(|p| p["name"] == name)
-        .unwrap()["value"]
+        .find(|prop| prop["name"] == name)
+        .expect("computed property should exist")["value"]
         .clone()
 }
 
@@ -1916,19 +2033,19 @@ fn style_sheet_rule_editing() {
                 .expect("ws connect");
         let mut events = Vec::new();
 
-        send_command(&mut ws, 1, "DOM.getDocument", json!({ "depth": -1 }));
+        send_command(&mut ws, 1, "DOM.getDocument", &json!({ "depth": -1 }));
         let root = read_reply(&mut ws, 1, &mut events)["root"].clone();
         let style_id = node_id_of(&root, "sheet");
         let t_id = node_id_of(&root, "t");
 
         // Enabling the CSS domain reports the document's style sheets
         events.clear();
-        send_command(&mut ws, 2, "CSS.enable", json!({}));
+        send_command(&mut ws, 2, "CSS.enable", &json!({}));
         read_reply(&mut ws, 2, &mut events);
         let headers: Vec<_> = events
             .iter()
-            .filter(|e| e["method"] == "CSS.styleSheetAdded")
-            .map(|e| e["params"]["header"].clone())
+            .filter(|event| event["method"] == "CSS.styleSheetAdded")
+            .map(|event| event["params"]["header"].clone())
             .collect();
         assert_eq!(headers.len(), 1, "{events:?}");
         let header = &headers[0];
@@ -1941,7 +2058,7 @@ fn style_sheet_rule_editing() {
             &mut ws,
             3,
             "CSS.getMatchedStylesForNode",
-            json!({ "nodeId": t_id }),
+            &json!({ "nodeId": t_id }),
         );
         let matched = read_reply(&mut ws, 3, &mut events);
         let rule = matched_rule(&matched, ".a, .b");
@@ -1961,128 +2078,167 @@ fn style_sheet_rule_editing() {
         assert!(
             props
                 .iter()
-                .any(|p| p["name"] == "color" && p["disabled"] == false)
+                .any(|prop| prop["name"] == "color" && prop["disabled"] == false)
         );
         assert!(
             props
                 .iter()
-                .any(|p| p["name"] == "margin" && p["disabled"] == true)
+                .any(|prop| prop["name"] == "margin" && prop["disabled"] == true)
         );
         let media_rule = matched_rule(&matched, "#t");
         assert_eq!(media_rule["style"]["cssText"], " padding: 1px ");
 
-        // Editing a rule's declarations restyles the document, without
-        // changing the `<style>` element
-        events.clear();
-        send_command(
+        verify_rule_edits_and_removal(
             &mut ws,
-            4,
-            "CSS.setStyleTexts",
-            json!({ "edits": [{
-                "styleSheetId": sheet_id,
-                "range": style["range"],
-                "text": " color: rgb(0, 128, 0); /* margin: 0; */ ",
-            }] }),
-        );
-        let result = read_reply(&mut ws, 4, &mut events);
-        assert_eq!(
-            result["styles"][0]["cssText"],
-            " color: rgb(0, 128, 0); /* margin: 0; */ "
-        );
-        assert_eq!(result["styles"][0]["styleSheetId"], sheet_id.as_str());
-        assert!(
-            !events
-                .iter()
-                .any(|e| e["method"] == "CSS.styleSheetChanged"),
-            "{events:?}"
-        );
-        assert_eq!(computed_value(&mut ws, 5, t_id, "color"), "rgb(0, 128, 0)");
-        send_command(
-            &mut ws,
-            6,
-            "DOM.getOuterHTML",
-            json!({ "nodeId": style_id }),
-        );
-        let outer = read_reply(&mut ws, 6, &mut events);
-        assert!(outer["outerHTML"].as_str().unwrap().contains("color: red"));
-
-        // The sheet text keeps the edit and the comments
-        send_command(
-            &mut ws,
-            7,
-            "CSS.getStyleSheetText",
-            json!({ "styleSheetId": sheet_id }),
-        );
-        let text = read_reply(&mut ws, 7, &mut events)["text"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        assert!(text.starts_with("/* header */\n.a, .b { color: rgb(0, 128, 0);"));
-
-        // Ranges after the edit are shifted: edit one property of the
-        // rule nested in `@media`
-        send_command(
-            &mut ws,
-            8,
-            "CSS.getMatchedStylesForNode",
-            json!({ "nodeId": t_id }),
-        );
-        let matched = read_reply(&mut ws, 8, &mut events);
-        let padding_range =
-            matched_rule(&matched, "#t")["style"]["cssProperties"][0]["range"].clone();
-        send_command(
-            &mut ws,
-            9,
-            "CSS.setStyleTexts",
-            json!({ "edits": [{
-                "styleSheetId": sheet_id,
-                "range": padding_range,
-                "text": "padding: 5px",
-            }] }),
-        );
-        let result = read_reply(&mut ws, 9, &mut events);
-        assert_eq!(result["styles"][0]["cssText"], " padding: 5px ");
-        assert_eq!(computed_value(&mut ws, 10, t_id, "padding-top"), "5px");
-
-        // Edits must stay within a rule's declarations and keep the rules
-        let selector_range =
-            matched_rule(&matched, "#t")["selectorList"]["selectors"][0]["range"].clone();
-        send_command(
-            &mut ws,
-            11,
-            "CSS.setStyleTexts",
-            json!({ "edits": [{ "styleSheetId": sheet_id, "range": selector_range, "text": "#u" }] }),
-        );
-        expect_error(&mut ws, 11);
-        send_command(
-            &mut ws,
-            12,
-            "CSS.setStyleTexts",
-            json!({ "edits": [{
-                "styleSheetId": sheet_id,
-                "range": padding_range,
-                "text": "} .c { color: blue",
-            }] }),
-        );
-        expect_error(&mut ws, 12);
-
-        // Removing the owner element removes the sheet
-        events.clear();
-        send_command(&mut ws, 13, "DOM.removeNode", json!({ "nodeId": style_id }));
-        read_reply(&mut ws, 13, &mut events);
-        send_command(
-            &mut ws,
-            14,
-            "CSS.getMatchedStylesForNode",
-            json!({ "nodeId": t_id }),
-        );
-        read_reply(&mut ws, 14, &mut events);
-        assert!(
-            events.iter().any(|e| e["method"] == "CSS.styleSheetRemoved"
-                && e["params"]["styleSheetId"] == sheet_id.as_str()),
-            "{events:?}"
+            &mut events,
+            style_id,
+            t_id,
+            &sheet_id,
+            &style["range"],
         );
     });
+}
+
+fn verify_rule_edits_and_removal(
+    ws: &mut Ws,
+    events: &mut Vec<serde_json::Value>,
+    style_id: u64,
+    t_id: u64,
+    sheet_id: &str,
+    style_range: &serde_json::Value,
+) {
+    verify_rule_declaration_edits(ws, events, style_id, t_id, sheet_id, style_range);
+    verify_shifted_rule_edits_and_removal(ws, events, style_id, t_id, sheet_id);
+}
+
+fn verify_rule_declaration_edits(
+    ws: &mut Ws,
+    events: &mut Vec<serde_json::Value>,
+    style_id: u64,
+    t_id: u64,
+    sheet_id: &str,
+    style_range: &serde_json::Value,
+) {
+    // Editing a rule's declarations restyles the document, without
+    // changing the `<style>` element
+    events.clear();
+    send_command(
+        ws,
+        4,
+        "CSS.setStyleTexts",
+        &json!({ "edits": [{
+            "styleSheetId": sheet_id,
+            "range": style_range,
+            "text": " color: rgb(0, 128, 0); /* margin: 0; */ ",
+        }] }),
+    );
+    let result = read_reply(ws, 4, events);
+    assert_eq!(
+        result["styles"][0]["cssText"],
+        " color: rgb(0, 128, 0); /* margin: 0; */ "
+    );
+    assert_eq!(result["styles"][0]["styleSheetId"], sheet_id);
+    assert!(
+        !events
+            .iter()
+            .any(|event| event["method"] == "CSS.styleSheetChanged"),
+        "{events:?}"
+    );
+    assert_eq!(computed_value(ws, 5, t_id, "color"), "rgb(0, 128, 0)");
+    send_command(ws, 6, "DOM.getOuterHTML", &json!({ "nodeId": style_id }));
+    let outer = read_reply(ws, 6, events);
+    assert!(
+        outer["outerHTML"]
+            .as_str()
+            .expect("style outerHTML")
+            .contains("color: red")
+    );
+
+    // The sheet text keeps the edit and the comments
+    send_command(
+        ws,
+        7,
+        "CSS.getStyleSheetText",
+        &json!({ "styleSheetId": sheet_id }),
+    );
+    let text = read_reply(ws, 7, events)["text"]
+        .as_str()
+        .expect("sheet text")
+        .to_string();
+    assert!(text.starts_with("/* header */\n.a, .b { color: rgb(0, 128, 0);"));
+}
+
+fn verify_shifted_rule_edits_and_removal(
+    ws: &mut Ws,
+    events: &mut Vec<serde_json::Value>,
+    style_id: u64,
+    t_id: u64,
+    sheet_id: &str,
+) {
+    // Ranges after the edit are shifted: edit one property of the
+    // rule nested in `@media`
+    send_command(
+        ws,
+        8,
+        "CSS.getMatchedStylesForNode",
+        &json!({ "nodeId": t_id }),
+    );
+    let matched = read_reply(ws, 8, events);
+    let padding_range = matched_rule(&matched, "#t")["style"]["cssProperties"][0]["range"].clone();
+    send_command(
+        ws,
+        9,
+        "CSS.setStyleTexts",
+        &json!({ "edits": [{
+            "styleSheetId": sheet_id,
+            "range": padding_range,
+            "text": "padding: 5px",
+        }] }),
+    );
+    let result = read_reply(ws, 9, events);
+    assert_eq!(result["styles"][0]["cssText"], " padding: 5px ");
+    assert_eq!(computed_value(ws, 10, t_id, "padding-top"), "5px");
+
+    // Edits must stay within a rule's declarations and keep the rules
+    let selector_range =
+        matched_rule(&matched, "#t")["selectorList"]["selectors"][0]["range"].clone();
+    send_command(
+        ws,
+        11,
+        "CSS.setStyleTexts",
+        &json!({ "edits": [{ "styleSheetId": sheet_id, "range": selector_range, "text": "#u" }] }),
+    );
+    expect_error(ws, 11);
+    send_command(
+        ws,
+        12,
+        "CSS.setStyleTexts",
+        &json!({ "edits": [{
+            "styleSheetId": sheet_id,
+            "range": padding_range,
+            "text": "} .c { color: blue",
+        }] }),
+    );
+    expect_error(ws, 12);
+
+    // Removing the owner element removes the sheet
+    events.clear();
+    send_command(ws, 13, "DOM.removeNode", &json!({ "nodeId": style_id }));
+    read_reply(ws, 13, events);
+    send_command(
+        ws,
+        14,
+        "CSS.getMatchedStylesForNode",
+        &json!({ "nodeId": t_id }),
+    );
+    read_reply(ws, 14, events);
+    assert!(
+        events.iter().any(|event| {
+            event["method"] == "CSS.styleSheetRemoved"
+                && event["params"]["styleSheetId"] == sheet_id
+        }),
+        "{events:?}"
+    );
 }
 
 #[test]
@@ -2096,15 +2252,15 @@ fn style_sheet_rule_selector_editing() {
                 .expect("ws connect");
         let mut events = Vec::new();
 
-        send_command(&mut ws, 1, "DOM.getDocument", json!({ "depth": -1 }));
+        send_command(&mut ws, 1, "DOM.getDocument", &json!({ "depth": -1 }));
         let root = read_reply(&mut ws, 1, &mut events)["root"].clone();
         let t_id = node_id_of(&root, "t");
-        send_command(&mut ws, 2, "CSS.enable", json!({}));
+        send_command(&mut ws, 2, "CSS.enable", &json!({}));
         read_reply(&mut ws, 2, &mut events);
         let sheet_id = events
             .iter()
-            .find(|e| e["method"] == "CSS.styleSheetAdded")
-            .map(|e| e["params"]["header"]["styleSheetId"].clone())
+            .find(|event| event["method"] == "CSS.styleSheetAdded")
+            .map(|event| event["params"]["header"]["styleSheetId"].clone())
             .unwrap();
 
         // Selecting the element with the second rule restyles it
@@ -2112,7 +2268,7 @@ fn style_sheet_rule_selector_editing() {
             &mut ws,
             3,
             "CSS.setRuleSelector",
-            json!({
+            &json!({
                 "styleSheetId": sheet_id,
                 "range": { "startLine": 1, "startColumn": 0, "endLine": 1, "endColumn": 2 },
                 "selector": "#t,  .z",
@@ -2132,7 +2288,7 @@ fn style_sheet_rule_selector_editing() {
             &mut ws,
             5,
             "CSS.getMatchedStylesForNode",
-            json!({ "nodeId": t_id }),
+            &json!({ "nodeId": t_id }),
         );
         let matched = read_reply(&mut ws, 5, &mut events);
         let rule = matched_rule(&matched, "#t,  .z");
@@ -2162,7 +2318,7 @@ fn style_sheet_rule_selector_editing() {
                 &mut ws,
                 id,
                 "CSS.setRuleSelector",
-                json!({ "styleSheetId": sheet_id, "range": range, "selector": selector }),
+                &json!({ "styleSheetId": sheet_id, "range": range, "selector": selector }),
             );
             expect_error(&mut ws, id);
         }
@@ -2170,7 +2326,7 @@ fn style_sheet_rule_selector_editing() {
             &mut ws,
             9,
             "CSS.getStyleSheetText",
-            json!({ "styleSheetId": sheet_id }),
+            &json!({ "styleSheetId": sheet_id }),
         );
         assert_eq!(
             read_reply(&mut ws, 9, &mut events)["text"],
@@ -2191,15 +2347,15 @@ fn style_sheet_add_rule() {
                 .expect("ws connect");
         let mut events = Vec::new();
 
-        send_command(&mut ws, 1, "DOM.getDocument", json!({ "depth": -1 }));
+        send_command(&mut ws, 1, "DOM.getDocument", &json!({ "depth": -1 }));
         let root = read_reply(&mut ws, 1, &mut events)["root"].clone();
         let t_id = node_id_of(&root, "t");
-        send_command(&mut ws, 2, "CSS.enable", json!({}));
+        send_command(&mut ws, 2, "CSS.enable", &json!({}));
         read_reply(&mut ws, 2, &mut events);
         let sheet_id = events
             .iter()
-            .find(|e| e["method"] == "CSS.styleSheetAdded")
-            .map(|e| e["params"]["header"]["styleSheetId"].clone())
+            .find(|event| event["method"] == "CSS.styleSheetAdded")
+            .map(|event| event["params"]["header"]["styleSheetId"].clone())
             .unwrap();
         let at = |line: u64, column: u64| json!({ "startLine": line, "startColumn": column, "endLine": line, "endColumn": column });
 
@@ -2208,7 +2364,7 @@ fn style_sheet_add_rule() {
             &mut ws,
             3,
             "CSS.addRule",
-            json!({ "styleSheetId": sheet_id, "ruleText": "\n#t { color: green }", "location": at(4, 0) }),
+            &json!({ "styleSheetId": sheet_id, "ruleText": "\n#t { color: green }", "location": at(4, 0) }),
         );
         let rule = read_reply(&mut ws, 3, &mut events)["rule"].clone();
         assert_eq!(rule["styleSheetId"], sheet_id);
@@ -2225,7 +2381,7 @@ fn style_sheet_add_rule() {
             &mut ws,
             5,
             "CSS.addRule",
-            json!({
+            &json!({
                 "styleSheetId": sheet_id,
                 "ruleText": "\n  #t#t { color: rgb(1, 2, 3) }",
                 "location": at(2, 20),
@@ -2245,7 +2401,7 @@ fn style_sheet_add_rule() {
             &mut ws,
             7,
             "CSS.setStyleTexts",
-            json!({ "edits": [{
+            &json!({ "edits": [{
                 "styleSheetId": sheet_id,
                 "range": rule["style"]["range"],
                 "text": " color: rgb(4, 5, 6) ",
@@ -2260,7 +2416,7 @@ fn style_sheet_add_rule() {
                 &mut ws,
                 id,
                 "CSS.addRule",
-                json!({ "styleSheetId": sheet_id, "ruleText": rule_text, "location": at(0, 0) }),
+                &json!({ "styleSheetId": sheet_id, "ruleText": rule_text, "location": at(0, 0) }),
             );
             expect_error(&mut ws, id);
         }
@@ -2268,7 +2424,7 @@ fn style_sheet_add_rule() {
             &mut ws,
             12,
             "CSS.getStyleSheetText",
-            json!({ "styleSheetId": sheet_id }),
+            &json!({ "styleSheetId": sheet_id }),
         );
         assert_eq!(
             read_reply(&mut ws, 12, &mut events)["text"],

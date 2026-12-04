@@ -14,7 +14,7 @@ fn center_pixel(html: &str) -> [u8; 3] {
         html,
         DocumentConfig {
             viewport: Some(Viewport::new(100, 100, 1.0, ColorScheme::Light)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             ..Default::default()
         },
     );

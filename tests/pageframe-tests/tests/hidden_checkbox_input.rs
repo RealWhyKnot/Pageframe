@@ -1,5 +1,5 @@
 //! Checkboxes that never generate a box (`display: none` inside an inline
-//! `<label>`, as in DuckDuckGo's image CAPTCHA) can still be toggled by clicking
+//! `<label>`, as in `DuckDuckGo`'s image CAPTCHA) can still be toggled by clicking
 //! their label.
 
 use pageframe_test_harness::Harness;
@@ -14,12 +14,12 @@ const HTML: &str = r#"<html><head><style>
 
 #[test]
 fn clicking_label_toggles_hidden_checkbox() {
-    let mut h = Harness::from_html(HTML);
-    assert!(h.query("#a:checked").is_none());
+    let mut harness = Harness::from_html(HTML);
+    assert!(harness.query("#a:checked").is_none());
 
-    h.click("#img-a");
-    assert!(h.query("#a:checked").is_some());
+    harness.click("#img-a");
+    assert!(harness.query("#a:checked").is_some());
 
-    h.click("#img-a");
-    assert!(h.query("#a:checked").is_none());
+    harness.click("#img-a");
+    assert!(harness.query("#a:checked").is_none());
 }

@@ -39,7 +39,7 @@ fn doc_with_link() -> (
         "<html><head></head><body></body></html>",
         DocumentConfig {
             base_url: Some("http://example.com/".to_string()),
-            net_provider: Some(Arc::clone(&net) as _),
+            net_provider: Some(Arc::<RecordingNetProvider>::clone(&net)),
             ..Default::default()
         },
     );

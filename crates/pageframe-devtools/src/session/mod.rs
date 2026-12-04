@@ -215,7 +215,7 @@ impl Session {
             with_doc(docs, doc_id, |doc| doc.devtools_mut().element_picker = true);
         }
         if was_bound {
-            writer.event("DOM.documentUpdated", json!({}));
+            writer.event("DOM.documentUpdated", &json!({}));
         }
     }
 
@@ -258,10 +258,10 @@ impl Session {
         }
 
         match method {
-            m if m.starts_with("Overlay.") || m == "DOM.hideHighlight" => {
+            name if name.starts_with("Overlay.") || name == "DOM.hideHighlight" => {
                 overlay::dispatch(self, writer, docs, command)
             }
-            m if m.starts_with("DOM.") => dom::dispatch(self, writer, docs, command),
+            name if name.starts_with("DOM.") => dom::dispatch(self, writer, docs, command),
             _ => page::dispatch(self, writer, docs, command),
         }
     }
@@ -301,7 +301,7 @@ impl Session {
             children_sent.insert(ancestor_id);
             writer.event(
                 "DOM.setChildNodes",
-                json!({ "parentId": cdp_node_id(ancestor_id), "nodes": nodes }),
+                &json!({ "parentId": cdp_node_id(ancestor_id), "nodes": nodes }),
             );
         }
     }
@@ -349,7 +349,7 @@ fn emit_child_count_updated(
     };
     writer.event(
         "DOM.childNodeCountUpdated",
-        json!({
+        &json!({
             "nodeId": cdp_node_id(parent_id),
             "childNodeCount": crate::dom::dom_children(doc, parent).len(),
         }),
@@ -386,7 +386,7 @@ fn str_param(params: &JsonValue, key: &str) -> Result<String, CdpError> {
     params
         .get(key)
         .and_then(|value| value.as_str())
-        .map(|value| value.to_string())
+        .map(std::string::ToString::to_string)
         .ok_or_else(|| CdpError::invalid_params(&format!("Missing {key}")))
 }
 
@@ -403,7 +403,7 @@ fn attr_name(name: &str) -> QualName {
 fn node_id_param(params: &JsonValue, key: &str) -> Result<NodeId, CdpError> {
     params
         .get(key)
-        .and_then(|id| id.as_u64())
+        .and_then(serde_json::Value::as_u64)
         .and_then(pageframe_node_id)
         .ok_or_else(|| CdpError::invalid_params(&format!("Missing {key}")))
 }

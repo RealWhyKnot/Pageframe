@@ -10,15 +10,30 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const WIDTH: u32 = 1200;
-const HEIGHT: u32 = 800;
+const WIDTH: u16 = 1200;
+const HEIGHT: u16 = 800;
+
+fn print_line(line: &str) {
+    use std::io::Write as _;
+    let _ = writeln!(std::io::stdout(), "{line}");
+}
+
+fn eprint_line(line: &str) {
+    use std::io::Write as _;
+    let _ = writeln!(std::io::stderr(), "{line}");
+}
 
 fn make_doc(html: &str, incremental: bool) -> HtmlDocument {
     let mut doc = HtmlDocument::from_html(
         html,
         DocumentConfig {
-            viewport: Some(Viewport::new(WIDTH, HEIGHT, 1.0, ColorScheme::Light)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            viewport: Some(Viewport::new(
+                u32::from(WIDTH),
+                u32::from(HEIGHT),
+                1.0,
+                ColorScheme::Light,
+            )),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             base_url: Some("https://example.com/".to_string()),
             incremental: Some(incremental),
             ..Default::default()
@@ -31,18 +46,18 @@ fn make_doc(html: &str, incremental: bool) -> HtmlDocument {
 }
 
 fn nest(depth: usize, inner: &str) -> String {
-    let mut s = String::new();
+    let mut out = String::new();
     for _ in 0..depth {
-        s.push_str("<div class=\"n\">");
+        out.push_str("<div class=\"n\">");
     }
-    s.push_str(inner);
+    out.push_str(inner);
     for _ in 0..depth {
-        s.push_str("</div>");
+        out.push_str("</div>");
     }
-    s
+    out
 }
 
-const STYLE: &str = r#"
+const STYLE: &str = r"
     body { margin: 0; }
     .n { padding: 0; }
     .z { position: relative; z-index: 1; height: 2px; width: 50px; background: red; }
@@ -50,7 +65,7 @@ const STYLE: &str = r#"
     .sc { opacity: 0.99; }
     #hover { height: 2px; width: 20px; background: blue; }
     #hover:hover { background: green; }
-"#;
+";
 
 fn page(style: &str, body: &str) -> String {
     format!("<html><head><style>{STYLE}{style}</style></head><body>{body}</body></html>")
@@ -59,8 +74,8 @@ fn page(style: &str, body: &str) -> String {
 /// ~2000 nodes: 100 cards each nested ~15 deep, 20 of which hold a z-indexed box.
 fn realistic_page() -> String {
     let mut body = String::new();
-    for i in 0..100 {
-        let inner = if i % 5 == 0 {
+    for idx in 0..100 {
+        let inner = if idx % 5 == 0 {
             "<div class=\"card\"><div class=\"z\"></div></div>"
         } else {
             "<div class=\"card\"></div>"
@@ -102,25 +117,25 @@ fn median(mut samples: Vec<Duration>) -> Duration {
     samples[samples.len() / 2]
 }
 
-fn time_median(rounds: usize, mut f: impl FnMut()) -> Duration {
+fn time_median(rounds: usize, mut func: impl FnMut()) -> Duration {
     let samples = (0..rounds)
         .map(|_| {
             let start = Instant::now();
-            f();
+            func();
             start.elapsed()
         })
         .collect();
     median(samples)
 }
 
-fn fmt(d: Duration) -> String {
-    let ns = d.as_nanos();
+fn fmt(dur: Duration) -> String {
+    let ns = dur.as_nanos();
     if ns < 10_000 {
         format!("{ns} ns")
     } else if ns < 10_000_000 {
-        format!("{:.1} µs", ns as f64 / 1e3)
+        format!("{:.1} µs", dur.as_secs_f64() * 1e6)
     } else {
-        format!("{:.2} ms", ns as f64 / 1e6)
+        format!("{:.2} ms", dur.as_secs_f64() * 1e3)
     }
 }
 
@@ -134,25 +149,28 @@ struct Row {
 }
 
 fn bench_page(name: &'static str, html: &str) -> Row {
+    const HITS: u32 = 200;
     let mut doc = make_doc(html, true);
     let nodes = doc.tree().len();
 
     // Hit-test a point over the first z-indexed box (worst case: hit walks
     // hoisted children in reverse order, so every entry is tested).
     let first_z = doc.query_selector(".z").unwrap().unwrap();
-    let mut y = 0.0;
-    let mut x = 0.0;
+    let mut pos_y = 0.0;
+    let mut pos_x = 0.0;
     let mut current = Some(first_z);
     while let Some(id) = current {
         let node = doc.get_node(id).unwrap();
-        x += node.final_layout().location.x;
-        y += node.final_layout().location.y;
+        pos_x += node.final_layout().location.x;
+        pos_y += node.final_layout().location.y;
         current = node.layout_parent.get();
     }
-    let (hx, hy) = (x + 1.0, y + 1.0);
-    assert_eq!(doc.hit(hx, hy).map(|h| h.node_id), Some(first_z));
+    let (hx, hy) = (pos_x + 1.0, pos_y + 1.0);
+    assert_eq!(
+        doc.hit(hx, hy).map(|hit_res| hit_res.node_id),
+        Some(first_z)
+    );
 
-    const HITS: u32 = 200;
     let hit = time_median(100, || {
         for _ in 0..HITS {
             std::hint::black_box(doc.hit(hx, hy));
@@ -161,7 +179,15 @@ fn bench_page(name: &'static str, html: &str) -> Row {
 
     let mut scene = NullScenePainter;
     let render = time_median(50, || {
-        pageframe_paint::paint_scene(&mut scene, &mut doc, 1.0, WIDTH, HEIGHT, 0, 0);
+        pageframe_paint::paint_scene(
+            &mut scene,
+            &mut doc,
+            1.0,
+            u32::from(WIDTH),
+            u32::from(HEIGHT),
+            0,
+            0,
+        );
     });
 
     // Hover-only incremental frame: alternate hovering `#hover` (colour
@@ -182,7 +208,7 @@ fn bench_page(name: &'static str, html: &str) -> Row {
         if on {
             doc.set_hover_to(hx2 + 1.0, hy2 + 1.0);
         } else {
-            doc.set_hover_to(WIDTH as f32 - 1.0, HEIGHT as f32 - 1.0);
+            doc.set_hover_to(f32::from(WIDTH) - 1.0, f32::from(HEIGHT) - 1.0);
         }
         doc.resolve(0.0);
     });
@@ -191,7 +217,7 @@ fn bench_page(name: &'static str, html: &str) -> Row {
     let full_frame = time_median(30, || {
         doc.set_hover_to(hx2 + 1.0, hy2 + 1.0);
         doc.resolve(0.0);
-        doc.set_hover_to(WIDTH as f32 - 1.0, HEIGHT as f32 - 1.0);
+        doc.set_hover_to(f32::from(WIDTH) - 1.0, f32::from(HEIGHT) - 1.0);
         doc.resolve(0.0);
     }) / 2;
 
@@ -208,8 +234,8 @@ fn bench_page(name: &'static str, html: &str) -> Row {
 /// ~40k nodes: 2000 cards of ~20 nodes with some z-indexed boxes.
 fn large_page() -> String {
     let mut body = String::new();
-    for i in 0..2000 {
-        let inner = if i % 10 == 0 {
+    for idx in 0..2000 {
+        let inner = if idx % 10 == 0 {
             "<div class=\"card\"><span>a</span><div class=\"z\"></div><span>b</span></div>"
         } else {
             "<div class=\"card\"><span>a</span><span>b</span></div>"
@@ -223,12 +249,12 @@ fn large_page() -> String {
 /// Prints per-phase resolve timings (needs `--features pageframe-dom/log-phase-times`)
 /// for full non-incremental frames and for hover-only incremental frames.
 #[test]
-#[ignore]
+#[ignore = "manual benchmark"]
 fn resolve_phase_timings() {
     let html = large_page();
     let mut doc = make_doc(&html, false);
-    println!("nodes: {}", doc.tree().len());
-    println!("--- non-incremental frames");
+    print_line(&format!("nodes: {}", doc.tree().len()));
+    print_line("--- non-incremental frames");
     for _ in 0..5 {
         doc.resolve(0.0);
     }
@@ -244,12 +270,12 @@ fn resolve_phase_timings() {
         hy += node.final_layout().location.y;
         current = node.layout_parent.get();
     }
-    println!("--- incremental hover-only frames");
-    for i in 0..6 {
-        if i % 2 == 0 {
+    print_line("--- incremental hover-only frames");
+    for idx in 0..6 {
+        if idx % 2 == 0 {
             doc.set_hover_to(hx + 1.0, hy + 1.0);
         } else {
-            doc.set_hover_to(WIDTH as f32 - 1.0, HEIGHT as f32 - 1.0);
+            doc.set_hover_to(f32::from(WIDTH) - 1.0, f32::from(HEIGHT) - 1.0);
         }
         doc.resolve(0.0);
     }
@@ -260,10 +286,11 @@ fn resolve_phase_timings() {
 /// Hit-tests the viewport centre; hovers the first laid-out `<a>`.
 /// With `--features pageframe-dom/log-phase-times` it also prints per-phase frame timings.
 #[test]
-#[ignore]
+#[ignore = "manual benchmark"]
 fn external_page_timings() {
+    const HITS: u32 = 200;
     let Ok(path) = std::env::var("PAINT_TREE_BENCH_HTML") else {
-        eprintln!("PAINT_TREE_BENCH_HTML not set; skipping");
+        eprint_line("PAINT_TREE_BENCH_HTML not set; skipping");
         return;
     };
     let html = std::fs::read_to_string(path).unwrap();
@@ -273,12 +300,11 @@ fn external_page_timings() {
     let hoisted: usize = doc
         .tree()
         .iter()
-        .filter_map(|(_, n)| n.stacking_context.as_ref().map(|sc| sc.children.len()))
+        .filter_map(|(_, node)| node.stacking_context.as_ref().map(|sc| sc.children.len()))
         .sum();
-    println!("nodes: {nodes}, hoisted SC entries: {hoisted}");
+    print_line(&format!("nodes: {nodes}, hoisted SC entries: {hoisted}"));
 
-    let (hx, hy) = (WIDTH as f32 / 2.0, HEIGHT as f32 / 2.0);
-    const HITS: u32 = 200;
+    let (hx, hy) = (f32::from(WIDTH) / 2.0, f32::from(HEIGHT) / 2.0);
     let hit = time_median(50, || {
         for _ in 0..HITS {
             std::hint::black_box(doc.hit(hx, hy));
@@ -287,7 +313,15 @@ fn external_page_timings() {
 
     let mut scene = NullScenePainter;
     let render = time_median(20, || {
-        pageframe_paint::paint_scene(&mut scene, &mut doc, 1.0, WIDTH, HEIGHT, 0, 0);
+        pageframe_paint::paint_scene(
+            &mut scene,
+            &mut doc,
+            1.0,
+            u32::from(WIDTH),
+            u32::from(HEIGHT),
+            0,
+            0,
+        );
     });
 
     let anchor = doc
@@ -295,8 +329,8 @@ fn external_page_timings() {
         .unwrap()
         .into_iter()
         .find(|id| {
-            let l = doc.get_node(*id).unwrap().final_layout();
-            l.size.width > 0.0 && l.size.height > 0.0
+            let layout = doc.get_node(*id).unwrap().final_layout();
+            layout.size.width > 0.0 && layout.size.height > 0.0
         })
         .unwrap();
     let mut ax = 0.0;
@@ -309,37 +343,37 @@ fn external_page_timings() {
         current = node.layout_parent.get();
     }
     let mut on = false;
-    println!("--- incremental hover-only frames");
+    print_line("--- incremental hover-only frames");
     let hover_frame = time_median(20, || {
         on = !on;
         if on {
             doc.set_hover_to(ax + 1.0, ay + 1.0);
         } else {
-            doc.set_hover_to(WIDTH as f32 - 1.0, HEIGHT as f32 - 1.0);
+            doc.set_hover_to(f32::from(WIDTH) - 1.0, f32::from(HEIGHT) - 1.0);
         }
         doc.resolve(0.0);
     });
 
-    println!("--- non-incremental frames");
+    print_line("--- non-incremental frames");
     let mut doc = make_doc(&html, false);
     let full_frame = time_median(5, || {
         doc.set_hover_to(ax + 1.0, ay + 1.0);
         doc.resolve(0.0);
-        doc.set_hover_to(WIDTH as f32 - 1.0, HEIGHT as f32 - 1.0);
+        doc.set_hover_to(f32::from(WIDTH) - 1.0, f32::from(HEIGHT) - 1.0);
         doc.resolve(0.0);
     }) / 2;
 
-    println!(
+    print_line(&format!(
         "| external | {nodes} | {} | {} | {} | {} |",
         fmt(hit),
         fmt(render),
         fmt(hover_frame),
         fmt(full_frame)
-    );
+    ));
 }
 
 #[test]
-#[ignore]
+#[ignore = "manual benchmark"]
 fn paint_tree_timings() {
     let rows = [
         bench_page("realistic", &realistic_page()),
@@ -366,5 +400,5 @@ fn paint_tree_timings() {
         )
         .unwrap();
     }
-    println!("{out}");
+    print_line(&out);
 }

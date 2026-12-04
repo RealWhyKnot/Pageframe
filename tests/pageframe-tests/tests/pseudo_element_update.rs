@@ -37,7 +37,7 @@ fn after_pseudo_styles_after_hover(incremental: bool) -> (f32, f32) {
         HTML,
         DocumentConfig {
             viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             ..Default::default()
         },
     );
@@ -46,8 +46,8 @@ fn after_pseudo_styles_after_hover(incremental: bool) -> (f32, f32) {
 
     // Hover over the .arrow element and run the transition to completion
     doc.set_hover_to(50.0, 50.0);
-    for i in 0..=10 {
-        doc.resolve(i as f64 * 0.05);
+    for step in 0..=10 {
+        doc.resolve(f64::from(step) * 0.05);
     }
 
     let arrow_id = doc.query_selector(".arrow").unwrap().unwrap();
@@ -61,8 +61,8 @@ fn after_pseudo_styles_after_hover(incremental: bool) -> (f32, f32) {
         .primary_styles()
         .expect("::after node should have styles");
     let color_alpha = styles.clone_color().alpha;
-    let x = after.final_layout().location.x;
-    (color_alpha, x)
+    let pos_x = after.final_layout().location.x;
+    (color_alpha, pos_x)
 }
 
 #[test]

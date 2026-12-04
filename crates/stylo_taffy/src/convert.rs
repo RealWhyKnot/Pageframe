@@ -67,12 +67,12 @@ pub(crate) mod stylo {
 use crate::CopyStyleGetters;
 use stylo::Atom;
 use taffy::CompactLength;
-use taffy::style_helpers::*;
+use taffy::style_helpers::{TaffyAuto, TaffyFitContent, TaffyZero, length, percent};
 
 #[inline]
 #[cfg(any(feature = "flexbox", feature = "grid"))]
 pub(crate) fn saturating_i16(input: i32) -> i16 {
-    input.clamp(i16::MIN as i32, i16::MAX as i32) as i16
+    i16::try_from(input).unwrap_or(if input < 0 { i16::MIN } else { i16::MAX })
 }
 
 #[inline]
@@ -80,15 +80,17 @@ pub(crate) fn saturating_i16(input: i32) -> i16 {
 /// Clamps unsigned counts to the nonnegative i16 range.
 pub(crate) fn saturating_u16<T: Ord + From<u16> + TryInto<i32>>(input: T) -> u16 {
     let input = input.max(u16::MIN.into()).try_into().unwrap_or(i32::MAX);
-    saturating_i16(input) as u16
+    u16::try_from(saturating_i16(input)).unwrap_or(0)
 }
 
 #[inline]
+#[must_use]
 pub fn length_percentage(val: &stylo::LengthPercentage) -> taffy::LengthPercentage {
     match val.unpack() {
         stylo::UnpackedLengthPercentage::Calc(calc_ptr) => {
-            let val =
-                CompactLength::calc(calc_ptr as *const stylo::CalcLengthPercentage as *const ());
+            let val = CompactLength::calc(
+                std::ptr::from_ref::<stylo::CalcLengthPercentage>(calc_ptr).cast::<()>(),
+            );
             // SAFETY: calc is a valid value for LengthPercentage
             unsafe { taffy::LengthPercentage::from_raw(val) }
         }
@@ -98,6 +100,7 @@ pub fn length_percentage(val: &stylo::LengthPercentage) -> taffy::LengthPercenta
 }
 
 #[inline]
+#[must_use]
 pub fn dimension(val: &stylo::Size) -> taffy::Dimension {
     match val {
         stylo::Size::LengthPercentage(val) => length_percentage(&val.0).into(),
@@ -114,71 +117,77 @@ pub fn dimension(val: &stylo::Size) -> taffy::Dimension {
                 taffy::Dimension::fit_content_percent(percentage.0)
             }
             stylo::UnpackedLengthPercentage::Calc(calc_ptr) => taffy::Dimension::fit_content_calc(
-                calc_ptr as *const stylo::CalcLengthPercentage as *const (),
+                std::ptr::from_ref::<stylo::CalcLengthPercentage>(calc_ptr).cast::<()>(),
             ),
         },
 
-        stylo::Size::Stretch => taffy::Dimension::stretch(),
-        stylo::Size::WebkitFillAvailable => taffy::Dimension::stretch(),
+        stylo::Size::Stretch | stylo::Size::WebkitFillAvailable => taffy::Dimension::stretch(),
 
         // Anchor positioning will be flagged off for time being
-        stylo::Size::AnchorSizeFunction(_) => unreachable!(),
-        stylo::Size::AnchorContainingCalcFunction(_) => unreachable!(),
+        stylo::Size::AnchorSizeFunction(_) | stylo::Size::AnchorContainingCalcFunction(_) => {
+            unreachable!()
+        }
     }
 }
 
 #[inline]
+#[must_use]
 pub fn min_size(val: &stylo::Size) -> taffy::LengthPercentageAuto {
     match val {
         stylo::Size::LengthPercentage(val) => length_percentage(&val.0).into(),
-        stylo::Size::Auto => taffy::LengthPercentageAuto::AUTO,
 
         // Sizing keywords are not supported for min/max size properties in Taffy
-        stylo::Size::MaxContent => taffy::LengthPercentageAuto::AUTO,
-        stylo::Size::MinContent => taffy::LengthPercentageAuto::AUTO,
-        stylo::Size::FitContent => taffy::LengthPercentageAuto::AUTO,
-        stylo::Size::FitContentFunction(_) => taffy::LengthPercentageAuto::AUTO,
-        stylo::Size::Stretch => taffy::LengthPercentageAuto::AUTO,
-        stylo::Size::WebkitFillAvailable => taffy::LengthPercentageAuto::AUTO,
+        stylo::Size::Auto
+        | stylo::Size::MaxContent
+        | stylo::Size::MinContent
+        | stylo::Size::FitContent
+        | stylo::Size::FitContentFunction(_)
+        | stylo::Size::Stretch
+        | stylo::Size::WebkitFillAvailable => taffy::LengthPercentageAuto::AUTO,
 
         // Anchor positioning will be flagged off for time being
-        stylo::Size::AnchorSizeFunction(_) => unreachable!(),
-        stylo::Size::AnchorContainingCalcFunction(_) => unreachable!(),
+        stylo::Size::AnchorSizeFunction(_) | stylo::Size::AnchorContainingCalcFunction(_) => {
+            unreachable!()
+        }
     }
 }
 
 #[inline]
+#[must_use]
 pub fn max_size(val: &stylo::MaxSize) -> taffy::LengthPercentageAuto {
     match val {
         stylo::MaxSize::LengthPercentage(val) => length_percentage(&val.0).into(),
-        stylo::MaxSize::None => taffy::LengthPercentageAuto::AUTO,
 
         // Sizing keywords are not supported for min/max size properties in Taffy
-        stylo::MaxSize::MaxContent => taffy::LengthPercentageAuto::AUTO,
-        stylo::MaxSize::MinContent => taffy::LengthPercentageAuto::AUTO,
-        stylo::MaxSize::FitContent => taffy::LengthPercentageAuto::AUTO,
-        stylo::MaxSize::FitContentFunction(_) => taffy::LengthPercentageAuto::AUTO,
-        stylo::MaxSize::Stretch => taffy::LengthPercentageAuto::AUTO,
-        stylo::MaxSize::WebkitFillAvailable => taffy::LengthPercentageAuto::AUTO,
+        stylo::MaxSize::None
+        | stylo::MaxSize::MaxContent
+        | stylo::MaxSize::MinContent
+        | stylo::MaxSize::FitContent
+        | stylo::MaxSize::FitContentFunction(_)
+        | stylo::MaxSize::Stretch
+        | stylo::MaxSize::WebkitFillAvailable => taffy::LengthPercentageAuto::AUTO,
 
         // Anchor positioning will be flagged off for time being
-        stylo::MaxSize::AnchorSizeFunction(_) => unreachable!(),
-        stylo::MaxSize::AnchorContainingCalcFunction(_) => unreachable!(),
+        stylo::MaxSize::AnchorSizeFunction(_) | stylo::MaxSize::AnchorContainingCalcFunction(_) => {
+            unreachable!()
+        }
     }
 }
 
 #[inline]
+#[must_use]
 pub fn margin(val: &stylo::MarginVal) -> taffy::LengthPercentageAuto {
     match val {
         stylo::MarginVal::Auto => taffy::LengthPercentageAuto::AUTO,
         stylo::MarginVal::LengthPercentage(val) => length_percentage(val).into(),
 
         // Anchor positioning will be flagged off for time being
-        stylo::MarginVal::AnchorSizeFunction(_) => unreachable!(),
-        stylo::MarginVal::AnchorContainingCalcFunction(_) => unreachable!(),
+        stylo::MarginVal::AnchorSizeFunction(_)
+        | stylo::MarginVal::AnchorContainingCalcFunction(_) => unreachable!(),
     }
 }
 
+#[must_use]
 pub fn layout_unit_px(px: f32, scale: f32) -> f32 {
     if !px.is_finite() || !scale.is_finite() || scale <= 0.0 {
         return px;
@@ -193,6 +202,7 @@ pub fn layout_unit_px(px: f32, scale: f32) -> f32 {
 }
 
 pub trait InLayoutUnits: Sized {
+    #[must_use]
     fn in_layout_units(self, scale: f32) -> Self;
 }
 
@@ -229,6 +239,7 @@ impl InLayoutUnits for taffy::Dimension {
     }
 }
 
+#[must_use]
 pub fn device_border_px(px: f32, scale: f32) -> f32 {
     if px <= 0.0 || !scale.is_finite() || scale <= 0.0 {
         return px;
@@ -237,6 +248,7 @@ pub fn device_border_px(px: f32, scale: f32) -> f32 {
 }
 
 #[inline]
+#[must_use]
 pub fn border(
     width: &stylo::BorderSideWidth,
     style: stylo::BorderStyle,
@@ -248,28 +260,32 @@ pub fn border(
     taffy::style_helpers::length(device_border_px(width.0.to_f32_px(), scale))
 }
 
+#[must_use]
 pub fn is_table_cell(style: &stylo::ComputedValues) -> bool {
     style.clone_display().inside() == stylo::DisplayInside::TableCell
 }
 
+#[must_use]
 pub fn is_collapsed_cell(style: &stylo::ComputedValues) -> bool {
     is_table_cell(style) && style.clone_border_collapse() == stylo::BorderCollapse::Collapse
 }
 
 #[inline]
+#[must_use]
 pub fn inset(val: &stylo::InsetVal) -> taffy::LengthPercentageAuto {
     match val {
         stylo::InsetVal::Auto => taffy::LengthPercentageAuto::AUTO,
         stylo::InsetVal::LengthPercentage(val) => length_percentage(val).into(),
 
         // Anchor positioning will be flagged off for time being
-        stylo::InsetVal::AnchorSizeFunction(_) => unreachable!(),
-        stylo::InsetVal::AnchorFunction(_) => unreachable!(),
-        stylo::InsetVal::AnchorContainingCalcFunction(_) => unreachable!(),
+        stylo::InsetVal::AnchorSizeFunction(_)
+        | stylo::InsetVal::AnchorFunction(_)
+        | stylo::InsetVal::AnchorContainingCalcFunction(_) => unreachable!(),
     }
 }
 
 #[inline]
+#[must_use]
 pub fn button_input_display(input: stylo::Display) -> stylo::Display {
     match input.outside() {
         stylo::DisplayOutside::None => input,
@@ -279,16 +295,19 @@ pub fn button_input_display(input: stylo::Display) -> stylo::Display {
 }
 
 #[inline]
+#[must_use]
 pub fn is_block(input: stylo::Display) -> bool {
     self::display(input) == taffy::Display::Block
 }
 
 #[inline]
+#[must_use]
 pub fn is_table(input: stylo::Display) -> bool {
     matches!(input.inside(), stylo::DisplayInside::Table)
 }
 
 #[inline]
+#[must_use]
 pub fn display(input: stylo::Display) -> taffy::Display {
     let mut display = match input.inside() {
         stylo::DisplayInside::None => taffy::Display::None,
@@ -318,16 +337,17 @@ pub fn display(input: stylo::Display) -> taffy::Display {
         stylo::DisplayOutside::None => display = taffy::Display::None,
 
         // TODO: Support flow and table layout
-        stylo::DisplayOutside::Inline => {}
-        stylo::DisplayOutside::Block => {}
-        stylo::DisplayOutside::TableCaption => {}
-        stylo::DisplayOutside::InternalTable => {}
-    };
+        stylo::DisplayOutside::Inline
+        | stylo::DisplayOutside::Block
+        | stylo::DisplayOutside::TableCaption
+        | stylo::DisplayOutside::InternalTable => {}
+    }
 
     display
 }
 
 #[inline]
+#[must_use]
 pub fn box_generation_mode(input: stylo::Display) -> taffy::BoxGenerationMode {
     match input.inside() {
         stylo::DisplayInside::None => taffy::BoxGenerationMode::None,
@@ -337,6 +357,7 @@ pub fn box_generation_mode(input: stylo::Display) -> taffy::BoxGenerationMode {
 }
 
 #[inline]
+#[must_use]
 pub fn box_sizing(input: stylo::BoxSizing) -> taffy::BoxSizing {
     match input {
         stylo::BoxSizing::BorderBox => taffy::BoxSizing::BorderBox,
@@ -344,16 +365,20 @@ pub fn box_sizing(input: stylo::BoxSizing) -> taffy::BoxSizing {
     }
 }
 
-/// Convert the inset properties to a Taffy `Rect`. Insets have no effect on
-/// `position: static` boxes, so they are reported as `auto` in that case.
-#[inline]
 /// Resolve a `calc()` length-percentage (as stored in a [`taffy::LengthPercentage`] created by
-/// [`length_percentage`]) against `parent_size`
+/// [`length_percentage`]) against `parent_size`.
+#[inline]
+#[must_use]
 pub fn resolve_calc_value(calc_ptr: *const (), parent_size: f32) -> f32 {
-    let calc = unsafe { &*(calc_ptr as *const stylo::CalcLengthPercentage) };
+    // SAFETY: `calc_ptr` is produced from a `&stylo::CalcLengthPercentage` reference in
+    // `length_percentage` or `dimension`, which remains alive for the duration of layout.
+    let calc = unsafe { &*calc_ptr.cast::<stylo::CalcLengthPercentage>() };
     calc.resolve(stylo::CSSPixelLength::new(parent_size)).px()
 }
 
+/// Convert the inset properties to a Taffy `Rect`. Insets have no effect on
+/// `position: static` boxes, so they are reported as `auto` in that case.
+#[must_use]
 pub fn inset_rect(style: &stylo::ComputedValues) -> taffy::Rect<taffy::LengthPercentageAuto> {
     if style.get_box().position == stylo::Position::Static {
         return taffy::Rect::auto();
@@ -367,6 +392,7 @@ pub fn inset_rect(style: &stylo::ComputedValues) -> taffy::Rect<taffy::LengthPer
     }
 }
 
+#[must_use]
 pub fn position(input: stylo::Position) -> taffy::Position {
     match input {
         stylo::Position::Static => taffy::Position::Static,
@@ -381,6 +407,7 @@ pub fn position(input: stylo::Position) -> taffy::Position {
 /// `position: absolute`) descendants, independently of its `position` value.
 ///
 /// <https://developer.mozilla.org/en-US/docs/Web/CSS/CSS_positioned_layout/Containing_block#identifying_the_containing_block>
+#[must_use]
 pub fn establishes_fixed_containing_block(style: &stylo::ComputedValues) -> bool {
     use style::values::computed::{Perspective, Rotate, Scale, Translate};
     use style::values::specified::box_::{Contain, ContainerType, WillChangeBits};
@@ -423,6 +450,7 @@ pub fn establishes_fixed_containing_block(style: &stylo::ComputedValues) -> bool
 /// when it is not positioned (e.g. `will-change: position`).
 ///
 /// <https://drafts.csswg.org/css-will-change/#will-change>
+#[must_use]
 pub fn establishes_absolute_containing_block(style: &stylo::ComputedValues) -> bool {
     use style::values::specified::box_::WillChangeBits;
 
@@ -438,6 +466,7 @@ pub fn establishes_absolute_containing_block(style: &stylo::ComputedValues) -> b
 /// Positioned (non-`static`) elements are containing blocks for `absolute` boxes; elements that
 /// establish a fixed containing block (transforms, filters, `will-change`, `contain`, ...) are
 /// containing blocks for both `absolute` and `fixed` boxes.
+#[must_use]
 pub fn containing_block_claims(style: &stylo::ComputedValues) -> taffy::ContainingBlockClaims {
     let is_positioned = style.get_box().position != stylo::Position::Static;
     let fixed = establishes_fixed_containing_block(style);
@@ -449,6 +478,7 @@ pub fn containing_block_claims(style: &stylo::ComputedValues) -> taffy::Containi
 
 /// [`containing_block_claims`] for a non-atomic inline box, to which transforms and containment
 /// do not apply.
+#[must_use]
 pub fn inline_containing_block_claims(
     style: &stylo::ComputedValues,
 ) -> taffy::ContainingBlockClaims {
@@ -471,18 +501,19 @@ pub fn inline_containing_block_claims(
 }
 
 #[inline]
+#[must_use]
 pub fn overflow(input: stylo::Overflow) -> taffy::Overflow {
     match input {
         stylo::Overflow::Visible => taffy::Overflow::Visible,
         stylo::Overflow::Clip => taffy::Overflow::Clip,
         stylo::Overflow::Hidden => taffy::Overflow::Hidden,
-        stylo::Overflow::Scroll => taffy::Overflow::Scroll,
         // TODO: Support Overflow::Auto in Taffy
-        stylo::Overflow::Auto => taffy::Overflow::Scroll,
+        stylo::Overflow::Scroll | stylo::Overflow::Auto => taffy::Overflow::Scroll,
     }
 }
 
 #[inline]
+#[must_use]
 pub fn contain(input: stylo::Contain, display: stylo::Display) -> taffy::Contain {
     // Layout and paint containment do not apply to non-atomic inline-level boxes
     // (https://drafts.csswg.org/css-contain-1/#containment-layout)
@@ -502,6 +533,7 @@ pub fn contain(input: stylo::Contain, display: stylo::Display) -> taffy::Contain
 }
 
 #[inline]
+#[must_use]
 pub fn direction(input: stylo::Direction) -> taffy::Direction {
     match input {
         stylo::Direction::Ltr => taffy::Direction::Ltr,
@@ -510,6 +542,7 @@ pub fn direction(input: stylo::Direction) -> taffy::Direction {
 }
 
 #[inline]
+#[must_use]
 pub fn aspect_ratio(input: stylo::AspectRatio) -> Option<f32> {
     match input.ratio {
         // A degenerate ratio (either side zero) behaves as `auto`:
@@ -525,18 +558,21 @@ pub fn aspect_ratio(input: stylo::AspectRatio) -> Option<f32> {
 /// keywords default to `safe` overflow alignment, only opted out of by an explicit `unsafe`
 /// (<https://github.com/w3c/csswg-drafts/issues/10154>).
 #[inline]
+#[must_use]
 pub fn content_alignment(
     input: stylo::ContentDistribution,
     display: stylo::Display,
 ) -> taffy::AlignContent {
     let primary = input.primary();
     let mut align = match primary.value() {
-        stylo::AlignFlags::NORMAL => return taffy::AlignContent::NORMAL,
-        stylo::AlignFlags::AUTO => return taffy::AlignContent::NORMAL,
-        stylo::AlignFlags::START => taffy::AlignContent::START,
-        stylo::AlignFlags::END => taffy::AlignContent::END,
-        stylo::AlignFlags::LEFT => taffy::AlignContent::START,
-        stylo::AlignFlags::RIGHT => taffy::AlignContent::END,
+        // Baseline content-alignment is not supported: it falls back to start/end
+        // (<https://www.w3.org/TR/css-align-3/#baseline-align-self>)
+        stylo::AlignFlags::START | stylo::AlignFlags::LEFT | stylo::AlignFlags::BASELINE => {
+            taffy::AlignContent::START
+        }
+        stylo::AlignFlags::END | stylo::AlignFlags::RIGHT | stylo::AlignFlags::LAST_BASELINE => {
+            taffy::AlignContent::END
+        }
         stylo::AlignFlags::FLEX_START => taffy::AlignContent::FLEX_START,
         stylo::AlignFlags::STRETCH => taffy::AlignContent::STRETCH,
         stylo::AlignFlags::FLEX_END => taffy::AlignContent::FLEX_END,
@@ -544,11 +580,7 @@ pub fn content_alignment(
         stylo::AlignFlags::SPACE_BETWEEN => taffy::AlignContent::SPACE_BETWEEN,
         stylo::AlignFlags::SPACE_AROUND => taffy::AlignContent::SPACE_AROUND,
         stylo::AlignFlags::SPACE_EVENLY => taffy::AlignContent::SPACE_EVENLY,
-        // Baseline content-alignment is not supported: it falls back to start/end
-        // (<https://www.w3.org/TR/css-align-3/#baseline-align-self>)
-        stylo::AlignFlags::BASELINE => taffy::AlignContent::START,
-        stylo::AlignFlags::LAST_BASELINE => taffy::AlignContent::END,
-        // Should never be hit. But no real reason to panic here.
+        // NORMAL, AUTO, or any unrecognized flag.
         _ => return taffy::AlignContent::NORMAL,
     };
     let is_block_container = matches!(
@@ -572,6 +604,7 @@ pub fn content_alignment(
 /// to the table's row layout.
 #[cfg(feature = "block")]
 #[inline]
+#[must_use]
 pub fn table_cell_vertical_align(style: &stylo::ComputedValues) -> Option<taffy::AlignContent> {
     let box_styles = style.get_box();
     let mut align = match (
@@ -595,6 +628,7 @@ pub fn table_cell_vertical_align(style: &stylo::ComputedValues) -> Option<taffy:
 /// container's flex main axis and text direction. `left`/`right` behave as `start` when the
 /// main axis is not the inline axis (<https://www.w3.org/TR/css-align-3/#positional-values>).
 #[inline]
+#[must_use]
 pub fn justify_content(
     input: stylo::ContentDistribution,
     flex_direction: stylo::FlexDirection,
@@ -612,6 +646,7 @@ pub fn justify_content(
 /// Convert `justify-content`. `left_is_end` is how the physical `left` keyword resolves when the
 /// main axis is parallel to the left/right axis; `None` makes `left`/`right` behave as `start`.
 #[inline]
+#[must_use]
 pub fn justify_content_in(
     input: stylo::ContentDistribution,
     left_is_end: Option<bool>,
@@ -642,9 +677,9 @@ pub fn justify_content_in(
 /// `*-items` value). `normal` maps to Taffy's `NORMAL` keyword, which Taffy resolves according
 /// to the layout mode of the box being aligned.
 #[inline]
+#[must_use]
 pub fn item_alignment(input: stylo::AlignFlags, is_horiz_rtl: bool) -> Option<taffy::AlignItems> {
     let mut align = match input.value() {
-        stylo::AlignFlags::AUTO => return None,
         stylo::AlignFlags::NORMAL => return Some(taffy::AlignItems::NORMAL),
         stylo::AlignFlags::STRETCH => taffy::AlignItems::STRETCH,
         stylo::AlignFlags::FLEX_START => taffy::AlignItems::FLEX_START,
@@ -652,17 +687,26 @@ pub fn item_alignment(input: stylo::AlignFlags, is_horiz_rtl: bool) -> Option<ta
         stylo::AlignFlags::SELF_START => taffy::AlignItems::SELF_START,
         stylo::AlignFlags::SELF_END => taffy::AlignItems::SELF_END,
         stylo::AlignFlags::START => taffy::AlignItems::START,
-        stylo::AlignFlags::END => taffy::AlignItems::END,
-        stylo::AlignFlags::LEFT if is_horiz_rtl => taffy::AlignItems::END,
-        stylo::AlignFlags::LEFT => taffy::AlignItems::START,
-        stylo::AlignFlags::RIGHT if is_horiz_rtl => taffy::AlignItems::START,
-        stylo::AlignFlags::RIGHT => taffy::AlignItems::END,
-        stylo::AlignFlags::CENTER => taffy::AlignItems::CENTER,
-        stylo::AlignFlags::BASELINE => taffy::AlignItems::BASELINE,
         // Taffy does not support last-baseline alignment, so map it to its
         // fallback alignment of `self-end` (https://www.w3.org/TR/css-align-3/#baseline-values)
-        stylo::AlignFlags::LAST_BASELINE => taffy::AlignItems::END,
-        // Should never be hit. But no real reason to panic here.
+        stylo::AlignFlags::END | stylo::AlignFlags::LAST_BASELINE => taffy::AlignItems::END,
+        stylo::AlignFlags::LEFT => {
+            if is_horiz_rtl {
+                taffy::AlignItems::END
+            } else {
+                taffy::AlignItems::START
+            }
+        }
+        stylo::AlignFlags::RIGHT => {
+            if is_horiz_rtl {
+                taffy::AlignItems::START
+            } else {
+                taffy::AlignItems::END
+            }
+        }
+        stylo::AlignFlags::CENTER => taffy::AlignItems::CENTER,
+        stylo::AlignFlags::BASELINE => taffy::AlignItems::BASELINE,
+        // AUTO or any unrecognized flag.
         _ => return None,
     };
     if input.flags().contains(stylo::AlignFlags::SAFE) {
@@ -676,28 +720,35 @@ pub fn item_alignment(input: stylo::AlignFlags, is_horiz_rtl: bool) -> Option<ta
 /// Convert the `align-self`/`justify-self` value of an absolutely positioned box. This only
 /// differs from [`item_alignment`] in its handling of the physical `left`/`right` keywords.
 ///
-/// `is_inline_axis` is whether the property aligns the box in its inline (horizontal) axis.
-/// The physical `left`/`right` keywords behave as `start` in the block axis.
-///
-/// `is_item_rtl` is whether the box's own `direction` is `rtl`. Taffy resolves alignment
+/// `inline_item_rtl` is `None` when the property aligns the box in its block axis (where physical
+/// `left`/`right` keywords behave as `start`), and `Some(is_item_rtl)` when aligning in the
+/// inline axis, indicating whether the box's own `direction` is `rtl`. Taffy resolves alignment
 /// relative to the *containing block's* direction, which is not known here, so the physical
 /// `left`/`right` keywords are expressed in terms of the box's own direction as
 /// `self-start`/`self-end` (which Taffy resolves against the containing block's direction).
 #[inline]
+#[must_use]
 pub fn oof_item_alignment(
     input: stylo::AlignFlags,
-    is_inline_axis: bool,
-    is_item_rtl: bool,
+    inline_item_rtl: Option<bool>,
 ) -> Option<taffy::AlignItems> {
-    let mut align = match input.value() {
-        stylo::AlignFlags::LEFT | stylo::AlignFlags::RIGHT if !is_inline_axis => {
-            taffy::AlignItems::START
+    let mut align = match (input.value(), inline_item_rtl) {
+        (stylo::AlignFlags::LEFT | stylo::AlignFlags::RIGHT, None) => taffy::AlignItems::START,
+        (stylo::AlignFlags::LEFT, Some(is_item_rtl)) => {
+            if is_item_rtl {
+                taffy::AlignItems::SELF_END
+            } else {
+                taffy::AlignItems::SELF_START
+            }
         }
-        stylo::AlignFlags::LEFT if is_item_rtl => taffy::AlignItems::SELF_END,
-        stylo::AlignFlags::LEFT => taffy::AlignItems::SELF_START,
-        stylo::AlignFlags::RIGHT if is_item_rtl => taffy::AlignItems::SELF_START,
-        stylo::AlignFlags::RIGHT => taffy::AlignItems::SELF_END,
-        _ => return item_alignment(input, is_item_rtl),
+        (stylo::AlignFlags::RIGHT, Some(is_item_rtl)) => {
+            if is_item_rtl {
+                taffy::AlignItems::SELF_START
+            } else {
+                taffy::AlignItems::SELF_END
+            }
+        }
+        _ => return item_alignment(input, false),
     };
     if input.flags().contains(stylo::AlignFlags::SAFE) {
         align.safety = taffy::AlignmentSafety::Safe;
@@ -710,11 +761,13 @@ pub fn oof_item_alignment(
 /// Convert a container's `align-items`/`justify-items`. `auto` is not a valid value of these
 /// properties, so it is treated as `normal`.
 #[inline]
+#[must_use]
 pub fn default_item_alignment(input: stylo::AlignFlags, is_horiz_rtl: bool) -> taffy::AlignItems {
     item_alignment(input, is_horiz_rtl).unwrap_or(taffy::AlignItems::NORMAL)
 }
 
 #[inline]
+#[must_use]
 pub fn gap(input: &stylo::Gap) -> taffy::LengthPercentage {
     match input {
         // For Flexbox and CSS Grid the "normal" value is 0px. This may need to be updated
@@ -737,6 +790,7 @@ pub(crate) fn text_align(input: stylo::TextAlign) -> taffy::TextAlign {
 
 #[inline]
 #[cfg(feature = "flexbox")]
+#[must_use]
 pub fn flex_basis(input: &stylo::FlexBasis) -> taffy::Dimension {
     match input {
         stylo::FlexBasis::Content => taffy::Dimension::content(),
@@ -746,6 +800,7 @@ pub fn flex_basis(input: &stylo::FlexBasis) -> taffy::Dimension {
 
 #[inline]
 #[cfg(feature = "flexbox")]
+#[must_use]
 pub fn flex_direction(input: stylo::FlexDirection) -> taffy::FlexDirection {
     match input {
         stylo::FlexDirection::Row => taffy::FlexDirection::Row,
@@ -757,6 +812,7 @@ pub fn flex_direction(input: stylo::FlexDirection) -> taffy::FlexDirection {
 
 #[inline]
 #[cfg(feature = "flexbox")]
+#[must_use]
 pub fn flex_wrap(input: stylo::FlexWrap) -> taffy::FlexWrap {
     if input.contains(stylo::FlexWrap::BALANCE) {
         if input.contains(stylo::FlexWrap::WRAP_REVERSE) {
@@ -775,34 +831,31 @@ pub fn flex_wrap(input: stylo::FlexWrap) -> taffy::FlexWrap {
 
 #[inline]
 #[cfg(feature = "flexbox")]
+#[must_use]
 pub fn flex_line_count(input: i32) -> u16 {
     saturating_u16(input).max(1)
 }
 
 #[inline]
 #[cfg(feature = "floats")]
+#[must_use]
 pub fn float(input: stylo::Float) -> taffy::Float {
     match input {
-        stylo::Float::Left => taffy::Float::Left,
-        stylo::Float::Right => taffy::Float::Right,
+        stylo::Float::Left | stylo::Float::InlineStart => taffy::Float::Left,
+        stylo::Float::Right | stylo::Float::InlineEnd => taffy::Float::Right,
         stylo::Float::None => taffy::Float::None,
-
-        stylo::Float::InlineStart => taffy::Float::Left,
-        stylo::Float::InlineEnd => taffy::Float::Right,
     }
 }
 
 #[inline]
 #[cfg(feature = "floats")]
+#[must_use]
 pub fn clear(input: stylo::Clear) -> taffy::Clear {
     match input {
-        stylo::Clear::Left => taffy::Clear::Left,
-        stylo::Clear::Right => taffy::Clear::Right,
+        stylo::Clear::Left | stylo::Clear::InlineStart => taffy::Clear::Left,
+        stylo::Clear::Right | stylo::Clear::InlineEnd => taffy::Clear::Right,
         stylo::Clear::Both => taffy::Clear::Both,
         stylo::Clear::None => taffy::Clear::None,
-
-        stylo::Clear::InlineStart => taffy::Clear::Left,
-        stylo::Clear::InlineEnd => taffy::Clear::Right,
     }
 }
 
@@ -811,6 +864,7 @@ pub fn clear(input: stylo::Clear) -> taffy::Clear {
 
 #[inline]
 #[cfg(feature = "grid")]
+#[must_use]
 pub fn grid_auto_flow(input: stylo::GridAutoFlow) -> taffy::GridAutoFlow {
     let is_row = input.contains(stylo::GridAutoFlow::ROW);
     let is_dense = input.contains(stylo::GridAutoFlow::DENSE);
@@ -825,14 +879,15 @@ pub fn grid_auto_flow(input: stylo::GridAutoFlow) -> taffy::GridAutoFlow {
 
 #[inline]
 #[cfg(feature = "grid")]
+#[must_use]
 pub fn grid_line(input: &stylo::GridLine) -> taffy::GridPlacement<Atom> {
     if input.is_auto() {
         taffy::GridPlacement::Auto
     } else if input.is_span {
-        if input.ident.0 != stylo::atom!("") {
-            taffy::GridPlacement::NamedSpan(input.ident.0.clone(), saturating_u16(input.line_num))
-        } else {
+        if input.ident.0 == stylo::atom!("") {
             taffy::GridPlacement::Span(saturating_u16(input.line_num))
+        } else {
+            taffy::GridPlacement::NamedSpan(input.ident.0.clone(), saturating_u16(input.line_num))
         }
     } else if input.ident.0 != stylo::atom!("") {
         taffy::GridPlacement::NamedLine(input.ident.0.clone(), saturating_i16(input.line_num))
@@ -845,12 +900,15 @@ pub fn grid_line(input: &stylo::GridLine) -> taffy::GridPlacement<Atom> {
 
 #[inline]
 #[cfg(feature = "grid")]
+#[must_use]
 pub fn grid_template_tracks(
     input: &stylo::GridTemplateComponent,
     scale: f32,
 ) -> Vec<taffy::GridTemplateComponent<Atom>> {
     match input {
-        stylo::GenericGridTemplateComponent::None => Vec::new(),
+        // TODO: Implement subgrid
+        stylo::GenericGridTemplateComponent::None
+        | stylo::GenericGridTemplateComponent::Subgrid(_) => Vec::new(),
         stylo::GenericGridTemplateComponent::TrackList(list) => list
             .values
             .iter()
@@ -880,30 +938,28 @@ pub fn grid_template_tracks(
                 }
             })
             .collect(),
-
-        // TODO: Implement subgrid
-        stylo::GenericGridTemplateComponent::Subgrid(_) => Vec::new(),
     }
 }
 
 #[inline]
 #[cfg(feature = "grid")]
+#[must_use]
 pub fn grid_template_line_names(
     input: &stylo::GridTemplateComponent,
 ) -> Option<crate::wrapper::StyloLineNameIter<'_>> {
     match input {
-        stylo::GenericGridTemplateComponent::None => None,
+        // TODO: Implement subgrid
+        stylo::GenericGridTemplateComponent::None
+        | stylo::GenericGridTemplateComponent::Subgrid(_) => None,
         stylo::GenericGridTemplateComponent::TrackList(list) => {
             Some(crate::wrapper::StyloLineNameIter::new(&list.line_names))
         }
-
-        // TODO: Implement subgrid
-        stylo::GenericGridTemplateComponent::Subgrid(_) => None,
     }
 }
 
 #[inline]
 #[cfg(feature = "grid")]
+#[must_use]
 pub fn grid_template_area(input: &stylo::NamedArea) -> taffy::GridTemplateArea<Atom> {
     taffy::GridTemplateArea {
         name: input.name.clone(),
@@ -934,6 +990,7 @@ fn grid_template_areas(input: &stylo::GridTemplateAreas) -> Option<taffy::GridTe
 
 #[inline]
 #[cfg(feature = "grid")]
+#[must_use]
 pub fn grid_auto_tracks(
     input: &stylo::ImplicitGridTracks,
     scale: f32,
@@ -943,6 +1000,7 @@ pub fn grid_auto_tracks(
 
 #[inline]
 #[cfg(feature = "grid")]
+#[must_use]
 pub fn track_repeat(input: stylo::RepeatCount<i32>) -> taffy::RepetitionCount {
     match input {
         stylo::RepeatCount::Number(val) => taffy::RepetitionCount::Count(saturating_u16(val)),
@@ -953,6 +1011,7 @@ pub fn track_repeat(input: stylo::RepeatCount<i32>) -> taffy::RepetitionCount {
 
 #[inline]
 #[cfg(feature = "grid")]
+#[must_use]
 pub fn track_size(
     input: &stylo::TrackSize<stylo::LengthPercentage>,
     scale: f32,
@@ -976,10 +1035,10 @@ pub fn track_size(
                 ),
 
                 // Are these valid? Taffy doesn't support this in any case
-                stylo::TrackBreadth::Flex(_) => unreachable!(),
-                stylo::TrackBreadth::Auto => unreachable!(),
-                stylo::TrackBreadth::MinContent => unreachable!(),
-                stylo::TrackBreadth::MaxContent => unreachable!(),
+                stylo::TrackBreadth::Flex(_)
+                | stylo::TrackBreadth::Auto
+                | stylo::TrackBreadth::MinContent
+                | stylo::TrackBreadth::MaxContent => unreachable!(),
             },
         },
     }
@@ -987,6 +1046,7 @@ pub fn track_size(
 
 #[inline]
 #[cfg(feature = "grid")]
+#[must_use]
 pub fn min_track(
     input: &stylo::TrackBreadth<stylo::LengthPercentage>,
     scale: f32,
@@ -996,8 +1056,9 @@ pub fn min_track(
         stylo::TrackBreadth::Breadth(lp) => {
             taffy::MinTrackSizingFunction::from(length_percentage(lp).in_layout_units(scale))
         }
-        stylo::TrackBreadth::Flex(_) => taffy::MinTrackSizingFunction::AUTO,
-        stylo::TrackBreadth::Auto => taffy::MinTrackSizingFunction::AUTO,
+        stylo::TrackBreadth::Flex(_) | stylo::TrackBreadth::Auto => {
+            taffy::MinTrackSizingFunction::AUTO
+        }
         stylo::TrackBreadth::MinContent => taffy::MinTrackSizingFunction::MIN_CONTENT,
         stylo::TrackBreadth::MaxContent => taffy::MinTrackSizingFunction::MAX_CONTENT,
     }
@@ -1005,6 +1066,7 @@ pub fn min_track(
 
 #[inline]
 #[cfg(feature = "grid")]
+#[must_use]
 pub fn max_track(
     input: &stylo::TrackBreadth<stylo::LengthPercentage>,
     scale: f32,
@@ -1025,6 +1087,7 @@ pub fn max_track(
 /// Eagerly convert an entire [`stylo::ComputedValues`] into a [`taffy::Style`]
 /// Convert a stylo style into a concrete [`taffy::Style`] expressed in the axes of `layout_wm`, the
 /// writing mode of the algorithm laying the box out (see [`crate::writing_mode`]).
+#[must_use]
 pub fn to_taffy_style_in(
     style: &stylo::ComputedValues,
     layout_wm: stylo::WritingMode,
@@ -1036,12 +1099,135 @@ pub fn to_taffy_style_in(
     taffy_style
 }
 
+fn style_size(style: &stylo::ComputedValues, scale: f32) -> taffy::Size<taffy::Dimension> {
+    let pos = style.get_position();
+    crate::gutter::shrink_size(
+        taffy::Size {
+            width: self::dimension(&pos.width),
+            height: self::dimension(&pos.height),
+        }
+        .map(|value| value.in_layout_units(scale)),
+        style,
+        scale,
+    )
+}
+
+fn style_min_size(
+    style: &stylo::ComputedValues,
+    scale: f32,
+) -> taffy::Size<taffy::LengthPercentageAuto> {
+    let pos = style.get_position();
+    crate::gutter::shrink_bounds(
+        taffy::Size {
+            width: self::min_size(&pos.min_width),
+            height: self::min_size(&pos.min_height),
+        }
+        .map(|value| value.in_layout_units(scale)),
+        style,
+        scale,
+    )
+}
+
+fn style_max_size(
+    style: &stylo::ComputedValues,
+    scale: f32,
+) -> taffy::Size<taffy::LengthPercentageAuto> {
+    let pos = style.get_position();
+    crate::gutter::shrink_bounds(
+        taffy::Size {
+            width: self::max_size(&pos.max_width),
+            height: self::max_size(&pos.max_height),
+        }
+        .map(|value| value.in_layout_units(scale)),
+        style,
+        scale,
+    )
+}
+
+fn style_margin(
+    style: &stylo::ComputedValues,
+    scale: f32,
+) -> taffy::Rect<taffy::LengthPercentageAuto> {
+    let margin = style.get_margin();
+    taffy::Rect {
+        left: self::margin(&margin.margin_left),
+        right: self::margin(&margin.margin_right),
+        top: self::margin(&margin.margin_top),
+        bottom: self::margin(&margin.margin_bottom),
+    }
+    .map(|value| value.in_layout_units(scale))
+}
+
+fn style_padding(
+    style: &stylo::ComputedValues,
+    scale: f32,
+) -> taffy::Rect<taffy::LengthPercentage> {
+    let padding = style.get_padding();
+    crate::gutter::pad(
+        taffy::Rect {
+            left: self::length_percentage(&padding.padding_left.0),
+            right: self::length_percentage(&padding.padding_right.0),
+            top: self::length_percentage(&padding.padding_top.0),
+            bottom: self::length_percentage(&padding.padding_bottom.0),
+        }
+        .map(|value| value.in_layout_units(scale)),
+        style,
+        scale,
+    )
+}
+
+fn style_border(style: &stylo::ComputedValues, scale: f32) -> taffy::Rect<taffy::LengthPercentage> {
+    let border = style.get_border();
+    taffy::Rect {
+        left: self::border(&border.border_left_width, border.border_left_style, scale),
+        right: self::border(&border.border_right_width, border.border_right_style, scale),
+        top: self::border(&border.border_top_width, border.border_top_style, scale),
+        bottom: self::border(
+            &border.border_bottom_width,
+            border.border_bottom_style,
+            scale,
+        ),
+    }
+}
+
+#[cfg(any(feature = "flexbox", feature = "grid"))]
+fn style_gap(style: &stylo::ComputedValues, scale: f32) -> taffy::Size<taffy::LengthPercentage> {
+    let pos = style.get_position();
+    taffy::Size {
+        width: self::gap(&pos.column_gap),
+        height: self::gap(&pos.row_gap),
+    }
+    .map(|value| value.in_layout_units(scale))
+}
+
+#[cfg(feature = "grid")]
+fn grid_template_names(input: &stylo::GridTemplateComponent) -> Vec<Vec<Atom>> {
+    match self::grid_template_line_names(input) {
+        Some(iter) => iter
+            .map(|line_name_set| line_name_set.cloned().collect::<Vec<_>>())
+            .collect::<Vec<_>>(),
+        None => Vec::new(),
+    }
+}
+
+#[cfg(feature = "grid")]
+fn grid_line_pair(
+    start: &stylo::GridLine,
+    end: &stylo::GridLine,
+) -> taffy::Line<taffy::GridPlacement<Atom>> {
+    taffy::Line {
+        start: self::grid_line(start),
+        end: self::grid_line(end),
+    }
+}
+
+#[must_use]
 pub fn to_taffy_style(style: &stylo::ComputedValues, scale: f32) -> taffy::Style<Atom> {
     let display = style.clone_display();
     let pos = style.get_position();
-    let margin = style.get_margin();
-    let padding = style.get_padding();
-    let border = style.get_border();
+    let direction = style.clone_direction();
+    #[cfg(feature = "grid")]
+    let is_rtl = direction == stylo::Direction::Rtl;
 
     taffy::Style {
         dummy: core::marker::PhantomData,
@@ -1052,81 +1238,27 @@ pub fn to_taffy_style(style: &stylo::ComputedValues, scale: f32) -> taffy::Style
         item_is_compressible_replaced: false,
         position: self::position(style.clone_position()),
         overflow: crate::gutter::overflow(style),
-        direction: self::direction(style.clone_direction()),
+        direction: self::direction(direction),
         scrollbar_width: layout_unit_px(crate::gutter::taffy_width(style), scale),
-        contain: self::contain(style.clone_contain(), style.clone_display()),
+        contain: self::contain(style.clone_contain(), display),
 
         #[cfg(feature = "floats")]
         float: self::float(style.clone_float()),
         #[cfg(feature = "floats")]
         clear: self::clear(style.clone_clear()),
 
-        size: crate::gutter::shrink_size(
-            taffy::Size {
-                width: self::dimension(&pos.width),
-                height: self::dimension(&pos.height),
-            }
-            .map(|value| value.in_layout_units(scale)),
-            style,
-            scale,
-        ),
-        min_size: crate::gutter::shrink_bounds(
-            taffy::Size {
-                width: self::min_size(&pos.min_width),
-                height: self::min_size(&pos.min_height),
-            }
-            .map(|value| value.in_layout_units(scale)),
-            style,
-            scale,
-        ),
-        max_size: crate::gutter::shrink_bounds(
-            taffy::Size {
-                width: self::max_size(&pos.max_width),
-                height: self::max_size(&pos.max_height),
-            }
-            .map(|value| value.in_layout_units(scale)),
-            style,
-            scale,
-        ),
+        size: style_size(style, scale),
+        min_size: style_min_size(style, scale),
+        max_size: style_max_size(style, scale),
         aspect_ratio: self::aspect_ratio(pos.aspect_ratio),
-
         inset: self::inset_rect(style).map(|value| value.in_layout_units(scale)),
-        margin: taffy::Rect {
-            left: self::margin(&margin.margin_left),
-            right: self::margin(&margin.margin_right),
-            top: self::margin(&margin.margin_top),
-            bottom: self::margin(&margin.margin_bottom),
-        }
-        .map(|value| value.in_layout_units(scale)),
-        padding: crate::gutter::pad(
-            taffy::Rect {
-                left: self::length_percentage(&padding.padding_left.0),
-                right: self::length_percentage(&padding.padding_right.0),
-                top: self::length_percentage(&padding.padding_top.0),
-                bottom: self::length_percentage(&padding.padding_bottom.0),
-            }
-            .map(|value| value.in_layout_units(scale)),
-            style,
-            scale,
-        ),
-        border: taffy::Rect {
-            left: self::border(&border.border_left_width, border.border_left_style, scale),
-            right: self::border(&border.border_right_width, border.border_right_style, scale),
-            top: self::border(&border.border_top_width, border.border_top_style, scale),
-            bottom: self::border(
-                &border.border_bottom_width,
-                border.border_bottom_style,
-                scale,
-            ),
-        },
+        margin: style_margin(style, scale),
+        padding: style_padding(style, scale),
+        border: style_border(style, scale),
 
         // Gap
         #[cfg(any(feature = "flexbox", feature = "grid"))]
-        gap: taffy::Size {
-            width: self::gap(&pos.column_gap),
-            height: self::gap(&pos.row_gap),
-        }
-        .map(|value| value.in_layout_units(scale)),
+        gap: style_gap(style, scale),
 
         // Alignment
         #[cfg(any(feature = "flexbox", feature = "block", feature = "grid"))]
@@ -1135,7 +1267,7 @@ pub fn to_taffy_style(style: &stylo::ComputedValues, scale: f32) -> taffy::Style
         justify_content: self::justify_content(
             pos.justify_content,
             pos.flex_direction,
-            style.clone_direction(),
+            direction,
             display,
         ),
         #[cfg(any(feature = "flexbox", feature = "grid"))]
@@ -1143,15 +1275,9 @@ pub fn to_taffy_style(style: &stylo::ComputedValues, scale: f32) -> taffy::Style
         #[cfg(any(feature = "flexbox", feature = "grid"))]
         align_self: self::item_alignment(pos.align_self.0, false),
         #[cfg(feature = "grid")]
-        justify_items: self::default_item_alignment(
-            (pos.justify_items.computed.0).0,
-            style.clone_direction() == stylo::Direction::Rtl,
-        ),
+        justify_items: self::default_item_alignment((pos.justify_items.computed.0).0, is_rtl),
         #[cfg(feature = "grid")]
-        justify_self: self::item_alignment(
-            pos.justify_self.0,
-            style.clone_direction() == stylo::Direction::Rtl,
-        ),
+        justify_self: self::item_alignment(pos.justify_self.0, is_rtl),
         #[cfg(feature = "block")]
         text_align: self::text_align(style.clone_text_align()),
 
@@ -1177,20 +1303,9 @@ pub fn to_taffy_style(style: &stylo::ComputedValues, scale: f32) -> taffy::Style
         #[cfg(feature = "grid")]
         grid_template_columns: self::grid_template_tracks(&pos.grid_template_columns, scale),
         #[cfg(feature = "grid")]
-        grid_template_row_names: match self::grid_template_line_names(&pos.grid_template_rows) {
-            Some(iter) => iter
-                .map(|line_name_set| line_name_set.cloned().collect::<Vec<_>>())
-                .collect::<Vec<_>>(),
-            None => Vec::new(),
-        },
+        grid_template_row_names: grid_template_names(&pos.grid_template_rows),
         #[cfg(feature = "grid")]
-        grid_template_column_names: match self::grid_template_line_names(&pos.grid_template_columns)
-        {
-            Some(iter) => iter
-                .map(|line_name_set| line_name_set.cloned().collect::<Vec<_>>())
-                .collect::<Vec<_>>(),
-            None => Vec::new(),
-        },
+        grid_template_column_names: grid_template_names(&pos.grid_template_columns),
         #[cfg(feature = "grid")]
         grid_template_areas: self::grid_template_areas(&pos.grid_template_areas),
         #[cfg(feature = "grid")]
@@ -1198,14 +1313,8 @@ pub fn to_taffy_style(style: &stylo::ComputedValues, scale: f32) -> taffy::Style
         #[cfg(feature = "grid")]
         grid_auto_columns: self::grid_auto_tracks(&pos.grid_auto_columns, scale),
         #[cfg(feature = "grid")]
-        grid_row: taffy::Line {
-            start: self::grid_line(&pos.grid_row_start),
-            end: self::grid_line(&pos.grid_row_end),
-        },
+        grid_row: grid_line_pair(&pos.grid_row_start, &pos.grid_row_end),
         #[cfg(feature = "grid")]
-        grid_column: taffy::Line {
-            start: self::grid_line(&pos.grid_column_start),
-            end: self::grid_line(&pos.grid_column_end),
-        },
+        grid_column: grid_line_pair(&pos.grid_column_start, &pos.grid_column_end),
     }
 }

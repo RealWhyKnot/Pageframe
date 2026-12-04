@@ -12,7 +12,7 @@ use std::sync::Arc;
 /// Renders a 100x100 div with the given background shorthand, injecting a
 /// 200x100 solid-red image as the loaded background, and returns the pixel
 /// at (x, y). The div sits on a solid blue page background.
-fn pixel(background: &str, x: usize, y: usize) -> [u8; 3] {
+fn pixel(background: &str, px_x: usize, px_y: usize) -> [u8; 3] {
     let html = format!(
         r#"<html><body style="margin:0; background:#0000ff;">
             <div id="box" style="width:100px; height:100px; background: {background};"></div>
@@ -22,7 +22,7 @@ fn pixel(background: &str, x: usize, y: usize) -> [u8; 3] {
         &html,
         DocumentConfig {
             viewport: Some(Viewport::new(100, 100, 1.0, ColorScheme::Light)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             ..Default::default()
         },
     );
@@ -46,7 +46,7 @@ fn pixel(background: &str, x: usize, y: usize) -> [u8; 3] {
         100,
         100,
     );
-    let idx = (y * 100 + x) * 4;
+    let idx = (px_y * 100 + px_x) * 4;
     [buffer[idx], buffer[idx + 1], buffer[idx + 2]]
 }
 

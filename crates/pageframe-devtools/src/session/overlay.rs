@@ -44,7 +44,7 @@ pub(super) fn dispatch(
             let doc_id = session.doc_id(docs).ok_or_else(no_document)?;
             let mode = params
                 .get("mode")
-                .and_then(|m| m.as_str())
+                .and_then(serde_json::Value::as_str)
                 .ok_or_else(|| CdpError::invalid_params("Missing mode"))?;
             let picking = mode == "searchForNode";
             session.picking = picking;
@@ -71,8 +71,8 @@ impl Session {
     /// viewport position: the topmost hit node, mapped to the nearest
     /// ancestor that is shown in the devtools tree (non-anonymous and not a
     /// whitespace-only text node)
-    fn picker_target(doc: &BaseDocument, x: f32, y: f32) -> Option<NodeId> {
-        let hit = doc.hit(x, y)?;
+    fn picker_target(doc: &BaseDocument, pos_x: f32, pos_y: f32) -> Option<NodeId> {
+        let hit = doc.hit(pos_x, pos_y)?;
         let mut node_id = doc.nearest_non_anonymous_ancestor(hit.node_id)?;
         while let Some(node) = doc.get_node(node_id) {
             if !node.is_whitespace_node() {
@@ -104,12 +104,14 @@ impl Session {
         }
 
         match *event {
-            PickerEvent::Hovered { x, y, .. } => {
+            PickerEvent::Hovered {
+                x: pos_x, y: pos_y, ..
+            } => {
                 self.highlighting = true;
                 let last_picker_node = &mut self.last_picker_node;
                 let children_sent = &mut self.children_sent;
                 let hovered = with_doc(docs, event_doc_id, |doc| {
-                    let node_id = Self::picker_target(doc, x, y)?;
+                    let node_id = Self::picker_target(doc, pos_x, pos_y)?;
                     if *last_picker_node == Some(node_id) {
                         return None;
                     }
@@ -126,16 +128,18 @@ impl Session {
                 if let Some(node_id) = hovered {
                     writer.event(
                         "Overlay.nodeHighlightRequested",
-                        json!({ "nodeId": cdp_node_id(node_id) }),
+                        &json!({ "nodeId": cdp_node_id(node_id) }),
                     );
                 }
             }
-            PickerEvent::Picked { x, y, .. } => {
+            PickerEvent::Picked {
+                x: pos_x, y: pos_y, ..
+            } => {
                 self.picking = false;
                 self.highlighting = false;
                 self.last_picker_node = None;
                 let picked = with_doc(docs, event_doc_id, |doc| {
-                    let node_id = Self::picker_target(doc, x, y);
+                    let node_id = Self::picker_target(doc, pos_x, pos_y);
                     doc.devtools_mut().element_picker = false;
                     doc.devtools_mut().highlight_node = None;
                     doc.shell_provider.request_redraw();
@@ -145,7 +149,7 @@ impl Session {
                 if let Some(node_id) = picked {
                     writer.event(
                         "Overlay.inspectNodeRequested",
-                        json!({ "backendNodeId": cdp_node_id(node_id) }),
+                        &json!({ "backendNodeId": cdp_node_id(node_id) }),
                     );
                 }
             }
@@ -158,7 +162,7 @@ impl Session {
                     doc.devtools_mut().highlight_node = None;
                     doc.shell_provider.request_redraw();
                 });
-                writer.event("Overlay.inspectModeCanceled", json!({}));
+                writer.event("Overlay.inspectModeCanceled", &json!({}));
             }
         }
     }

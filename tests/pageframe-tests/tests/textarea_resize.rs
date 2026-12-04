@@ -139,12 +139,12 @@ fn grip_cursor_matches_the_resize_direction() {
             r#"<textarea dir="{direction}" style="position:absolute;left:10px;top:10px;resize:{resize}"></textarea>"#
         ));
         let rect = harness.layout_rect("textarea");
-        let x = if direction == "rtl" {
+        let grip_x = if direction == "rtl" {
             rect.x + 6.0
         } else {
             rect.x + rect.width - 6.0
         };
-        harness.move_mouse_to(x, rect.y + rect.height - 6.0);
+        harness.move_mouse_to(grip_x, rect.y + rect.height - 6.0);
         assert_eq!(
             harness.base().get_cursor(),
             Some(cursor),
@@ -220,8 +220,8 @@ fn every_resize_step_requests_a_redraw() {
         &format!(r#"<html><body style="margin:0">{TEXTAREA}</body></html>"#),
         DocumentConfig {
             viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
-            shell_provider: Some(shell.clone() as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
+            shell_provider: Some(Arc::<RecordingShell>::clone(&shell)),
             ..Default::default()
         },
     );
@@ -315,9 +315,9 @@ fn grip_rows(scale: u32) -> Vec<String> {
     let size = 12 * scale;
     let stride = usize::try_from(width).expect("fits");
     (bottom - size..bottom)
-        .map(|y| {
+        .map(|row| {
             (right - size..right)
-                .map(|x| match buffer[(y * stride + x) * 4] {
+                .map(|col| match buffer[(row * stride + col) * 4] {
                     255 => '.',
                     102 => '#',
                     194 => 'x',

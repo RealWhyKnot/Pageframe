@@ -299,7 +299,7 @@ fn falls_back_to_aria_label_when_aria_labelledby_targets_have_no_text() -> TestR
 fn default_document_config() -> DocumentConfig {
     DocumentConfig {
         viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
-        html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+        html_parser_provider: Some(Arc::new(HtmlProvider)),
         ..Default::default()
     }
 }

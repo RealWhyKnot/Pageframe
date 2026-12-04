@@ -1,5 +1,6 @@
 //! Dragging an overlay scrollbar thumb scrolls the container.
 
+use keyboard_types::Modifiers;
 use pageframe_dom::{DocumentConfig, EventDriver, NodeId, NoopEventHandler, ScrollBehavior};
 use pageframe_html::{HtmlDocument, HtmlProvider};
 use pageframe_traits::events::{
@@ -10,24 +11,24 @@ use pageframe_traits::shell::{ColorScheme, Viewport};
 
 use std::sync::Arc;
 
-fn pointer_event(x: f32, y: f32, buttons: MouseEventButtons) -> PageframePointerEvent {
+fn pointer_event(pos_x: f32, pos_y: f32, buttons: MouseEventButtons) -> PageframePointerEvent {
     PageframePointerEvent {
         id: PageframePointerId::Mouse,
         is_primary: true,
         coords: PointerCoords {
-            page_x: x,
-            page_y: y,
-            screen_x: x,
-            screen_y: y,
-            client_x: x,
-            client_y: y,
+            page_x: pos_x,
+            page_y: pos_y,
+            screen_x: pos_x,
+            screen_y: pos_y,
+            client_x: pos_x,
+            client_y: pos_y,
         },
         button: MouseEventButton::Main,
         buttons,
-        mods: Default::default(),
+        mods: Modifiers::default(),
         details: PointerDetails::default(),
         element: Point::default(),
-        active_pointers: Default::default(),
+        active_pointers: Arc::default(),
     }
 }
 
@@ -59,7 +60,7 @@ fn scroller_doc() -> HtmlDocument {
         </body></html>"#,
         DocumentConfig {
             viewport: Some(Viewport::new(100, 100, 1.0, ColorScheme::Light)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             ..Default::default()
         },
     );
@@ -252,7 +253,7 @@ fn white_author_thumb_still_signals_hover_and_drag() {
         </body></html>"#,
         DocumentConfig {
             viewport: Some(Viewport::new(100, 100, 1.0, ColorScheme::Light)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             ..Default::default()
         },
     );

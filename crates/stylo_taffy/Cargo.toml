@@ -27,8 +27,5 @@ floats = ["taffy/float_layout"]
 # inline/block axes). Off by default: every getter is the plain physical mapping.
 writing-mode = []
 
-[lints.rust]
-unknown_lints = "deny"
-
-[lints.clippy]
-all = { level = "deny", priority = -1 }
+[lints]
+workspace = true

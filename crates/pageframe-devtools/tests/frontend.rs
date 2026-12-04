@@ -1,4 +1,4 @@
-//! Tests for serving the embedded DevTools frontend
+//! Tests for serving the embedded `DevTools` frontend
 #![cfg(feature = "embedded-frontend")]
 
 use std::io::{Read, Write};
@@ -15,12 +15,17 @@ impl DevtoolsWaker for NoopWaker {
 
 /// GET `path`, returning the status line, headers and body
 fn get(addr: SocketAddr, path: &str) -> (String, String, Vec<u8>) {
-    let mut stream = TcpStream::connect(addr).unwrap();
-    write!(stream, "GET {path} HTTP/1.1\r\nHost: {addr}\r\n\r\n").unwrap();
+    let mut stream = TcpStream::connect(addr).expect("connect to CDP server");
+    write!(stream, "GET {path} HTTP/1.1\r\nHost: {addr}\r\n\r\n").expect("write HTTP request");
     let mut response = Vec::new();
-    stream.read_to_end(&mut response).unwrap();
-    let head_end = response.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
-    let head = String::from_utf8(response[..head_end].to_vec()).unwrap();
+    stream
+        .read_to_end(&mut response)
+        .expect("read HTTP response");
+    let head_end = response
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("HTTP response header terminator");
+    let head = String::from_utf8(response[..head_end].to_vec()).expect("valid UTF-8 headers");
     let (status, headers) = head.split_once("\r\n").unwrap_or((&head, ""));
     (
         status.to_string(),
@@ -54,7 +59,7 @@ fn serves_the_frontend() {
     let (status, headers, body) = get(addr, &format!("/{script}"));
     assert_eq!(status, "HTTP/1.1 200 OK");
     assert!(headers.contains("Content-Type: text/javascript"));
-    assert!(!body.is_empty());
+    assert_ne!(body.len(), 0, "script body should not be empty");
 
     let (status, headers, _) = get(addr, "/core/i18n/locales/en-US.json");
     assert_eq!(status, "HTTP/1.1 200 OK");

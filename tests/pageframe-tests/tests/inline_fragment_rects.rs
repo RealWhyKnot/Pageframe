@@ -24,7 +24,7 @@ fn make_doc() -> HtmlDocument {
         HTML,
         DocumentConfig {
             viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             ..Default::default()
         },
     );
@@ -89,7 +89,11 @@ fn fragments_include_nested_inline_and_atomic_children() {
     // The nested <b> is itself a non-atomic inline: it gets fragment rects
     // that lie within the outer span's bounding rect
     let nested_rects = doc.node_client_rects(nested);
-    assert!(!nested_rects.is_empty());
+    assert_ne!(
+        nested_rects.len(),
+        0,
+        "nested inline element should produce at least one fragment rect"
+    );
     for rect in &nested_rects {
         assert!(rect.x >= span_bounding.x - 0.01);
         assert!(rect.x + rect.width <= span_bounding.x + span_bounding.width + 0.01);
@@ -135,7 +139,7 @@ fn offset_sizes_use_unrounded_border_box() {
             &html,
             DocumentConfig {
                 viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
-                html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+                html_parser_provider: Some(Arc::new(HtmlProvider)),
                 ..Default::default()
             },
         );

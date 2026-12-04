@@ -4,7 +4,7 @@ use pageframe_dom::util::Color;
 use pageframe_dom::{BaseDocument, Document as _};
 use pageframe_paint::paint_scene;
 use peniko::Fill;
-use peniko::kurbo::Rect;
+use peniko::kurbo::{Affine, Rect};
 use std::fs;
 use std::fs::File;
 use std::io::Write;
@@ -23,7 +23,7 @@ use super::{
 use crate::test_variants::{artifact_name, split_test_url};
 use crate::{BufferKind, HEIGHT, SCALE, SubtestCounts, TestFlags, ThreadCtx, WIDTH};
 
-pub fn process_ref_test(
+pub(crate) fn process_ref_test(
     ctx: &mut ThreadCtx,
     test_relative_path: &str,
     test_html: &str,
@@ -43,7 +43,7 @@ pub fn process_ref_test(
         test_html,
     );
 
-    let image_is_blank = ctx.buffers.test_buffer.iter().all(|x| *x == 0);
+    let image_is_blank = ctx.buffers.test_buffer.iter().all(|byte| *byte == 0);
     if image_is_blank {
         return SubtestCounts::ZERO_OF_ONE;
     }
@@ -113,35 +113,7 @@ fn render_reference_and_compare(
     fuzzy_specs: &[FuzzySpec],
     flags: &mut TestFlags,
 ) -> Option<bool> {
-    let test_url = ctx.dummy_base_url.join(test_relative_path).unwrap();
-    let ref_url: Url = match resolve_reference_url(&test_url, ref_file) {
-        Ok(url) => url,
-        Err(err) => {
-            warn!("Skipping {test_relative_path}: unresolvable ref href {ref_file:?} ({err})");
-            return None;
-        }
-    };
-
-    // An `about:blank` reference is a blank page: render the ref as an empty document.
-    let (ref_relative_path, ref_html) = if ref_url.scheme() == "about" && ref_url.path() == "blank"
-    {
-        (test_relative_path.to_string(), String::new())
-    } else if ref_url.scheme() == ctx.dummy_base_url.scheme() {
-        let ref_relative_path = ref_url[url::Position::BeforePath..]
-            .trim_start_matches('/')
-            .to_string();
-        let ref_path = ctx.wpt_dir.join(ref_url.path().trim_start_matches('/'));
-        match fs::read_to_string(&ref_path) {
-            Ok(html) => (ref_relative_path, html),
-            Err(err) => {
-                warn!("Skipping {test_relative_path}: cannot read ref file {ref_file:?} ({err})");
-                return None;
-            }
-        }
-    } else {
-        warn!("Skipping {test_relative_path}: unsupported ref url {ref_url}");
-        return None;
-    };
+    let (ref_relative_path, ref_html) = load_reference_html(ctx, test_relative_path, ref_file)?;
 
     if ctx.float_re.is_match(&ref_html) {
         *flags |= TestFlags::USES_FLOAT;
@@ -201,8 +173,10 @@ fn render_reference_and_compare(
         true
     };
 
-    let test_image = ImageBuffer::from_raw(WIDTH, HEIGHT, ctx.buffers.test_buffer.clone()).unwrap();
-    let ref_image = ImageBuffer::from_raw(WIDTH, HEIGHT, ctx.buffers.ref_buffer.clone()).unwrap();
+    let test_image = ImageBuffer::from_raw(WIDTH, HEIGHT, ctx.buffers.test_buffer.clone())
+        .expect("test RGBA buffer should match WIDTH x HEIGHT");
+    let ref_image = ImageBuffer::from_raw(WIDTH, HEIGHT, ctx.buffers.ref_buffer.clone())
+        .expect("ref RGBA buffer should match WIDTH x HEIGHT");
 
     let diff = dify::diff::get_results(test_image, ref_image, 0.1f32, true, None, &None, &None);
 
@@ -212,13 +186,55 @@ fn render_reference_and_compare(
                 "{}-diff{suffix}.png",
                 artifact_name(test_relative_path)
             ));
-            let parent = path.parent().unwrap();
-            fs::create_dir_all(parent).unwrap();
-            diff.1.save_with_format(path, ImageFormat::Png).unwrap();
+            let parent = path
+                .parent()
+                .expect("diff PNG path should have parent directory");
+            fs::create_dir_all(parent).expect("failed to create diff PNG parent directory");
+            diff.1
+                .save_with_format(path, ImageFormat::Png)
+                .expect("failed to save diff PNG");
         }
         Some(fuzzy_tolerance.is_some() && is_match)
     } else {
         Some(is_match)
+    }
+}
+
+fn load_reference_html(
+    ctx: &ThreadCtx,
+    test_relative_path: &str,
+    ref_file: &str,
+) -> Option<(String, String)> {
+    let test_url = ctx
+        .dummy_base_url
+        .join(test_relative_path)
+        .expect("test relative path should join onto dummy base URL");
+    let ref_url: Url = match resolve_reference_url(&test_url, ref_file) {
+        Ok(url) => url,
+        Err(err) => {
+            warn!("Skipping {test_relative_path}: unresolvable ref href {ref_file:?} ({err})");
+            return None;
+        }
+    };
+
+    // An `about:blank` reference is a blank page: render the ref as an empty document.
+    if ref_url.scheme() == "about" && ref_url.path() == "blank" {
+        Some((test_relative_path.to_string(), String::new()))
+    } else if ref_url.scheme() == ctx.dummy_base_url.scheme() {
+        let ref_relative_path = ref_url[url::Position::BeforePath..]
+            .trim_start_matches('/')
+            .to_string();
+        let ref_path = ctx.wpt_dir.join(ref_url.path().trim_start_matches('/'));
+        match fs::read_to_string(&ref_path) {
+            Ok(html) => Some((ref_relative_path, html)),
+            Err(err) => {
+                warn!("Skipping {test_relative_path}: cannot read ref file {ref_file:?} ({err})");
+                None
+            }
+        }
+    } else {
+        warn!("Skipping {test_relative_path}: unsupported ref url {ref_url}");
+        None
     }
 }
 
@@ -248,13 +264,21 @@ fn render_html_to_buffer(
 
         // Scripts may have mutated the DOM: re-resolve and load any
         // newly-requested resources
-        let mut doc = script_document.inner_mut();
-        doc.resolve(0.0);
-        pump_net_provider(ctx, &mut doc);
-        render_document_to_buffer(ctx, buffer_kind, out_path, &mut doc);
+        resolve_and_render_document(ctx, buffer_kind, out_path, &mut script_document.inner_mut());
     } else {
         render_document_to_buffer(ctx, buffer_kind, out_path, &mut document);
     }
+}
+
+fn resolve_and_render_document(
+    ctx: &mut ThreadCtx,
+    buffer_kind: BufferKind,
+    out_path: Option<&Path>,
+    document: &mut BaseDocument,
+) {
+    document.resolve(0.0);
+    pump_net_provider(ctx, document);
+    render_document_to_buffer(ctx, buffer_kind, out_path, document);
 }
 
 /// Upper bound on how long to run JS timers while waiting for a reftest to be
@@ -275,13 +299,9 @@ fn wait_for_screenshot_ready(document: &mut ScriptDocument) {
     let mut waiting = false;
     pump_timers(document, REFTEST_TIMER_BUDGET, |doc| {
         let now = doc.clock_now();
-        {
-            let mut inner = doc.inner_mut();
-            inner.resolve(0.0);
-            if has_reftest_wait(&inner) {
-                waiting = true;
-                return None;
-            }
+        if resolve_and_check_reftest_wait(&mut doc.inner_mut()) {
+            waiting = true;
+            return None;
         }
         if waiting {
             waiting = false;
@@ -294,11 +314,20 @@ fn wait_for_screenshot_ready(document: &mut ScriptDocument) {
     });
 }
 
+fn resolve_and_check_reftest_wait(document: &mut BaseDocument) -> bool {
+    document.resolve(0.0);
+    has_reftest_wait(document)
+}
+
 fn has_reftest_wait(document: &BaseDocument) -> bool {
     document
         .try_root_element()
         .and_then(|root| root.attr(pageframe_dom::local_name!("class")))
-        .is_some_and(|class| class.split_ascii_whitespace().any(|c| c == "reftest-wait"))
+        .is_some_and(|class| {
+            class
+                .split_ascii_whitespace()
+                .any(|class_name| class_name == "reftest-wait")
+        })
 }
 
 fn render_document_to_buffer(
@@ -321,10 +350,10 @@ fn render_document_to_buffer(
             // Render white background
             scene.fill(
                 Fill::NonZero,
-                Default::default(),
+                Affine::default(),
                 Color::WHITE,
-                Default::default(),
-                &Rect::new(0.0, 0.0, WIDTH as f64, HEIGHT as f64),
+                None,
+                &Rect::new(0.0, 0.0, f64::from(WIDTH), f64::from(HEIGHT)),
             );
 
             paint_scene(scene, document, SCALE, WIDTH, HEIGHT, 0, 0);
@@ -333,16 +362,19 @@ fn render_document_to_buffer(
     );
 
     if let Some(out_path) = out_path {
-        fs::create_dir_all(out_path.parent().unwrap()).unwrap();
-        let mut file = File::create(out_path).unwrap();
+        let parent = out_path
+            .parent()
+            .expect("output PNG path should have parent directory");
+        fs::create_dir_all(parent).expect("failed to create output PNG parent directory");
+        let mut file = File::create(out_path).expect("failed to create output PNG file");
         write_png(&mut file, buf, WIDTH, render_height);
     }
 }
 
 // Copied from screenshot.rs
 fn write_png<W: Write>(writer: W, buffer: &[u8], width: u32, height: u32) {
-    // Set pixels-per-meter. TODO: make configurable.
-    const PPM: u32 = (144.0 * 39.3701) as u32;
+    // Set pixels-per-meter (~144 DPI * 39.3701 in/m). TODO: make configurable.
+    const PPM: u32 = 5669;
 
     // Create PNG encoder
     let mut encoder = png::Encoder::new(writer, width, height);
@@ -355,9 +387,11 @@ fn write_png<W: Write>(writer: W, buffer: &[u8], width: u32, height: u32) {
     }));
 
     // Write PNG data to writer
-    let mut writer = encoder.write_header().unwrap();
-    writer.write_image_data(buffer).unwrap();
-    writer.finish().unwrap();
+    let mut writer = encoder.write_header().expect("failed to write PNG header");
+    writer
+        .write_image_data(buffer)
+        .expect("failed to write PNG image data");
+    writer.finish().expect("failed to finish PNG stream");
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@
 //! child toggles the `open` attribute of its <details> ancestor, and the
 //! user-agent stylesheet hides everything except that summary while closed.
 
+use keyboard_types::Modifiers;
 use markup5ever::local_name;
 use pageframe_dom::{Document, DocumentConfig, NodeId};
 use pageframe_html::{HtmlDocument, HtmlProvider};
@@ -15,20 +16,20 @@ use pageframe_traits::{
 use std::sync::Arc;
 
 fn doc(html: &str) -> HtmlDocument {
-    doc_scaled(html, 1.0)
+    doc_scaled(html, 1)
 }
 
-fn doc_scaled(html: &str, scale: f32) -> HtmlDocument {
+fn doc_scaled(html: &str, scale: u16) -> HtmlDocument {
     let mut doc = HtmlDocument::from_html(
         html,
         DocumentConfig {
             viewport: Some(Viewport::new(
-                (400.0 * scale) as u32,
-                (400.0 * scale) as u32,
-                scale,
+                400 * u32::from(scale),
+                400 * u32::from(scale),
+                f32::from(scale),
                 ColorScheme::Light,
             )),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             ..Default::default()
         },
     );
@@ -40,29 +41,29 @@ fn node_id(doc: &HtmlDocument, selector: &str) -> NodeId {
     doc.query_selector(selector).unwrap().expect(selector)
 }
 
-fn pointer_event(x: f32, y: f32) -> PageframePointerEvent {
+fn pointer_event(pos_x: f32, pos_y: f32) -> PageframePointerEvent {
     PageframePointerEvent {
         id: PageframePointerId::Mouse,
         is_primary: true,
         coords: PointerCoords {
-            page_x: x,
-            page_y: y,
-            screen_x: x,
-            screen_y: y,
-            client_x: x,
-            client_y: y,
+            page_x: pos_x,
+            page_y: pos_y,
+            screen_x: pos_x,
+            screen_y: pos_y,
+            client_x: pos_x,
+            client_y: pos_y,
         },
         button: MouseEventButton::Main,
         buttons: MouseEventButtons::from(MouseEventButton::Main),
-        mods: Default::default(),
+        mods: Modifiers::default(),
         details: PointerDetails::default(),
         element: Point::default(),
-        active_pointers: Default::default(),
+        active_pointers: Arc::default(),
     }
 }
 
-fn click(doc: &mut HtmlDocument, x: f32, y: f32) {
-    let event = pointer_event(x, y);
+fn click(doc: &mut HtmlDocument, pos_x: f32, pos_y: f32) {
+    let event = pointer_event(pos_x, pos_y);
     doc.handle_ui_event(UiEvent::PointerDown(event.clone()));
     doc.handle_ui_event(UiEvent::PointerUp(event));
     doc.resolve(0.0);
@@ -118,7 +119,7 @@ fn summary_hit_area_matches_box_at_hidpi() {
             <p id="body" style="height:40px; margin-top:40px;">Content</p>
         </details>
     </body></html>"#,
-        2.0,
+        2,
     );
 
     assert!(is_open(&doc, "details"));
@@ -146,7 +147,7 @@ fn after_text(doc: &HtmlDocument, selector: &str) -> Option<String> {
     let text_id = doc.get_node(after_id)?.children.first().copied()?;
     doc.get_node(text_id)?
         .text_data()
-        .map(|t| t.content.clone())
+        .map(|text| text.content.clone())
 }
 
 #[test]

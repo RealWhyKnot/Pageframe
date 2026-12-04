@@ -41,7 +41,7 @@ fn make_doc(html: &str, incremental: bool) -> HtmlDocument {
         html,
         DocumentConfig {
             viewport: Some(Viewport::new(400, 400, 1.0, ColorScheme::Light)),
-            html_parser_provider: Some(Arc::new(HtmlProvider) as _),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
             incremental: Some(incremental),
             ..Default::default()
         },
@@ -80,8 +80,13 @@ fn layout_of(doc: &HtmlDocument, node_id: NodeId) -> Option<(f32, f32, f32, f32)
     if node.element_data().is_none() && !node.is_anonymous() {
         return None;
     }
-    let l = node.final_layout();
-    Some((l.location.x, l.location.y, l.size.width, l.size.height))
+    let layout = node.final_layout();
+    Some((
+        layout.location.x,
+        layout.location.y,
+        layout.size.width,
+        layout.size.height,
+    ))
 }
 
 fn assert_node_eq(
@@ -119,7 +124,7 @@ fn layout_index(doc: &HtmlDocument, parent: NodeId, child: NodeId) -> usize {
 fn inline_index(doc: &HtmlDocument, parent: NodeId, child: NodeId) -> usize {
     let is_span = doc
         .get_node(child)
-        .is_some_and(|node| node.is_non_atomic_inline());
+        .is_some_and(pageframe_dom::Node::is_non_atomic_inline);
     let mut stack = vec![parent];
     let mut index = 0;
     while let Some(id) = stack.pop() {
@@ -242,8 +247,15 @@ fn compare_layout_tree_inner(
             .map(|id| describe(non, *id))
             .collect::<Vec<_>>(),
     );
-    for (i, (a, b)) in inc_children.iter().zip(non_children.iter()).enumerate() {
-        compare_layout_tree(inc, *a, non, *b, &format!("{path}/L{i}"), step);
+    for (idx, (inc_child, non_child)) in inc_children.iter().zip(non_children.iter()).enumerate() {
+        compare_layout_tree(
+            inc,
+            *inc_child,
+            non,
+            *non_child,
+            &format!("{path}/L{idx}"),
+            step,
+        );
     }
 }
 
@@ -267,26 +279,40 @@ fn compare_dom_tree(
         non_node.children.len(),
         "[{step}] DOM children length mismatch at {path}"
     );
-    for (i, (a, b)) in inc_node
+    for (idx, (inc_child, non_child)) in inc_node
         .children
         .iter()
         .zip(non_node.children.iter())
         .enumerate()
     {
-        compare_dom_tree(inc, *a, non, *b, &format!("{path}/{i}"), step);
+        compare_dom_tree(
+            inc,
+            *inc_child,
+            non,
+            *non_child,
+            &format!("{path}/{idx}"),
+            step,
+        );
     }
 
-    for (name, a, b) in [
+    for (name, inc_pseudo, non_pseudo) in [
         ("::before", inc_node.before(), non_node.before()),
         ("::after", inc_node.after(), non_node.after()),
     ] {
         assert_eq!(
-            a.is_some(),
-            b.is_some(),
+            inc_pseudo.is_some(),
+            non_pseudo.is_some(),
             "[{step}] {name} presence mismatch at {path}"
         );
-        if let (Some(a), Some(b)) = (a, b) {
-            compare_dom_tree(inc, a, non, b, &format!("{path}/{name}"), step);
+        if let (Some(inc_node_id), Some(non_node_id)) = (inc_pseudo, non_pseudo) {
+            compare_dom_tree(
+                inc,
+                inc_node_id,
+                non,
+                non_node_id,
+                &format!("{path}/{name}"),
+                step,
+            );
         }
     }
 }
@@ -308,11 +334,11 @@ fn assert_no_damage(doc: &HtmlDocument, step: &str) {
             "[{step}] node {} retains damaged_descendants after resolve",
             describe(doc, node_id)
         );
-        for child in node.children.iter() {
+        for child in &node.children {
             walk(doc, *child, step);
         }
         if let Some(children) = node.layout_children.borrow().as_ref() {
-            for child in children.iter() {
+            for child in children {
                 walk(doc, *child, step);
             }
         }
@@ -369,18 +395,18 @@ fn set_style(doc: &mut HtmlDocument, selector: &str, style: &str) {
 /// Center of the given element (for hover).
 fn center(doc: &HtmlDocument, selector: &str) -> (f32, f32) {
     let node = doc.get_node(id(doc, selector)).unwrap();
-    let l = node.final_layout();
+    let layout = node.final_layout();
     // Walk up to compute the absolute position.
-    let mut x = l.location.x + l.size.width / 2.0;
-    let mut y = l.location.y + l.size.height / 2.0;
+    let mut pos_x = layout.location.x + layout.size.width / 2.0;
+    let mut pos_y = layout.location.y + layout.size.height / 2.0;
     let mut current = node.layout_parent.get();
     while let Some(parent_id) = current {
         let parent = doc.get_node(parent_id).unwrap();
-        x += parent.final_layout().location.x;
-        y += parent.final_layout().location.y;
+        pos_x += parent.final_layout().location.x;
+        pos_y += parent.final_layout().location.y;
         current = parent.layout_parent.get();
     }
-    (x, y)
+    (pos_x, pos_y)
 }
 
 const FIXTURE: &str = r#"<html><head><style>
@@ -438,9 +464,9 @@ const FIXTURE: &str = r#"<html><head><style>
 fn restyle_via_hover() {
     let mut oracle = Oracle::new(FIXTURE);
 
-    let (x, y) = center(&oracle.inc, "#hover-target");
+    let (pos_x, pos_y) = center(&oracle.inc, "#hover-target");
     oracle.step("hover on", |doc| {
-        assert!(doc.set_hover_to(x, y));
+        assert!(doc.set_hover_to(pos_x, pos_y));
     });
     assert_eq!(
         oracle.inc.get_hover_node_id(),
@@ -476,37 +502,37 @@ fn style_attribute_width_display_order() {
                 doc,
                 "#nested-block",
                 &format!("height: 12px; display: {display};"),
-            )
+            );
         });
     }
     for display in ["none", "inline", "block", "flex"] {
         oracle.step(&format!("hover-target display:{display}"), |doc| {
-            set_style(doc, "#hover-target", &format!("display: {display};"))
+            set_style(doc, "#hover-target", &format!("display: {display};"));
         });
     }
 
     oracle.step("flex order", |doc| {
-        set_style(doc, "#fb", "width:10px; height:10px; order: 5;")
+        set_style(doc, "#fb", "width:10px; height:10px; order: 5;");
     });
     oracle.step("grid order", |doc| set_style(doc, "#gb", "order: -3;"));
     oracle.step("flex order reset", |doc| {
-        set_style(doc, "#fb", "width:10px; height:10px;")
+        set_style(doc, "#fb", "width:10px; height:10px;");
     });
 }
 
 /// Build a subtree containing inline text and a block: `<div id=..>hello <b>x</b><div style=height:6px></div> world</div>`
 fn build_subtree(doc: &mut HtmlDocument, subtree_id: &str) -> NodeId {
-    let mut m = doc.mutate();
-    let wrapper = m.create_element(qname("div"), Vec::new());
-    m.set_attribute(wrapper, attr("id"), subtree_id);
-    let t1 = m.create_text_node("hello ");
-    let b = m.create_element(qname("b"), Vec::new());
-    let bt = m.create_text_node("x");
-    m.append_children(b, &[bt]);
-    let inner = m.create_element(qname("div"), Vec::new());
-    m.set_attribute(inner, attr("style"), "height: 6px;");
-    let t2 = m.create_text_node(" world");
-    m.append_children(wrapper, &[t1, b, inner, t2]);
+    let mut mutr = doc.mutate();
+    let wrapper = mutr.create_element(qname("div"), Vec::new());
+    mutr.set_attribute(wrapper, attr("id"), subtree_id);
+    let t1 = mutr.create_text_node("hello ");
+    let bold = mutr.create_element(qname("b"), Vec::new());
+    let bt = mutr.create_text_node("x");
+    mutr.append_children(bold, &[bt]);
+    let inner = mutr.create_element(qname("div"), Vec::new());
+    mutr.set_attribute(inner, attr("style"), "height: 6px;");
+    let t2 = mutr.create_text_node(" world");
+    mutr.append_children(wrapper, &[t1, bold, inner, t2]);
     wrapper
 }
 
@@ -623,9 +649,9 @@ fn paint_tree_z_index_and_stacking_contexts() {
     // (style attribute mutations below rebuild the box), so these exercise
     // the clean-subtree skip and replay.
     for selector in ["#c2", "#z1", "#z2", "#sc", "#fz", "#abs", "#c2"] {
-        let (x, y) = center(&oracle.inc, selector);
+        let (pos_x, pos_y) = center(&oracle.inc, selector);
         oracle.step(&format!("hover {selector}"), |doc| {
-            assert!(doc.set_hover_to(x, y));
+            assert!(doc.set_hover_to(pos_x, pos_y));
         });
         let target = id(&oracle.inc, selector);
         let mut hovered = oracle.inc.get_hover_node_id();
@@ -641,56 +667,56 @@ fn paint_tree_z_index_and_stacking_contexts() {
     }
 
     oracle.step("colour only", |doc| {
-        set_style(doc, "#c2", "height: 9px; background: blue;")
+        set_style(doc, "#c2", "height: 9px; background: blue;");
     });
     oracle.step("z-index change deep in sc", |doc| {
-        set_style(doc, "#z1", "position: relative; z-index: 5; height: 4px;")
+        set_style(doc, "#z1", "position: relative; z-index: 5; height: 4px;");
     });
     oracle.step("z-index to zero", |doc| {
-        set_style(doc, "#z2", "position: relative; z-index: 0; height: 4px;")
+        set_style(doc, "#z2", "position: relative; z-index: 0; height: 4px;");
     });
     oracle.step("z-index back", |doc| {
-        set_style(doc, "#z2", "position: relative; z-index: -2; height: 4px;")
+        set_style(doc, "#z2", "position: relative; z-index: -2; height: 4px;");
     });
     oracle.step("sc stops being a stacking context root", |doc| {
-        set_style(doc, "#sc", "height: 20px;")
+        set_style(doc, "#sc", "height: 20px;");
     });
     oracle.step("sibling geometry change while sc is clean", |doc| {
         set_style(
             doc,
             "#abs",
             "position: absolute; top: 15px; left: 7px; width: 11px; height: 13px;",
-        )
+        );
     });
     oracle.step("sc becomes a stacking context root again", |doc| {
-        set_style(doc, "#sc", "height: 20px; transform: translateX(1px);")
+        set_style(doc, "#sc", "height: 20px; transform: translateX(1px);");
     });
     oracle.step("static position drops hoisting", |doc| {
-        set_style(doc, "#neg", "z-index: -1; height: 4px;")
+        set_style(doc, "#neg", "z-index: -1; height: 4px;");
     });
     oracle.step("flex item z-index removed", |doc| {
-        set_style(doc, "#fz", "width:10px; height:10px;")
+        set_style(doc, "#fz", "width:10px; height:10px;");
     });
     oracle.step("flex item z-index and order", |doc| {
         set_style(
             doc,
             "#fz",
             "width:10px; height:10px; z-index: 1; order: -5;",
-        )
+        );
     });
     oracle.step("rel becomes a stacking context root", |doc| {
-        set_style(doc, "#rel", "position: relative; height: 30px; z-index: 0;")
+        set_style(doc, "#rel", "position: relative; height: 30px; z-index: 0;");
     });
     oracle.step("append hoisted child into clean subtree", |doc| {
         let parent = id(doc, "#deep");
-        let mut m = doc.mutate();
-        let child = m.create_element(qname("div"), Vec::new());
-        m.set_attribute(
+        let mut mutr = doc.mutate();
+        let child = mutr.create_element(qname("div"), Vec::new());
+        mutr.set_attribute(
             child,
             attr("style"),
             "position: relative; z-index: 7; height: 2px;",
         );
-        m.append_children(parent, &[child]);
+        mutr.append_children(parent, &[child]);
     });
     oracle.step("remove hoisted child", |doc| {
         let node = id(doc, "#z1");
