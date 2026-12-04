@@ -23,7 +23,7 @@ impl ElementCx<'_, '_> {
         let border_box = self.frame.border_box;
         let resolve = |component: &LengthOrAuto, auto: f64| match component {
             LengthOrAuto::Auto => auto,
-            LengthOrAuto::LengthPercentage(length) => length.px() as f64 * self.scale,
+            LengthOrAuto::LengthPercentage(length) => f64::from(length.px()) * self.scale,
         };
         let x0 = resolve(&rect.left, 0.0);
         let y0 = resolve(&rect.top, 0.0);

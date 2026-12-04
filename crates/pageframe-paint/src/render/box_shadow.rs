@@ -9,7 +9,7 @@ use std::f64::consts::FRAC_1_SQRT_2;
 impl ElementCx<'_, '_> {
     pub(super) fn draw_outset_box_shadow(&self, scene: &mut impl PaintScene) {
         let box_shadow = &self.style.get_effects().box_shadow.0;
-        let has_outset_shadow = box_shadow.iter().any(|s| !s.inset);
+        let has_outset_shadow = box_shadow.iter().any(|shadow| !shadow.inset);
         if !has_outset_shadow {
             return;
         }
@@ -26,13 +26,14 @@ impl ElementCx<'_, '_> {
         let needs_clip = opacity < 1.0 || !bg_is_opaque || self.covered_border_share().is_some();
 
         let max_shadow_rect = box_shadow.iter().fold(Rect::ZERO, |prev, shadow| {
-            let x = shadow.base.horizontal.px() as f64 * self.scale;
-            let y = shadow.base.vertical.px() as f64 * self.scale;
-            let blur = shadow.base.blur.px() as f64 * self.scale;
-            let spread = shadow.spread.px() as f64 * self.scale;
+            let offset_x = f64::from(shadow.base.horizontal.px()) * self.scale;
+            let offset_y = f64::from(shadow.base.vertical.px()) * self.scale;
+            let blur = f64::from(shadow.base.blur.px()) * self.scale;
+            let spread = f64::from(shadow.spread.px()) * self.scale;
             let offset = spread + blur * 2.5;
 
-            let rect = self.frame.border_box.inflate(offset, offset) + Vec2::new(x, y);
+            let rect =
+                self.frame.border_box.inflate(offset, offset) + Vec2::new(offset_x, offset_y);
 
             prev.union(rect)
         });
@@ -47,7 +48,7 @@ impl ElementCx<'_, '_> {
             None,
             None,
             |scene| {
-                for shadow in box_shadow.iter().filter(|s| !s.inset).rev() {
+                for shadow in box_shadow.iter().filter(|shadow| !shadow.inset).rev() {
                     let shadow_color = shadow
                         .base
                         .color
@@ -57,11 +58,11 @@ impl ElementCx<'_, '_> {
                     let alpha = shadow_color.components[3];
                     if alpha != 0.0 {
                         let transform = self.transform.then_translate(Vec2 {
-                            x: shadow.base.horizontal.px() as f64 * self.scale,
-                            y: shadow.base.vertical.px() as f64 * self.scale,
+                            x: f64::from(shadow.base.horizontal.px()) * self.scale,
+                            y: f64::from(shadow.base.vertical.px()) * self.scale,
                         });
 
-                        let spread = shadow.spread.px() as f64 * self.scale;
+                        let spread = f64::from(shadow.spread.px()) * self.scale;
                         let blur = f64::from(shadow.base.blur.px()) * self.scale;
 
                         let grown = self.frame.outset_border_box(spread);
@@ -93,20 +94,20 @@ impl ElementCx<'_, '_> {
                     }
                 }
             },
-        )
+        );
     }
 
     pub(super) fn draw_inset_box_shadow(&self, scene: &mut impl PaintScene) {
         let current_color = self.style.clone_color();
         let box_shadow = &self.style.get_effects().box_shadow.0;
-        let has_inset_shadow = box_shadow.iter().any(|s| s.inset);
+        let has_inset_shadow = box_shadow.iter().any(|shadow| shadow.inset);
         if !has_inset_shadow {
             return;
         }
 
         let padding_box = self.frame.padding_box_path();
 
-        for shadow in box_shadow.iter().filter(|s| s.inset) {
+        for shadow in box_shadow.iter().filter(|shadow| shadow.inset) {
             let shadow_color = shadow
                 .base
                 .color

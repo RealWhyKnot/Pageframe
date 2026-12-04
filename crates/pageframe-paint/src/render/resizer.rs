@@ -42,7 +42,7 @@ fn grip_pixels(corner: Rect, scale: f64, on_left: bool) -> (Pixels, Pixels) {
     let large = size_x.min(size_y);
     let small = (large / 2.0).trunc().max(1.0);
 
-    let x = |inset: f64| {
+    let edge_x = |inset: f64| {
         if on_left {
             corner.x0 + inset
         } else {
@@ -51,10 +51,10 @@ fn grip_pixels(corner: Rect, scale: f64, on_left: bool) -> (Pixels, Pixels) {
     };
     let bottom = corner.y1;
     let points = [
-        Point::new(x(spacing), bottom - (spacing + large)),
-        Point::new(x(spacing + large), bottom - spacing),
-        Point::new(x(spacing), bottom - (spacing + small)),
-        Point::new(x(spacing + small), bottom - spacing),
+        Point::new(edge_x(spacing), bottom - (spacing + large)),
+        Point::new(edge_x(spacing + large), bottom - spacing),
+        Point::new(edge_x(spacing), bottom - (spacing + small)),
+        Point::new(edge_x(spacing + small), bottom - spacing),
     ];
 
     let stroke = scale.ceil();
@@ -83,24 +83,35 @@ fn segment_pixels(start: Point, end: Point, width: f64, out: &mut Pixels) {
     }
     let normal = Vec2::new(-direction.y, direction.x) * (width / 2.0 / length);
     let quad = [start + normal, end + normal, end - normal, start - normal];
-    let top = quad.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
-    let bottom = quad.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max);
+    let top = quad
+        .iter()
+        .map(|point| point.y)
+        .fold(f64::INFINITY, f64::min);
+    let bottom = quad
+        .iter()
+        .map(|point| point.y)
+        .fold(f64::NEG_INFINITY, f64::max);
     let mut row = top.floor() - 1.0;
     while row < bottom.ceil() + 1.0 {
         let center = row + 0.5;
         let mut min_x = f64::INFINITY;
         let mut max_x = f64::NEG_INFINITY;
         let mut crossings = 0;
-        for i in 0..4 {
-            let (a, b) = (quad[i], quad[(i + 1) % 4]);
-            if a.y == b.y {
+        for index in 0..4 {
+            let (start_pt, end_pt) = (quad[index], quad[(index + 1) % 4]);
+            if (start_pt.y - end_pt.y).abs() < f64::EPSILON {
                 continue;
             }
-            let (low, high) = if a.y < b.y { (a.y, b.y) } else { (b.y, a.y) };
+            let (low, high) = if start_pt.y < end_pt.y {
+                (start_pt.y, end_pt.y)
+            } else {
+                (end_pt.y, start_pt.y)
+            };
             if (low + 0.5).floor() <= row && row < (high + 0.5).floor() {
-                let x = a.x + (center - a.y) * (b.x - a.x) / (b.y - a.y);
-                min_x = min_x.min(x);
-                max_x = max_x.max(x);
+                let hit_x = start_pt.x
+                    + (center - start_pt.y) * (end_pt.x - start_pt.x) / (end_pt.y - start_pt.y);
+                min_x = min_x.min(hit_x);
+                max_x = max_x.max(hit_x);
                 crossings += 1;
             }
         }

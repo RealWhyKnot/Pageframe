@@ -79,7 +79,7 @@ fn pixel_filter(
         StyloFilter::Saturate(amount) => PixelFilter::Matrix(saturate(amount.0)),
         StyloFilter::Sepia(amount) => PixelFilter::Matrix(sepia(amount.0.min(1.0))),
         StyloFilter::DropShadow(shadow) => {
-            let [r, g, b, alpha] = shadow
+            let [red, green, blue, alpha] = shadow
                 .color
                 .resolve_to_absolute(current_color)
                 .as_color_color()
@@ -90,7 +90,7 @@ fn pixel_filter(
                     f64::from(shadow.vertical.px()) * scale,
                 ),
                 std_deviation: f64::from(shadow.blur.px()) * scale,
-                color: [r * alpha, g * alpha, b * alpha, alpha],
+                color: [red * alpha, green * alpha, blue * alpha, alpha],
             }
         }
         StyloFilter::Url(_) => return None,
@@ -98,10 +98,10 @@ fn pixel_filter(
 }
 
 fn rgb_matrix(rows: [[f32; 3]; 3]) -> [f32; 20] {
-    let [r, g, b] = rows;
+    let [red, green, blue] = rows;
     [
-        r[0], r[1], r[2], 0.0, 0.0, g[0], g[1], g[2], 0.0, 0.0, b[0], b[1], b[2], 0.0, 0.0, 0.0,
-        0.0, 0.0, 1.0, 0.0,
+        red[0], red[1], red[2], 0.0, 0.0, green[0], green[1], green[2], 0.0, 0.0, blue[0], blue[1],
+        blue[2], 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0,
     ]
 }
 
@@ -119,40 +119,64 @@ fn opacity(amount: f32) -> [f32; 20] {
 }
 
 fn grayscale(amount: f32) -> [f32; 20] {
-    let s = 1.0 - amount;
+    let keep = 1.0 - amount;
     rgb_matrix([
         [
-            0.2126 + 0.7874 * s,
-            0.7152 - 0.7152 * s,
-            0.0722 - 0.0722 * s,
+            0.2126 + 0.7874 * keep,
+            0.7152 - 0.7152 * keep,
+            0.0722 - 0.0722 * keep,
         ],
         [
-            0.2126 - 0.2126 * s,
-            0.7152 + 0.2848 * s,
-            0.0722 - 0.0722 * s,
+            0.2126 - 0.2126 * keep,
+            0.7152 + 0.2848 * keep,
+            0.0722 - 0.0722 * keep,
         ],
         [
-            0.2126 - 0.2126 * s,
-            0.7152 - 0.7152 * s,
-            0.0722 + 0.9278 * s,
+            0.2126 - 0.2126 * keep,
+            0.7152 - 0.7152 * keep,
+            0.0722 + 0.9278 * keep,
         ],
     ])
 }
 
 fn sepia(amount: f32) -> [f32; 20] {
-    let s = 1.0 - amount;
+    let keep = 1.0 - amount;
     rgb_matrix([
-        [0.393 + 0.607 * s, 0.769 - 0.769 * s, 0.189 - 0.189 * s],
-        [0.349 - 0.349 * s, 0.686 + 0.314 * s, 0.168 - 0.168 * s],
-        [0.272 - 0.272 * s, 0.534 - 0.534 * s, 0.131 + 0.869 * s],
+        [
+            0.393 + 0.607 * keep,
+            0.769 - 0.769 * keep,
+            0.189 - 0.189 * keep,
+        ],
+        [
+            0.349 - 0.349 * keep,
+            0.686 + 0.314 * keep,
+            0.168 - 0.168 * keep,
+        ],
+        [
+            0.272 - 0.272 * keep,
+            0.534 - 0.534 * keep,
+            0.131 + 0.869 * keep,
+        ],
     ])
 }
 
-fn saturate(s: f32) -> [f32; 20] {
+fn saturate(amount: f32) -> [f32; 20] {
     rgb_matrix([
-        [0.213 + 0.787 * s, 0.715 - 0.715 * s, 0.072 - 0.072 * s],
-        [0.213 - 0.213 * s, 0.715 + 0.285 * s, 0.072 - 0.072 * s],
-        [0.213 - 0.213 * s, 0.715 - 0.715 * s, 0.072 + 0.928 * s],
+        [
+            0.213 + 0.787 * amount,
+            0.715 - 0.715 * amount,
+            0.072 - 0.072 * amount,
+        ],
+        [
+            0.213 - 0.213 * amount,
+            0.715 + 0.285 * amount,
+            0.072 - 0.072 * amount,
+        ],
+        [
+            0.213 - 0.213 * amount,
+            0.715 - 0.715 * amount,
+            0.072 + 0.928 * amount,
+        ],
     ])
 }
 
@@ -247,10 +271,15 @@ fn ink_bounds(scene: &Scene) -> Option<Rect> {
                     .glyphs
                     .iter()
                     .map(|glyph| {
-                        let (x, y) = (f64::from(glyph.x), f64::from(glyph.y));
-                        Rect::new(x - size, y - 1.5 * size, x + 2.0 * size, y + size)
+                        let (glyph_x, glyph_y) = (f64::from(glyph.x), f64::from(glyph.y));
+                        Rect::new(
+                            glyph_x - size,
+                            glyph_y - 1.5 * size,
+                            glyph_x + 2.0 * size,
+                            glyph_y + size,
+                        )
                     })
-                    .reduce(|a, b| a.union(b))
+                    .reduce(|first, second| first.union(second))
                 else {
                     continue;
                 };
@@ -472,15 +501,19 @@ impl FilterImage {
         }
     }
 
-    fn apply_matrix(&mut self, m: &[f32; 20]) {
+    fn apply_matrix(&mut self, matrix: &[f32; 20]) {
         for px in &mut self.pixels {
             let alpha = px[3];
             if alpha <= 0.0 {
                 continue;
             }
-            let [r, g, b] = [px[0] / alpha, px[1] / alpha, px[2] / alpha];
-            let row = |i: usize| {
-                (m[i] * r + m[i + 1] * g + m[i + 2] * b + m[i + 3] * alpha + m[i + 4])
+            let [red, green, blue] = [px[0] / alpha, px[1] / alpha, px[2] / alpha];
+            let row = |idx: usize| {
+                (matrix[idx] * red
+                    + matrix[idx + 1] * green
+                    + matrix[idx + 2] * blue
+                    + matrix[idx + 3] * alpha
+                    + matrix[idx + 4])
                     .clamp(0.0, 1.0)
             };
             let out_alpha = row(15);
@@ -505,21 +538,22 @@ impl FilterImage {
         let dx = offset.x.round().to_isize().unwrap_or(0);
         let dy = offset.y.round().to_isize().unwrap_or(0);
         let mut alpha = vec![0.0; self.pixels.len()];
-        for y in 0..self.height {
-            let Some(source_y) = y.checked_add_signed(-dy).filter(|&sy| sy < self.height) else {
+        for row in 0..self.height {
+            let Some(source_y) = row.checked_add_signed(-dy).filter(|&sy| sy < self.height) else {
                 continue;
             };
-            for x in 0..self.width {
-                if let Some(source_x) = x.checked_add_signed(-dx).filter(|&sx| sx < self.width) {
-                    alpha[y * self.width + x] = self.pixels[source_y * self.width + source_x][3];
+            for col in 0..self.width {
+                if let Some(source_x) = col.checked_add_signed(-dx).filter(|&sx| sx < self.width) {
+                    alpha[row * self.width + col] =
+                        self.pixels[source_y * self.width + source_x][3];
                 }
             }
         }
         gaussian_blur(&mut alpha, self.width, self.height, std_deviation);
-        for y in 0..self.height {
-            for x in 0..self.width {
-                let shadow = alpha[y * self.width + x];
-                let px = &mut self.pixels[y * self.width + x];
+        for row in 0..self.height {
+            for col in 0..self.width {
+                let shadow = alpha[row * self.width + col];
+                let px = &mut self.pixels[row * self.width + col];
                 let under = 1.0 - px[3];
                 for channel in 0..4 {
                     px[channel] += color[channel] * shadow * under;

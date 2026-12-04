@@ -33,8 +33,17 @@ fn rgb(red: u8, green: u8, blue: u8) -> Color {
     Color::from_rgba8(red, green, blue, 255)
 }
 
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "unit-interval [0.0, 1.0] f64 narrowed to f32 color or alpha component"
+)]
+fn unit_f32(value: f64) -> f32 {
+    value.clamp(0.0, 1.0) as f32
+}
+
 fn grey(level: f64) -> Color {
-    let value = (level / 255.0).clamp(0.0, 1.0) as f32;
+    let value = unit_f32(level / 255.0);
     Color::new([value, value, value, 1.0])
 }
 
@@ -94,7 +103,7 @@ fn sky() -> Gradient {
 
 fn draw_landscape(scene: &mut impl PaintScene, transform: Affine, px: f64, fold_x: f64) {
     let end = ICON_SIZE;
-    let fine = (2.0 - 2.0 * px).clamp(0.0, 1.0) as f32;
+    let fine = unit_f32(2.0 - 2.0 * px);
     let shade = rgb(205, 214, 229).with_alpha(fine);
     let page = polygon([
         (0.0, 0.0),

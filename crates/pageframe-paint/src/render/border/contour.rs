@@ -49,11 +49,11 @@ impl Segment {
     }
 
     fn measure(&mut self, low: u32, high: u32, from: Point, to: Point, depth: u32) {
-        let middle = (low + high) >> 1;
+        let middle = u32::midpoint(low, high);
         let parameter = scalar(f64::from(middle)) / scalar(f64::from(MAX_T));
         let halfway = self.point(parameter);
-        let dx = scalar(halfway.x) - (scalar(from.x) + scalar(to.x)) * 0.5;
-        let dy = scalar(halfway.y) - (scalar(from.y) + scalar(to.y)) * 0.5;
+        let dx = scalar(halfway.x) - f32::midpoint(scalar(from.x), scalar(to.x));
+        let dy = scalar(halfway.y) - f32::midpoint(scalar(from.y), scalar(to.y));
         if self.curved && depth < 8 && (high - low) >> 10 > 0 && dx.abs().max(dy.abs()) > 0.5 {
             self.measure(low, middle, from, halfway, depth + 1);
             self.measure(middle, high, halfway, to, depth + 1);

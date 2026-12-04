@@ -104,10 +104,10 @@ struct BandPen {
 }
 
 impl BandPen {
-    fn include(&mut self, x: f32) {
+    fn include(&mut self, pos_x: f32) {
         self.extent = Some(match self.extent {
-            Some((left, right)) => (left.min(x), right.max(x)),
-            None => (x, x),
+            Some((left, right)) => (left.min(pos_x), right.max(pos_x)),
+            None => (pos_x, pos_x),
         });
     }
 
@@ -141,27 +141,32 @@ impl OutlinePen for BandPen {
         self.line((x, y));
     }
 
-    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+    fn quad_to(&mut self, cx0: f32, cy0: f32, to_x: f32, to_y: f32) {
         let (x0, y0) = self.last;
         for step in 1..=CURVE_STEPS {
-            let t = f32::from(step) / f32::from(CURVE_STEPS);
-            let u = 1.0 - t;
+            let frac = f32::from(step) / f32::from(CURVE_STEPS);
+            let inv = 1.0 - frac;
             self.line((
-                u * u * x0 + 2.0 * u * t * cx0 + t * t * x,
-                u * u * y0 + 2.0 * u * t * cy0 + t * t * y,
+                inv * inv * x0 + 2.0 * inv * frac * cx0 + frac * frac * to_x,
+                inv * inv * y0 + 2.0 * inv * frac * cy0 + frac * frac * to_y,
             ));
         }
     }
 
-    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, to_x: f32, to_y: f32) {
         let (x0, y0) = self.last;
         for step in 1..=CURVE_STEPS {
-            let t = f32::from(step) / f32::from(CURVE_STEPS);
-            let u = 1.0 - t;
-            let (a, b, c, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+            let frac = f32::from(step) / f32::from(CURVE_STEPS);
+            let inv = 1.0 - frac;
+            let (w0, w1, w2, w3) = (
+                inv * inv * inv,
+                3.0 * inv * inv * frac,
+                3.0 * inv * frac * frac,
+                frac * frac * frac,
+            );
             self.line((
-                a * x0 + b * cx0 + c * cx1 + d * x,
-                a * y0 + b * cy0 + c * cy1 + d * y,
+                w0 * x0 + w1 * cx0 + w2 * cx1 + w3 * to_x,
+                w0 * y0 + w1 * cy0 + w2 * cy1 + w3 * to_y,
             ));
         }
     }

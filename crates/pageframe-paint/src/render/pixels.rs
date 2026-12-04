@@ -25,8 +25,12 @@ pub(crate) fn device_round(value: f64) -> f64 {
 }
 
 pub(super) fn snap_offset(transform: Affine, origin: Point) -> Vec2 {
-    let [a, b, c, d, _, _] = transform.as_coeffs();
-    if a != 1.0 || b != 0.0 || c != 0.0 || d != 1.0 {
+    let [scale_x, skew_y, skew_x, scale_y, _, _] = transform.as_coeffs();
+    if (scale_x - 1.0).abs() > f64::EPSILON
+        || skew_y != 0.0
+        || skew_x != 0.0
+        || (scale_y - 1.0).abs() > f64::EPSILON
+    {
         return Vec2::ZERO;
     }
     let device = transform * origin;
@@ -34,11 +38,15 @@ pub(super) fn snap_offset(transform: Affine, origin: Point) -> Vec2 {
 }
 
 pub(super) fn device_space(transform: Affine, rect: Rect) -> (Affine, Rect) {
-    let [a, b, c, d, e, f] = transform.as_coeffs();
-    if a != 1.0 || b != 0.0 || c != 0.0 || d != 1.0 {
+    let [scale_x, skew_y, skew_x, scale_y, tx, ty] = transform.as_coeffs();
+    if (scale_x - 1.0).abs() > f64::EPSILON
+        || skew_y != 0.0
+        || skew_x != 0.0
+        || (scale_y - 1.0).abs() > f64::EPSILON
+    {
         return (transform, rect);
     }
-    let device = rect + Vec2::new(e, f);
+    let device = rect + Vec2::new(tx, ty);
     let snapped = Rect::new(
         device.x0.round(),
         device.y0.round(),
@@ -55,28 +63,38 @@ pub(super) fn fill_pixels(
     color: Color,
 ) {
     let mut spans = pixels.to_vec();
-    spans.sort_by(|a, b| a.row.total_cmp(&b.row).then(a.start.total_cmp(&b.start)));
+    spans.sort_by(|left, right| {
+        left.row
+            .total_cmp(&right.row)
+            .then(left.start.total_cmp(&right.start))
+    });
     let mut merged: Vec<Span> = Vec::with_capacity(spans.len());
     for span in spans {
         match merged.last_mut() {
             Some(last)
-                if last.row == span.row && last.rows == span.rows && span.start <= last.end =>
+                if (last.row - span.row).abs() < f64::EPSILON
+                    && (last.rows - span.rows).abs() < f64::EPSILON
+                    && span.start <= last.end =>
             {
                 last.end = last.end.max(span.end);
             }
             _ => merged.push(span),
         }
     }
-    merged.sort_by(|a, b| {
-        a.start
-            .total_cmp(&b.start)
-            .then(a.end.total_cmp(&b.end))
-            .then(a.row.total_cmp(&b.row))
+    merged.sort_by(|left, right| {
+        left.start
+            .total_cmp(&right.start)
+            .then(left.end.total_cmp(&right.end))
+            .then(left.row.total_cmp(&right.row))
     });
     let mut rects: Vec<Rect> = Vec::with_capacity(merged.len());
     for span in merged {
         match rects.last_mut() {
-            Some(last) if last.x0 == span.start && last.x1 == span.end && last.y1 == span.row => {
+            Some(last)
+                if (last.x0 - span.start).abs() < f64::EPSILON
+                    && (last.x1 - span.end).abs() < f64::EPSILON
+                    && (last.y1 - span.row).abs() < f64::EPSILON =>
+            {
                 last.y1 = span.row + span.rows;
             }
             _ => rects.push(Rect::new(

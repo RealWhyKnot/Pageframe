@@ -32,10 +32,9 @@ fn compute_object_fit_contain(
     let y_ratio = container_size.height / object_size.height;
 
     let ratio = match (x_ratio < 1.0, y_ratio < 1.0) {
-        (true, true) => x_ratio.min(y_ratio),
         (true, false) => x_ratio,
         (false, true) => y_ratio,
-        (false, false) => x_ratio.min(y_ratio),
+        (true, true) | (false, false) => x_ratio.min(y_ratio),
     };
 
     object_size.map(|dim| dim * ratio)
@@ -53,10 +52,9 @@ fn compute_object_fit_cover(
     let y_ratio = container_size.height / object_size.height;
 
     let ratio = match (x_ratio < 1.0, y_ratio < 1.0) {
-        (true, true) => x_ratio.max(y_ratio),
         (true, false) => y_ratio,
         (false, true) => x_ratio,
-        (false, false) => x_ratio.max(y_ratio),
+        (true, true) | (false, false) => x_ratio.max(y_ratio),
     };
 
     object_size.map(|dim| dim * ratio)

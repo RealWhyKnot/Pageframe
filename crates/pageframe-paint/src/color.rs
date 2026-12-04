@@ -5,7 +5,7 @@ use style::properties::ComputedValues;
 use style::values::computed::{BorderStyle, Color as CssColor};
 use style::values::specified::box_::{DisplayInside, DisplayOutside};
 
-pub type Color = AlphaColor<Srgb>;
+pub(crate) type Color = AlphaColor<Srgb>;
 
 const BEVELED_CURRENT_COLOR: u8 = 238;
 
@@ -33,7 +33,7 @@ pub(crate) fn border_side_color(
     color.resolve_to_absolute(&current_color).as_srgb_color()
 }
 
-pub trait ToColorColor {
+pub(crate) trait ToColorColor {
     /// Converts a color into the `AlphaColor<Srgb>` type from the `color` crate
     fn as_srgb_color(&self) -> Color;
 
@@ -56,12 +56,16 @@ impl ToColorColor for AbsoluteColor {
 
 /// The WCAG contrast ratio (>= 1) between two colours, matching Chrome's
 /// `color_utils::GetContrastRatio`.
-pub(crate) fn contrast_ratio(a: Color, b: Color) -> f32 {
+pub(crate) fn contrast_ratio(first: Color, second: Color) -> f32 {
     // `relative_luminance` is defined on `OpaqueColor`; discard the alpha (which
     // it ignores anyway) with `split`.
-    let la = a.split().0.relative_luminance() + 0.05;
-    let lb = b.split().0.relative_luminance() + 0.05;
-    if la > lb { la / lb } else { lb / la }
+    let lum_first = first.split().0.relative_luminance() + 0.05;
+    let lum_second = second.split().0.relative_luminance() + 0.05;
+    if lum_first > lum_second {
+        lum_first / lum_second
+    } else {
+        lum_second / lum_first
+    }
 }
 
 /// Blend `color` towards black or white (whichever has contrast headroom)
@@ -85,7 +89,7 @@ pub(crate) fn blend_for_contrast(color: Color, target: f32) -> Color {
     // fraction to land just past the target ratio.
     let (mut lo, mut hi) = (0.0_f32, 1.0_f32);
     for _ in 0..8 {
-        let mid = (lo + hi) / 2.0;
+        let mid = f32::midpoint(lo, hi);
         if contrast_ratio(color, color.lerp_rect(pole, mid)) < target {
             lo = mid;
         } else {

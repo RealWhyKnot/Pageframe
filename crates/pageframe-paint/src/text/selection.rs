@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    Affine, Affinity, BaseDocument, Cursor, Display, Fill, Layout, Line, NodeId, PaintScene,
+    PositionedLayoutItem, SELECTION_COLOR, Selection, TextBrush, Vec2, is_invisible,
+    relative_shift, starts_group,
+};
 
 pub(crate) struct GroupedRun {
     line: usize,
@@ -39,12 +43,12 @@ fn annotation_free_top(line: &Line<'_, TextBrush>, doc: &BaseDocument, scale: f6
                 top = top.min(f64::from(glyph_run.baseline() - ascent));
             }
             PositionedLayoutItem::InlineBox(inline_box) => {
-                let y = f64::from(inline_box.y);
+                let box_y = f64::from(inline_box.y);
                 let base = doc
                     .get_node(NodeId::from_u64(inline_box.id))
                     .and_then(ruby_base_top);
                 has_ruby |= base.is_some();
-                top = top.min(y + base.unwrap_or_default() * scale);
+                top = top.min(box_y + base.unwrap_or_default() * scale);
             }
         }
     }
@@ -159,6 +163,7 @@ pub(crate) fn grouped_runs(
     runs
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct SelectionPaint<'a> {
     pub(crate) range: (usize, usize),
     pub(crate) visible_lines: usize,

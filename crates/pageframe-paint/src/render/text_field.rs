@@ -192,20 +192,20 @@ fn native_radius(scale: f64) -> f64 {
 }
 
 fn frame_space(transform: Affine, rect: Rect) -> (Affine, Rect, Vec2) {
-    let [a, b, c, d, e, f] = transform.as_coeffs();
+    let [scale_x, skew_y, skew_x, scale_y, tx, ty] = transform.as_coeffs();
     let device = Rect::new(
-        rect.x0 * a + e,
-        rect.y0 * d + f,
-        rect.x1 * a + e,
-        rect.y1 * d + f,
+        rect.x0 * scale_x + tx,
+        rect.y0 * scale_y + ty,
+        rect.x1 * scale_x + tx,
+        rect.y1 * scale_y + ty,
     );
-    let is_axis_scale = b == 0.0 && c == 0.0 && a > 0.0 && d > 0.0;
+    let is_axis_scale = skew_y == 0.0 && skew_x == 0.0 && scale_x > 0.0 && scale_y > 0.0;
     if !is_axis_scale || !device.is_finite() || device.height() > MAX_DEVICE_ROWS {
         let (transform, rect) = device_space(transform, rect);
         return (transform, rect, Vec2::new(1.0, 1.0));
     }
     let (_, snapped) = device_space(Affine::IDENTITY, device);
-    (Affine::IDENTITY, snapped, Vec2::new(a, d))
+    (Affine::IDENTITY, snapped, Vec2::new(scale_x, scale_y))
 }
 
 fn frame_spans(rect: Rect, width: Vec2, radius: Vec2) -> (Pixels, Pixels) {
@@ -288,7 +288,7 @@ pub(super) fn caret_rect(
     origin: kurbo::Vec2,
     centred: bool,
 ) -> Rect {
-    let middle = (cursor.y0 + cursor.y1) / 2.0;
+    let middle = f64::midpoint(cursor.y0, cursor.y1);
     let (top, bottom) = layout
         .lines()
         .map(|line| *line.metrics())

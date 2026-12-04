@@ -118,8 +118,12 @@ impl SideShape {
 }
 
 fn translation(transform: Affine) -> Option<Vec2> {
-    let [a, b, c, d, e, f] = transform.as_coeffs();
-    (a == 1.0 && b == 0.0 && c == 0.0 && d == 1.0).then_some(Vec2::new(e, f))
+    let [scale_x, skew_y, skew_x, scale_y, tx, ty] = transform.as_coeffs();
+    ((scale_x - 1.0).abs() < f64::EPSILON
+        && skew_y == 0.0
+        && skew_x == 0.0
+        && (scale_y - 1.0).abs() < f64::EPSILON)
+        .then_some(Vec2::new(tx, ty))
 }
 
 fn corner_neighbours(edge: Edge) -> [Edge; 2] {
@@ -200,7 +204,7 @@ fn hard_corner(path: &mut BezPath, frame: &CssBox, edge: Edge, corner: CornerAt,
     };
     let outer = pick(frame.border_box);
     let inner = pick(frame.padding_box);
-    if outer.y == inner.y || outer.x == inner.x {
+    if (outer.y - inner.y).abs() < f64::EPSILON || (outer.x - inner.x).abs() < f64::EPSILON {
         return;
     }
     let x_min = outer.x.min(inner.x).round();
@@ -210,8 +214,8 @@ fn hard_corner(path: &mut BezPath, frame: &CssBox, edge: Edge, corner: CornerAt,
     let mut row = outer.y.min(inner.y).round();
     let last = outer.y.max(inner.y).round();
     while row < last {
-        let x = outer.x + (row + 0.5 - outer.y) * (inner.x - outer.x) / (inner.y - outer.y);
-        let split = (x + 0.5).floor().clamp(x_min, x_max);
+        let split_x = outer.x + (row + 0.5 - outer.y) * (inner.x - outer.x) / (inner.y - outer.y);
+        let split = (split_x + 0.5).floor().clamp(x_min, x_max);
         let (start, end) = if take_low {
             (x_min, split)
         } else {

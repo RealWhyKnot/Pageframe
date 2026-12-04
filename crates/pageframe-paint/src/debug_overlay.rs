@@ -19,9 +19,9 @@ pub(crate) fn render_debug_overlay(
     // across multiple line boxes. Highlight each fragment's content box.
     if let Some(rects) = dom.as_ref().inline_fragment_rects(node_id) {
         let fill_color = Color::from_rgba8(66, 144, 245, 128); // blue
-        for r in rects {
-            let rect = Rect::new(0.0, 0.0, r.width * scale, r.height * scale);
-            let translation = Vec2::new(r.x * scale + initial_x, r.y * scale + initial_y);
+        for frag in rects {
+            let rect = Rect::new(0.0, 0.0, frag.width * scale, frag.height * scale);
+            let translation = Vec2::new(frag.x * scale + initial_x, frag.y * scale + initial_y);
             scene.fill(
                 peniko::Fill::NonZero,
                 Affine::translate(translation),
@@ -46,18 +46,18 @@ pub(crate) fn render_debug_overlay(
     let taffy::Size { width, height } = size;
 
     let padding_border = padding + border;
-    let scaled_pb = padding_border.map(|v| f64::from(v) * scale);
-    let scaled_padding = padding.map(|v| f64::from(v) * scale);
-    let scaled_border = border.map(|v| f64::from(v) * scale);
-    let scaled_margin = margin.map(|v| f64::from(v) * scale);
+    let scaled_pb = padding_border.map(|val| f64::from(val) * scale);
+    let scaled_padding = padding.map(|val| f64::from(val) * scale);
+    let scaled_border = border.map(|val| f64::from(val) * scale);
+    let scaled_margin = margin.map(|val| f64::from(val) * scale);
 
     let content_width = width - padding_border.left - padding_border.right;
     let content_height = height - padding_border.top - padding_border.bottom;
 
-    let taffy::Point { x, y } = node.final_layout().location;
+    let taffy::Point { x: loc_x, y: loc_y } = node.final_layout().location;
 
-    let mut abs_x = x;
-    let mut abs_y = y;
+    let mut abs_x = f64::from(loc_x);
+    let mut abs_y = f64::from(loc_y);
     // A fixed box whose containing block is the root element does not scroll
     // with it (nor with the viewport).
     let mut fixed_to_viewport = false;
@@ -65,24 +65,27 @@ pub(crate) fn render_debug_overlay(
         let child_is_fixed = node.taffy_position() == taffy::Position::Fixed;
         node = &dom.as_ref().tree()[parent_id];
         fixed_to_viewport = child_is_fixed && node.containing_block().is_none();
-        let taffy::Point { x, y } = node.final_layout().location;
-        abs_x += x;
-        abs_y += y;
+        let taffy::Point {
+            x: parent_x,
+            y: parent_y,
+        } = node.final_layout().location;
+        abs_x += f64::from(parent_x);
+        abs_y += f64::from(parent_y);
         if !fixed_to_viewport {
-            abs_x -= node.scroll_offset().x as f32;
-            abs_y -= node.scroll_offset().y as f32;
+            abs_x -= node.scroll_offset().x;
+            abs_y -= node.scroll_offset().y;
         }
     }
 
     if !fixed_to_viewport {
-        abs_x -= viewport_scroll.x as f32;
-        abs_y -= viewport_scroll.y as f32;
+        abs_x -= viewport_scroll.x;
+        abs_y -= viewport_scroll.y;
     }
 
     // Note: initial_x/initial_y are already in physical (scaled) pixels so they must be added after scaling
     // the other values
-    let abs_x = f64::from(abs_x) * scale + initial_x;
-    let abs_y = f64::from(abs_y) * scale + initial_y;
+    let abs_x = abs_x * scale + initial_x;
+    let abs_y = abs_y * scale + initial_y;
     let width = f64::from(width) * scale;
     let height = f64::from(height) * scale;
     let content_width = f64::from(content_width) * scale;

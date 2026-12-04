@@ -92,9 +92,9 @@ impl ElementCx<'_, '_> {
         let width = unzoomed(border_box.width());
         let height = unzoomed(border_box.height());
         let side = width.min(height);
-        let x = border_box.x0 / self.scale + (width - side) / 2.0;
-        let y = border_box.y0 / self.scale + (height - side) / 2.0;
-        let rect = Rect::new(x, y, x + side, y + side);
+        let origin_x = border_box.x0 / self.scale + (width - side) / 2.0;
+        let origin_y = border_box.y0 / self.scale + (height - side) / 2.0;
+        let rect = Rect::new(origin_x, origin_y, origin_x + side, origin_y + side);
 
         if side <= 2.0 {
             scene.fill(Fill::NonZero, transform, colors.border, None, &rect);
@@ -329,7 +329,7 @@ impl ElementCx<'_, '_> {
         let left = if self.is_rtl() {
             (rect.x0 + borders.x0.round() + (arrow_box - size) / 2.0).trunc()
         } else {
-            (rect.x1 - borders.x1.round() - (arrow_box + size) / 2.0).trunc()
+            (rect.x1 - borders.x1.round() - f64::midpoint(arrow_box, size)).trunc()
         };
         let top = rect.y0 + (rect.height() / 2.0).floor() - (height / 2.0).floor();
         let bounds = Rect::new(left, top, left + width, top + height);
@@ -435,12 +435,12 @@ fn draw_checkbox(
     let background = rect.to_rounded_rect(CHECKBOX_RADIUS);
     scene.fill(Fill::NonZero, transform, colors.accent, None, &background);
 
-    let (w, h) = (rect.width(), rect.height());
+    let (width, height) = (rect.width(), rect.height());
     let mut check = BezPath::new();
-    check.move_to((rect.x0 + w * 0.2, rect.center().y));
-    check.line_to((rect.x0 + w * 0.4, rect.center().y + h * 0.2));
-    check.line_to((rect.x1 - w * 0.2, rect.y0 + h * 0.2));
-    let stroke = Stroke::new(h * 0.16)
+    check.move_to((rect.x0 + width * 0.2, rect.center().y));
+    check.line_to((rect.x0 + width * 0.4, rect.center().y + height * 0.2));
+    check.line_to((rect.x1 - width * 0.2, rect.y0 + height * 0.2));
+    let stroke = Stroke::new(height * 0.16)
         .with_caps(Cap::Butt)
         .with_join(Join::Miter)
         .with_miter_limit(4.0);

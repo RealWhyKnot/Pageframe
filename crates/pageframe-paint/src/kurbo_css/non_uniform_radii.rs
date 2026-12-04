@@ -12,19 +12,19 @@ use std::ops::{Mul, MulAssign};
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 // #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 // #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct NonUniformRoundedRectRadii {
+pub(crate) struct NonUniformRoundedRectRadii {
     /// The radii of the top-left corner.
-    pub top_left: Vec2,
+    pub(crate) top_left: Vec2,
     /// The radii of the top-right corner.
-    pub top_right: Vec2,
+    pub(crate) top_right: Vec2,
     /// The radii of the bottom-right corner.
-    pub bottom_right: Vec2,
+    pub(crate) bottom_right: Vec2,
     /// The radii of the bottom-left corner.
-    pub bottom_left: Vec2,
+    pub(crate) bottom_left: Vec2,
 }
 
 impl NonUniformRoundedRectRadii {
-    pub fn average(&self) -> f64 {
+    pub(crate) fn average(&self) -> f64 {
         (self.top_left.x
             + self.top_left.y
             + self.top_right.x

@@ -8,10 +8,10 @@ use num_traits::ToPrimitive as _;
 use pageframe_dom::CopyStyleGetters;
 #[cfg(feature = "svg")]
 use pageframe_dom::node::SvgImageData;
-use pageframe_dom::node::{ImageData, ImageResourceData, SpecialElementData};
+use pageframe_dom::node::{ImageData, ImageResourceData, RasterImageData, SpecialElementData};
 use pageframe_dom::{BaseDocument, Node, NodeId, local_name};
 use peniko::{self, BlendMode, Compose, Fill, Mix};
-use raster::{AxisSpan, RasterAxisInput, raster_axis};
+use raster::{AxisSpan, RasterAxis, RasterAxisInput, raster_axis};
 use std::sync::Arc;
 use style::values::generics::color::GenericColor;
 use style::{
@@ -47,7 +47,10 @@ const MAX_TILE_SIDE: u32 = 4096;
 /// computed value types of the `background-clip`/`background-origin` and
 /// `mask-clip`/`mask-origin` properties.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(clippy::enum_variant_names)] // The variants are named after the CSS keywords
+#[expect(
+    clippy::enum_variant_names,
+    reason = "The variants are named after the CSS keywords"
+)]
 pub(super) enum BoxModelBox {
     BorderBox,
     PaddingBox,
@@ -58,13 +61,13 @@ pub(super) enum BoxModelBox {
 impl From<StyloBackgroundClip> for BoxModelBox {
     fn from(value: StyloBackgroundClip) -> Self {
         match value {
-            StyloBackgroundClip::BorderBox => Self::BorderBox,
             StyloBackgroundClip::PaddingBox => Self::PaddingBox,
             StyloBackgroundClip::ContentBox => Self::ContentBox,
 
             // TODO: support BorderArea
-            StyloBackgroundClip::BorderArea => Self::BorderBox,
-            StyloBackgroundClip::Text => Self::BorderBox,
+            StyloBackgroundClip::BorderBox
+            | StyloBackgroundClip::BorderArea
+            | StyloBackgroundClip::Text => Self::BorderBox,
         }
     }
 }
@@ -361,23 +364,23 @@ impl ElementCx<'_, '_> {
             }
             GenericImage::LightDark(_) => {
                 #[cfg(feature = "tracing")]
-                warn!("Implement image layer drawing for ImageLightDark")
+                warn!("Implement image layer drawing for ImageLightDark");
             }
             GenericImage::PaintWorklet(_) => {
                 #[cfg(feature = "tracing")]
-                warn!("Implement image layer drawing for Image::PaintWorklet")
+                warn!("Implement image layer drawing for Image::PaintWorklet");
             }
             GenericImage::CrossFade(_) => {
                 #[cfg(feature = "tracing")]
-                warn!("Implement image layer drawing for Image::CrossFade")
+                warn!("Implement image layer drawing for Image::CrossFade");
             }
             GenericImage::Image(_) => {
                 #[cfg(feature = "tracing")]
-                warn!("Implement image layer drawing for Image::Image")
+                warn!("Implement image layer drawing for Image::Image");
             }
             GenericImage::ImageSet(_) => {
                 #[cfg(feature = "tracing")]
-                warn!("Implement image layer drawing for Image::ImageSet")
+                warn!("Implement image layer drawing for Image::ImageSet");
             }
         }
     }
@@ -511,7 +514,7 @@ impl ElementCx<'_, '_> {
         for cell in &table.cells {
             let no_colors = [None, None];
             let column = column_colors.get(cell.column).unwrap_or(&no_colors);
-            let row = row_colors.get(cell.row as usize).unwrap_or(&no_colors);
+            let row = row_colors.get(usize::from(cell.row)).unwrap_or(&no_colors);
             let mut colors = column.iter().chain(row).flatten().peekable();
             if colors.peek().is_none() {
                 continue;
@@ -561,8 +564,8 @@ impl ElementCx<'_, '_> {
         let viewport_rect = Rect::new(
             0.0,
             0.0,
-            self.context.width as f64,
-            self.context.height as f64,
+            f64::from(self.context.width),
+            f64::from(self.context.height),
         );
         let transform = Affine::translate((self.context.initial_x, self.context.initial_y));
         (viewport_rect, transform)
@@ -616,13 +619,17 @@ impl ElementCx<'_, '_> {
         // may lack an intrinsic width, height, and/or aspect ratio, so each is
         // passed separately (usvg's resolved `Tree::size` is only used as the
         // source coordinate space of the rendered tree).
-        let intrinsic_width = svg.intrinsic_width().filter(|w| w.is_finite() && *w > 0.0);
-        let intrinsic_height = svg.intrinsic_height().filter(|h| h.is_finite() && *h > 0.0);
+        let intrinsic_width = svg
+            .intrinsic_width()
+            .filter(|width| width.is_finite() && *width > 0.0);
+        let intrinsic_height = svg
+            .intrinsic_height()
+            .filter(|height| height.is_finite() && *height > 0.0);
         let aspect_ratio = match (intrinsic_width, intrinsic_height) {
-            (Some(w), Some(h)) => Some(w / h),
+            (Some(width), Some(height)) => Some(width / height),
             _ => svg.viewbox_aspect_ratio(),
         }
-        .filter(|r| r.is_finite() && *r > 0.0);
+        .filter(|ratio| ratio.is_finite() && *ratio > 0.0);
 
         let (bg_pos, bg_size) = compute_layer_position_and_size(
             layer,
@@ -705,14 +712,17 @@ impl ElementCx<'_, '_> {
             self.background_dest_rect(layer.clip, clip_rect)
         };
 
-        let image_width = image_data.width as f64;
-        let image_height = image_data.height as f64;
+        let image_width = f64::from(image_data.width);
+        let image_height = f64::from(image_data.height);
 
         let (bg_pos, bg_size) = compute_layer_position_and_size(
             layer,
             origin_rect.width() / self.scale,
             origin_rect.height() / self.scale,
-            BackgroundSizeComputeMode::Size(image_width as f32, image_height as f32),
+            BackgroundSizeComputeMode::Size(
+                image_width.to_f32().unwrap_or(0.0),
+                image_height.to_f32().unwrap_or(0.0),
+            ),
         );
 
         let bg_pos = (bg_pos.to_vec2() * self.scale).to_point();
@@ -721,7 +731,7 @@ impl ElementCx<'_, '_> {
         let BackgroundRepeat(repeat_x, repeat_y) = layer.repeat;
         let device_offset = base_transform.translation();
 
-        let x = raster_axis(RasterAxisInput {
+        let axis_x = raster_axis(RasterAxisInput {
             repeat: *repeat_x,
             origin: AxisSpan {
                 start: origin_rect.x0,
@@ -740,7 +750,7 @@ impl ElementCx<'_, '_> {
             image_len: image_width,
             device_offset: device_offset.x,
         });
-        let y = raster_axis(RasterAxisInput {
+        let axis_y = raster_axis(RasterAxisInput {
             repeat: *repeat_y,
             origin: AxisSpan {
                 start: origin_rect.y0,
@@ -760,47 +770,14 @@ impl ElementCx<'_, '_> {
             device_offset: device_offset.y,
         });
 
-        let transform = base_transform
-            .pre_scale_non_uniform(x.ratio, y.ratio)
-            .then_translate(Vec2 {
-                x: x.tiling.translate,
-                y: y.tiling.translate,
-            });
-        let tile_rect = Rect::new(0.0, 0.0, x.tiling.rect_len, y.tiling.rect_len);
-        let single = x.tiling.count == 1 && y.tiling.count == 1 && x.extend == y.extend;
-        if single
-            && quality != peniko::ImageQuality::Low
-            && resample::draw_filtered(
-                scene,
-                image_data,
-                transform,
-                tile_rect,
-                base_transform.transform_rect_bbox(dest_rect),
-                x.extend,
-            )
-        {
-            return;
-        }
-        let mut brush = to_peniko_image(image_data, quality);
-        brush.sampler.x_extend = x.extend;
-        brush.sampler.y_extend = y.extend;
-
-        for hc in 0..y.tiling.count {
-            for wc in 0..x.tiling.count {
-                let transform = transform.then_translate(Vec2 {
-                    x: wc as f64 * x.tiling.stride,
-                    y: hc as f64 * y.tiling.stride,
-                });
-
-                scene.fill(
-                    peniko::Fill::NonZero,
-                    transform,
-                    brush.as_ref(),
-                    None,
-                    &tile_rect,
-                );
-            }
-        }
+        paint_raster_tiles(
+            scene,
+            image_data,
+            quality,
+            base_transform,
+            dest_rect,
+            (&axis_x, &axis_y),
+        );
     }
 
     fn draw_gradient_layer(
@@ -832,14 +809,14 @@ impl ElementCx<'_, '_> {
 
         let BackgroundRepeat(repeat_x, repeat_y) = layer.repeat;
 
-        let x = gradient_axis_tiling(
+        let axis_x = gradient_axis_tiling(
             *repeat_x,
             (origin_rect.x0, origin_rect.width()),
             (clip_rect.x0, clip_rect.width()),
             bg_pos.x,
             bg_size.width,
         );
-        let y = gradient_axis_tiling(
+        let axis_y = gradient_axis_tiling(
             *repeat_y,
             (origin_rect.y0, origin_rect.height()),
             (clip_rect.y0, clip_rect.height()),
@@ -847,16 +824,23 @@ impl ElementCx<'_, '_> {
             bg_size.height,
         );
 
-        let tile_rect = Rect::new(0.0, 0.0, x.rect_len, y.rect_len);
+        let tile_rect = Rect::new(0.0, 0.0, axis_x.rect_len, axis_y.rect_len);
         let current_color = self.style.clone_color();
 
         let (gradient, gradient_transform) =
             to_peniko_gradient(gradient, tile_rect, self.scale, &current_color);
 
-        if u64::from(x.count) * u64::from(y.count) > MAX_TILES {
+        if u64::from(axis_x.count) * u64::from(axis_y.count) > MAX_TILES {
             if let Some(tile) = gradient_tile_image(&gradient, gradient_transform, tile_rect.size())
             {
-                fill_repeated_tile(scene, base_transform, tile, tile_rect.size(), &x, &y);
+                fill_repeated_tile(
+                    scene,
+                    base_transform,
+                    tile,
+                    tile_rect.size(),
+                    &axis_x,
+                    &axis_y,
+                );
             }
             return;
         }
@@ -864,15 +848,15 @@ impl ElementCx<'_, '_> {
         let brush = anyrender::Paint::Gradient(&gradient);
 
         let transform = base_transform.then_translate(Vec2 {
-            x: x.translate,
-            y: y.translate,
+            x: axis_x.translate,
+            y: axis_y.translate,
         });
 
-        for hc in 0..y.count {
-            for wc in 0..x.count {
+        for hc in 0..axis_y.count {
+            for wc in 0..axis_x.count {
                 let transform = transform.then_translate(Vec2 {
-                    x: wc as f64 * x.stride,
-                    y: hc as f64 * y.stride,
+                    x: f64::from(wc) * axis_x.stride,
+                    y: f64::from(hc) * axis_y.stride,
                 });
 
                 scene.fill(
@@ -887,20 +871,77 @@ impl ElementCx<'_, '_> {
     }
 }
 
+fn paint_raster_tiles(
+    scene: &mut impl PaintScene,
+    image_data: &RasterImageData,
+    quality: peniko::ImageQuality,
+    base_transform: Affine,
+    dest_rect: Rect,
+    (axis_x, axis_y): (&RasterAxis, &RasterAxis),
+) {
+    let transform = base_transform
+        .pre_scale_non_uniform(axis_x.ratio, axis_y.ratio)
+        .then_translate(Vec2 {
+            x: axis_x.tiling.translate,
+            y: axis_y.tiling.translate,
+        });
+    let tile_rect = Rect::new(0.0, 0.0, axis_x.tiling.rect_len, axis_y.tiling.rect_len);
+    let single =
+        axis_x.tiling.count == 1 && axis_y.tiling.count == 1 && axis_x.extend == axis_y.extend;
+    if single
+        && quality != peniko::ImageQuality::Low
+        && resample::draw_filtered(
+            scene,
+            image_data,
+            transform,
+            tile_rect,
+            base_transform.transform_rect_bbox(dest_rect),
+            axis_x.extend,
+        )
+    {
+        return;
+    }
+    let mut brush = to_peniko_image(image_data, quality);
+    brush.sampler.x_extend = axis_x.extend;
+    brush.sampler.y_extend = axis_y.extend;
+
+    for hc in 0..axis_y.tiling.count {
+        for wc in 0..axis_x.tiling.count {
+            let transform = transform.then_translate(Vec2 {
+                x: f64::from(wc) * axis_x.tiling.stride,
+                y: f64::from(hc) * axis_y.tiling.stride,
+            });
+
+            scene.fill(
+                peniko::Fill::NonZero,
+                transform,
+                brush.as_ref(),
+                None,
+                &tile_rect,
+            );
+        }
+    }
+}
+
 fn compute_layer_position_and_size(
     layer: &ImageLayerStyles,
     container_w: f64,
     container_h: f64,
     size_mode: BackgroundSizeComputeMode,
 ) -> (Point, Size) {
-    use BackgroundRepeatKeyword::*;
+    use BackgroundRepeatKeyword::Round;
 
-    let bg_size = compute_layer_size(layer, container_w as f32, container_h as f32, size_mode);
+    let bg_size = compute_layer_size(
+        layer,
+        container_w.to_f32().unwrap_or(0.0),
+        container_h.to_f32().unwrap_or(0.0),
+        size_mode,
+    );
 
     let bg_pos = compute_layer_position(
         layer,
-        (container_w - bg_size.width) as f32,
-        (container_h - bg_size.height) as f32,
+        (container_w - bg_size.width).to_f32().unwrap_or(0.0),
+        (container_h - bg_size.height).to_f32().unwrap_or(0.0),
     );
 
     let BackgroundRepeat(repeat_x, repeat_y) = layer.repeat;
@@ -932,8 +973,8 @@ fn compute_layer_position_and_size(
 fn compute_layer_position(layer: &ImageLayerStyles, width: f32, height: f32) -> Point {
     use style::values::computed::Length;
 
-    let bg_pos_x = layer.position_x.resolve(Length::new(width)).px() as f64;
-    let bg_pos_y = layer.position_y.resolve(Length::new(height)).px() as f64;
+    let bg_pos_x = f64::from(layer.position_x.resolve(Length::new(width)).px());
+    let bg_pos_y = f64::from(layer.position_y.resolve(Length::new(height)).px());
 
     Point::new(bg_pos_x, bg_pos_y)
 }
@@ -949,19 +990,12 @@ fn compute_layer_size(
 
     let (width, height): (f32, f32) = match layer.size {
         BackgroundSize::ExplicitSize { width, height } => {
-            let width = width.map(|w| w.0.resolve(Length::new(container_w)));
-            let height = height.map(|h| h.0.resolve(Length::new(container_h)));
+            let width = width.map(|val| val.0.resolve(Length::new(container_w)));
+            let height = height.map(|val| val.0.resolve(Length::new(container_h)));
 
             match (width, height) {
                 (Lpa::LengthPercentage(width), Lpa::LengthPercentage(height)) => {
-                    let width = width.px();
-                    let height = height.px();
-                    match mode {
-                        BackgroundSizeComputeMode::Auto => (width, height),
-                        BackgroundSizeComputeMode::Size(_, _) => (width, height),
-                        #[cfg(feature = "svg")]
-                        BackgroundSizeComputeMode::Intrinsic { .. } => (width, height),
-                    }
+                    (width.px(), height.px())
                 }
                 (Lpa::LengthPercentage(width), Lpa::Auto) => {
                     let width = width.px();
@@ -1040,17 +1074,18 @@ fn compute_layer_size(
     };
 
     kurbo::Size {
-        width: width as f64,
-        height: height as f64,
+        width: f64::from(width),
+        height: f64::from(height),
     }
 }
 
+#[derive(Clone, Copy)]
 enum BackgroundSizeComputeMode {
     Auto,
     Size(f32, f32),
     /// Intrinsic dimensions of an image which may lack an intrinsic width,
     /// height, and/or aspect ratio (e.g. SVG), sized per the CSS default
-    /// sizing algorithm (https://drafts.csswg.org/css-images/#default-sizing)
+    /// sizing algorithm (<https://drafts.csswg.org/css-images/#default-sizing>)
     #[cfg(feature = "svg")]
     Intrinsic {
         width: Option<f32>,
@@ -1071,9 +1106,9 @@ pub(super) fn default_sizing(
     container_h: f32,
 ) -> (f32, f32) {
     match (width, height) {
-        (Some(w), Some(h)) => (w, h),
-        (Some(w), None) => (w, ratio.map(|r| w / r).unwrap_or(container_h)),
-        (None, Some(h)) => (ratio.map(|r| h * r).unwrap_or(container_w), h),
+        (Some(known_w), Some(known_h)) => (known_w, known_h),
+        (Some(known_w), None) => (known_w, ratio.map_or(container_h, |ar| known_w / ar)),
+        (None, Some(known_h)) => (ratio.map_or(container_w, |ar| known_h * ar), known_h),
         (None, None) => match ratio {
             // Intrinsic aspect ratio only: size as if `contain` were specified
             Some(ratio) => {
@@ -1110,13 +1145,17 @@ fn gradient_axis_tiling(
     bg_pos: f64,
     tile_len: f64,
 ) -> AxisTiling {
-    use BackgroundRepeatKeyword::*;
+    use BackgroundRepeatKeyword::{NoRepeat, Repeat, Round, Space};
 
     match repeat {
         Repeat | Round => {
             let (area_start, area_len) = tiled_area((origin_start, origin_len), clip);
             let extend_len = extend((origin_start - area_start) + bg_pos, tile_len);
-            let count = ((area_len + extend_len) / tile_len).ceil() as u32;
+            let count = ((area_len + extend_len) / tile_len)
+                .ceil()
+                .max(0.0)
+                .to_u32()
+                .unwrap_or(u32::MAX);
             AxisTiling {
                 translate: area_start - extend_len,
                 rect_len: tile_len,
@@ -1276,9 +1315,12 @@ fn svg_tile_image(svg: &SvgImageData, size: Size) -> Option<peniko::ImageData> {
 
 fn compute_space_count_and_stride(bg_size: f64, size: f64) -> (u32, f64) {
     let modulo = bg_size % size;
-    let count = (((bg_size - modulo) / size) as u32).max(1);
+    let count = ((bg_size - modulo) / size)
+        .max(1.0)
+        .to_u32()
+        .unwrap_or(u32::MAX);
     let stride = if count > 1 {
-        modulo / (count - 1) as f64
+        modulo / f64::from(count - 1)
     } else {
         0.0
     } + size;

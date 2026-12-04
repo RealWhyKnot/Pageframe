@@ -26,8 +26,8 @@ impl ElementCx<'_, '_> {
             .resolve_to_absolute(&self.style.clone_color())
             .as_srgb_color();
         let origin = self.transform.translation();
-        let snap_x = |x: f64| (origin.x + x).round() - origin.x;
-        let snap_y = |y: f64| (origin.y + y).round() - origin.y;
+        let snap_x = |coord: f64| (origin.x + coord).round() - origin.x;
+        let snap_y = |coord: f64| (origin.y + coord).round() - origin.y;
         let is_vertical = columns.is_vertical();
         let (span_start, span_end) = columns.rule_span();
         let span_snap = |value: f64| {

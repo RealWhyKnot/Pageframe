@@ -1,4 +1,7 @@
-use super::*;
+use crate::color::ToColorColor as _;
+use color::{ColorSpaceTag, DynamicColor, Flags, HueDirection, Missing};
+use style::color::mix::{ColorInterpolationMethod, HueInterpolationMethod};
+use style::color::{AbsoluteColor, ColorFlags, ColorSpace};
 
 const BLINK_WHITE_A: f32 = 4.547_163e-5;
 const BLINK_WHITE_B: f32 = 2.009_6e-5;
@@ -166,7 +169,7 @@ pub(super) fn stop_color(color: &AbsoluteColor) -> DynamicColor {
 
 pub(super) fn interpolated(
     gradient: peniko::Gradient,
-    method: &ColorInterpolationMethod,
+    method: ColorInterpolationMethod,
 ) -> peniko::Gradient {
     let space = color_space_tag(method.space);
     let hue = match method.hue {

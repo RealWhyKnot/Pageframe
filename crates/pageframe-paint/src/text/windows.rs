@@ -8,12 +8,27 @@ use skrifa::instance::{LocationRef, NormalizedCoord};
 use skrifa::raw::{TableProvider, types::Tag};
 use skrifa::{FontRef, MetadataProvider};
 
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "glyph coordinates are stored as f32 after snapping in f64"
+)]
+#[inline]
+fn f64_to_f32(value: f64) -> f32 {
+    value as f32
+}
+
 fn oblique(face: &RunFace<'_>) -> Option<bool> {
     let Some(xform) = face.glyph_xform else {
         return Some(false);
     };
-    let [a, b, c, d, e, f] = xform.as_coeffs();
-    (a == 1.0 && b == 0.0 && d == 1.0 && e == 0.0 && f == 0.0).then_some(c != 0.0)
+    let [scale_x, shear_y, shear_x, scale_y, tx, ty] = xform.as_coeffs();
+    ((scale_x - 1.0).abs() < f64::EPSILON
+        && shear_y == 0.0
+        && (scale_y - 1.0).abs() < f64::EPSILON
+        && tx == 0.0
+        && ty == 0.0)
+        .then_some(shear_x != 0.0)
 }
 
 pub(super) fn renderer(scene: &mut impl PaintScene, face: &RunFace<'_>, transform: Affine) -> bool {
@@ -40,7 +55,7 @@ pub(super) fn draw(
     let coords: Vec<NormalizedCoord> = face
         .coords
         .iter()
-        .map(|&c| NormalizedCoord::from_bits(c))
+        .map(|&coord| NormalizedCoord::from_bits(coord))
         .collect();
     let upem = font
         .head()
@@ -77,14 +92,14 @@ pub(super) fn draw(
 
 fn place(transform: Affine, face: &RunFace<'_>, glyph: Glyph, scale: f64) -> Affine {
     let local = face.glyph_xform.unwrap_or_default() * Affine::scale_non_uniform(scale, -scale);
-    let [a, b, c, d, e, f] = transform.as_coeffs();
-    let (x, y) = (f64::from(glyph.x), f64::from(glyph.y));
-    if b == 0.0 && c == 0.0 {
-        let left = ((a * x + e) * 4.0 + 0.5).floor() / 4.0;
-        let top = anyrender_directwrite::hinted_baseline(d * y + f);
-        return Affine::new([a, 0.0, 0.0, d, left, top]) * local;
+    let [scale_x, shear_y, shear_x, scale_y, tx, ty] = transform.as_coeffs();
+    let (glyph_x, glyph_y) = (f64::from(glyph.x), f64::from(glyph.y));
+    if shear_y == 0.0 && shear_x == 0.0 {
+        let left = ((scale_x * glyph_x + tx) * 4.0 + 0.5).floor() / 4.0;
+        let top = anyrender_directwrite::hinted_baseline(scale_y * glyph_y + ty);
+        return Affine::new([scale_x, 0.0, 0.0, scale_y, left, top]) * local;
     }
-    transform * Affine::translate((x, y)) * local
+    transform * Affine::translate((glyph_x, glyph_y)) * local
 }
 
 fn outlines(
@@ -112,17 +127,17 @@ fn outlines(
     if !bold {
         return false;
     }
-    let [a, b, c, d, e, f] = transform.as_coeffs();
-    let snap = b == 0.0 && c == 0.0 && a != 0.0 && d != 0.0;
+    let [scale_x, shear_y, shear_x, scale_y, tx, ty] = transform.as_coeffs();
+    let snap = shear_y == 0.0 && shear_x == 0.0 && scale_x != 0.0 && scale_y != 0.0;
     let glyphs = glyphs.map(|glyph| {
         if !snap {
             return glyph;
         }
-        let x = ((a * f64::from(glyph.x) + e) * 4.0 + 0.5).floor() / 4.0;
-        let y = anyrender_directwrite::hinted_baseline(d * f64::from(glyph.y) + f);
+        let snapped_x = ((scale_x * f64::from(glyph.x) + tx) * 4.0 + 0.5).floor() / 4.0;
+        let snapped_y = anyrender_directwrite::hinted_baseline(scale_y * f64::from(glyph.y) + ty);
         Glyph {
-            x: ((x - e) / a) as f32,
-            y: ((y - f) / d) as f32,
+            x: f64_to_f32((snapped_x - tx) / scale_x),
+            y: f64_to_f32((snapped_y - ty) / scale_y),
             ..glyph
         }
     });
@@ -155,14 +170,14 @@ fn denormalize(font: &FontData, coords: &[i16]) -> Vec<([u8; 4], f32)> {
                 axes.location([(tag, value)])
                     .coords()
                     .get(axis.index())
-                    .map_or(0, |c| c.to_bits())
+                    .map_or(0, |coord| coord.to_bits())
             };
             let (mut low, mut high) = (axis.min_value(), axis.max_value());
             if normalized(axis.default_value()) == coord {
                 return (tag.to_be_bytes(), axis.default_value());
             }
             for _ in 0..40 {
-                let mid = (low + high) / 2.0;
+                let mid = f32::midpoint(low, high);
                 if normalized(mid) < coord {
                     low = mid;
                 } else {
@@ -186,27 +201,23 @@ fn source(face: &RunFace<'_>, colored: bool) -> Option<FontSource> {
     let gasp = font
         .gasp()
         .ok()
-        .filter(|t| t.version() <= 1 && t.num_ranges() <= 1024);
+        .filter(|table| table.version() <= 1 && table.num_ranges() <= 1024);
     let mut strikes = Vec::new();
     if let Ok(eblc) = font.eblc()
         && (eblc.major_version(), eblc.minor_version()) == (2, 0)
         && eblc.num_sizes() <= 1024
     {
-        strikes.extend(
-            eblc.bitmap_sizes()
-                .iter()
-                .filter(|s| {
-                    s.ppem_x() == s.ppem_y()
-                        && s.end_glyph_index().to_u32() >= s.start_glyph_index().to_u32() + 3
-                })
-                .map(|s| s.ppem_y()),
-        );
+        strikes.extend(eblc.bitmap_sizes().iter().filter_map(|size| {
+            (size.ppem_x() == size.ppem_y()
+                && size.end_glyph_index().to_u32() >= size.start_glyph_index().to_u32() + 3)
+                .then_some(size.ppem_y())
+        }));
         if let Some(data) = font.table_data(Tag::new(b"EBSC")) {
             let data = data.as_bytes();
             if let Some(header) = data.get(..8)
                 && header[..4] == [0, 2, 0, 0]
                 && let Ok(count) = <[u8; 4]>::try_from(&header[4..])
-                && let count = u32::from_be_bytes(count) as usize
+                && let Ok(count) = usize::try_from(u32::from_be_bytes(count))
                 && count <= 1024
                 && let Some(records) = data.get(8..8 + count * 28)
             {
@@ -215,29 +226,34 @@ fn source(face: &RunFace<'_>, colored: bool) -> Option<FontSource> {
                         .as_chunks::<28>()
                         .0
                         .iter()
-                        .filter(|r| r[24] == r[25])
-                        .map(|r| r[24]),
+                        .filter(|rec| rec[24] == rec[25])
+                        .map(|rec| rec[24]),
                 );
             }
         }
     }
+    let (gasp_version, ranges) = if let Some(table) = gasp {
+        (
+            Some(table.version()),
+            table
+                .gasp_ranges()
+                .iter()
+                .map(|range| (range.range_max_ppem(), range.range_gasp_behavior().bits()))
+                .collect(),
+        )
+    } else {
+        (None, Vec::new())
+    };
     let data = face.font.clone();
     Some(FontSource {
         axes: Box::new(move |coords| denormalize(&data, coords)),
-        gasp_version: gasp.as_ref().map(|t| t.version()),
-        ranges: gasp
-            .map(|t| {
-                t.gasp_ranges()
-                    .iter()
-                    .map(|r| (r.range_max_ppem(), r.range_gasp_behavior().bits()))
-                    .collect()
-            })
-            .unwrap_or_default(),
+        gasp_version,
+        ranges,
         strikes,
         hinted: font
             .maxp()
             .ok()
-            .and_then(|t| t.max_size_of_instructions())
+            .and_then(|table| table.max_size_of_instructions())
             .unwrap_or(0)
             > 0,
     })

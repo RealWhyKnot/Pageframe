@@ -38,10 +38,15 @@ enum Turn {
     Sideways,
 }
 
+enum FaceHinting {
+    Unsupported,
+    Ready(Option<HintingInstance>),
+}
+
 #[derive(Default)]
 pub(super) struct SampledCache {
     paths: HashMap<(Turn, GlyphKey), Option<Arc<BezPath>>>,
-    faces: HashMap<(Turn, FaceKey), Option<Option<HintingInstance>>>,
+    faces: HashMap<(Turn, FaceKey), FaceHinting>,
 }
 
 #[derive(Clone, Copy)]
@@ -55,7 +60,7 @@ pub(super) struct SampledFrame {
 impl SampledFrame {
     pub(super) fn new(transform: Affine) -> Option<Self> {
         let [first, second, third, fourth, _, _] = transform.as_coeffs();
-        if second == 0.0 && third == 0.0 && first > 0.0 && fourth == first {
+        if second == 0.0 && third == 0.0 && first > 0.0 && (fourth - first).abs() < f64::EPSILON {
             return Some(Self {
                 transform,
                 turn: Turn::Level,
@@ -64,13 +69,14 @@ impl SampledFrame {
             });
         }
         let scale = second.abs();
-        (first == 0.0 && fourth == 0.0 && scale > 0.0 && third == -second).then(|| Self {
-            transform,
-            turn: Turn::Sideways,
-            rotation: Affine::new([0.0, second / scale, third / scale, 0.0, 0.0, 0.0])
-                * Affine::FLIP_Y,
-            scale,
-        })
+        (first == 0.0 && fourth == 0.0 && scale > 0.0 && (third + second).abs() < f64::EPSILON)
+            .then(|| Self {
+                transform,
+                turn: Turn::Sideways,
+                rotation: Affine::new([0.0, second / scale, third / scale, 0.0, 0.0, 0.0])
+                    * Affine::FLIP_Y,
+                scale,
+            })
     }
 
     pub(super) fn ppem(self, font_size: f32) -> Option<f32> {
@@ -100,14 +106,17 @@ impl SampledCache {
             self.faces.clear();
         }
         let turn = frame.turn;
-        let Some(instance) = self
-            .faces
-            .entry((turn, face.key()))
-            .or_insert_with(|| {
-                let font = face.font_ref()?;
-                point_sampled(&font, face.ppem()).then(|| hinting_instance(face, &font, turn))
+        let FaceHinting::Ready(instance) =
+            self.faces.entry((turn, face.key())).or_insert_with(|| {
+                let Some(font) = face.font_ref() else {
+                    return FaceHinting::Unsupported;
+                };
+                if point_sampled(&font, face.ppem()) {
+                    FaceHinting::Ready(hinting_instance(face, &font, turn))
+                } else {
+                    FaceHinting::Unsupported
+                }
             })
-            .as_ref()
         else {
             return false;
         };
@@ -116,17 +125,16 @@ impl SampledCache {
         }
         for glyph in glyphs {
             let key = (turn, face.glyph_key(glyph));
-            let path = match self.paths.get(&key) {
-                Some(path) => path.as_ref().map(Arc::clone),
-                None => {
-                    let path = match turn {
-                        Turn::Sideways => sideways_outline(face, instance.as_ref(), glyph),
-                        Turn::Level => level_outline(face, instance.as_ref(), glyph),
-                    }
-                    .map(Arc::new);
-                    self.paths.insert(key, path.as_ref().map(Arc::clone));
-                    path
+            let path = if let Some(path) = self.paths.get(&key) {
+                path.as_ref().map(Arc::clone)
+            } else {
+                let path = match turn {
+                    Turn::Sideways => sideways_outline(face, instance.as_ref(), glyph),
+                    Turn::Level => level_outline(face, instance.as_ref(), glyph),
                 }
+                .map(Arc::new);
+                self.paths.insert(key, path.as_ref().map(Arc::clone));
+                path
             };
             let Some(path) = path else {
                 out.clear();

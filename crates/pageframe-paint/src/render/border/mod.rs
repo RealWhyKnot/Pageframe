@@ -33,41 +33,53 @@ const LIGHT_THRESHOLD: f32 = 3.0 * 20.0 * 20.0;
 const LIGHTENED_BLACK: f32 = 84.0 / 255.0;
 
 fn byte_channels(color: Color) -> [f32; 4] {
-    let [r, g, b, a] = color.components;
+    let [red, green, blue, alpha] = color.components;
     [
-        (r * 255.0).round() / 255.0,
-        (g * 255.0).round() / 255.0,
-        (b * 255.0).round() / 255.0,
-        a,
+        (red * 255.0).round() / 255.0,
+        (green * 255.0).round() / 255.0,
+        (blue * 255.0).round() / 255.0,
+        alpha,
     ]
 }
 
-fn scaled(r: f32, g: f32, b: f32, a: f32, multiplier: f32) -> Color {
+fn scaled(red: f32, green: f32, blue: f32, alpha: f32, multiplier: f32) -> Color {
     let channel = |value: f32| (value * multiplier * CHANNEL_SCALE).floor() / 255.0;
-    Color::new([channel(r), channel(g), channel(b), a])
+    Color::new([channel(red), channel(green), channel(blue), alpha])
 }
 
 fn darken(color: Color) -> Color {
-    let [r, g, b, a] = byte_channels(color);
-    let v = r.max(g).max(b);
-    if v == 0.0 {
+    let [red, green, blue, alpha] = byte_channels(color);
+    let max_channel = red.max(green).max(blue);
+    if max_channel == 0.0 {
         return color;
     }
-    scaled(r, g, b, a, ((v - 0.33) / v).max(0.0))
+    scaled(
+        red,
+        green,
+        blue,
+        alpha,
+        ((max_channel - 0.33) / max_channel).max(0.0),
+    )
 }
 
 fn lighten(color: Color) -> Color {
-    let [r, g, b, a] = byte_channels(color);
-    let v = r.max(g).max(b);
-    if v == 0.0 {
-        return Color::new([LIGHTENED_BLACK, LIGHTENED_BLACK, LIGHTENED_BLACK, a]);
+    let [red, green, blue, alpha] = byte_channels(color);
+    let max_channel = red.max(green).max(blue);
+    if max_channel == 0.0 {
+        return Color::new([LIGHTENED_BLACK, LIGHTENED_BLACK, LIGHTENED_BLACK, alpha]);
     }
-    scaled(r, g, b, a, (v + 0.33).min(1.0) / v)
+    scaled(
+        red,
+        green,
+        blue,
+        alpha,
+        (max_channel + 0.33).min(1.0) / max_channel,
+    )
 }
 
 fn squared_distance(color: Color, target: f32) -> f32 {
-    let [r, g, b, _] = byte_channels(color);
-    [r, g, b]
+    let [red, green, blue, _] = byte_channels(color);
+    [red, green, blue]
         .iter()
         .map(|channel| ((channel - target) * 255.0).round().powi(2))
         .sum()
@@ -199,7 +211,10 @@ impl ElementCx<'_, '_> {
             let color = colors[0];
             let same_color = colors.iter().all(|side| *side == color);
             let bw = self.frame.border_width;
-            let uniform_width = bw.x0 == bw.y0 && bw.x0 == bw.x1 && bw.x0 == bw.y1 && bw.x0 > 0.0;
+            let uniform_width = (bw.x0 - bw.y0).abs() < f64::EPSILON
+                && (bw.x0 - bw.x1).abs() < f64::EPSILON
+                && (bw.x0 - bw.y1).abs() < f64::EPSILON
+                && bw.x0 > 0.0;
             if same_color && uniform_width && color.components[3] > 0.0 {
                 let bb = self.frame.border_box;
                 let pb = self.frame.padding_box;
@@ -221,7 +236,7 @@ impl ElementCx<'_, '_> {
                     // `r`, inner radius `r - width`, concentric). For 0 < r < width CSS
                     // draws a rounded outer edge against a sharp inner corner, which a
                     // stroke can't represent — leave those to the per-edge fill.
-                    let is_exact = |r: Vec2| r.x == 0.0 || r.x >= width;
+                    let is_exact = |corner: Vec2| corner.x == 0.0 || corner.x >= width;
                     let stroke_is_exact = is_exact(radii.top_left)
                         && is_exact(radii.top_right)
                         && is_exact(radii.bottom_right)
@@ -230,7 +245,7 @@ impl ElementCx<'_, '_> {
                         let half_width = width / 2.0;
                         // Center-line rect, and corner radii shrunk to match.
                         let centerline_box = bb - Insets::uniform(half_width);
-                        let centerline_radius = |r: Vec2| (r.x - half_width).max(0.0);
+                        let centerline_radius = |corner: Vec2| (corner.x - half_width).max(0.0);
                         let radii = kurbo::RoundedRectRadii::new(
                             centerline_radius(radii.top_left),
                             centerline_radius(radii.top_right),
@@ -245,8 +260,8 @@ impl ElementCx<'_, '_> {
                     // Center-line radii, straight from the boxes.
                     let rx = (bb.width() + pb.width()) / 4.0;
                     let ry = (bb.height() + pb.height()) / 4.0;
-                    let e = kurbo::Ellipse::new(bb.center(), (rx, ry), 0.0);
-                    scene.stroke(&stroke, self.transform, color, None, &e);
+                    let ellipse = kurbo::Ellipse::new(bb.center(), (rx, ry), 0.0);
+                    scene.stroke(&stroke, self.transform, color, None, &ellipse);
                     return;
                 }
             }
@@ -268,7 +283,7 @@ impl ElementCx<'_, '_> {
         let one_width = widths.x0 > 0.0
             && [widths.y0, widths.x1, widths.y1]
                 .iter()
-                .all(|width| *width == widths.x0);
+                .all(|width| (*width - widths.x0).abs() < f64::EPSILON);
         if all_dashed
             && one_color
             && one_width
@@ -287,7 +302,7 @@ impl ElementCx<'_, '_> {
                 sides.push((edge, edge_style, color));
             }
         }
-        sides.sort_by(|a, b| paint_order(a).total_cmp(&paint_order(b)));
+        sides.sort_by(|left, right| paint_order(left).total_cmp(&paint_order(right)));
 
         let mut borders: SmallVec<[(Color, BezPath); 8]> = SmallVec::new();
         for (index, &(edge, edge_style, color)) in sides.iter().enumerate() {
@@ -316,8 +331,8 @@ impl ElementCx<'_, '_> {
                 }
                 BorderStyle::Inset | BorderStyle::Outset => {
                     let inset = edge_style == BorderStyle::Inset;
-                    let shade = beveled_edge_color(color, edge, inset);
-                    borders.push((shade, shape(&self.frame)));
+                    let shaded_color = beveled_edge_color(color, edge, inset);
+                    borders.push((shaded_color, shape(&self.frame)));
                 }
                 BorderStyle::Groove | BorderStyle::Ridge => {
                     if self.edge_width(edge) <= 1.0 {
@@ -334,7 +349,7 @@ impl ElementCx<'_, '_> {
                     };
                     let mitred_evenly = neighbours
                         .iter()
-                        .all(|side| self.edge_width(*side) == width);
+                        .all(|side| (self.edge_width(*side) - width).abs() < f64::EPSILON);
                     let opaque = outer.components[3] >= 1.0;
                     let outer_shape =
                         if opaque && (self.frame.has_border_radius() || !mitred_evenly) {

@@ -80,7 +80,8 @@ impl Slot {
             (Slot::Empty, _) | (_, Slot::Hidden) => true,
             (Slot::Hidden, _) => false,
             (Slot::Line(old), Slot::Line(new)) => {
-                new.width > old.width || (new.width == old.width && new.style > old.style)
+                new.width > old.width
+                    || ((new.width - old.width).abs() < f64::EPSILON && new.style > old.style)
             }
         }
     }
@@ -307,10 +308,16 @@ fn joint(before: Slot, after: Slot, over: Slot, under: Slot) -> Joint {
     }
 }
 
-fn stretch(start: &mut f64, size: &mut f64, by: f64, wins: bool, at_start: bool) {
+#[derive(Clone, Copy)]
+enum StretchEnd {
+    Start,
+    End,
+}
+
+fn stretch(start: &mut f64, size: &mut f64, by: f64, wins: bool, end: StretchEnd) {
     let by = if wins { by / 2.0 } else { -by / 2.0 };
     *size += by;
-    if at_start {
+    if matches!(end, StretchEnd::Start) {
         *start -= by;
     }
 }
@@ -370,7 +377,7 @@ impl Span {
     }
 
     fn dot(&self, along: f64, radius: f64) -> BezPath {
-        let cross = (self.cross.start + self.cross.end) / 2.0;
+        let cross = f64::midpoint(self.cross.start, self.cross.end);
         let centre = if self.is_horizontal {
             Point::new(along, cross)
         } else {
@@ -479,7 +486,7 @@ impl<S: PaintScene> Brush<'_, S> {
                 self.block(span.rect(span.along.clone(), far), line.color);
             }
             LineStyle::Groove | LineStyle::Ridge if thickness > 1.0 => {
-                let middle = span.cross.start + ((thickness + 1.0) / 2.0).floor();
+                let middle = span.cross.start + f64::midpoint(thickness, 1.0).floor();
                 let is_groove = line.style == LineStyle::Groove;
                 let near = beveled_edge_color(line.color, side, is_groove);
                 let far = beveled_edge_color(line.color, side, !is_groove);
@@ -489,11 +496,11 @@ impl<S: PaintScene> Brush<'_, S> {
             }
             LineStyle::Dashed => self.dashes(&span, thickness, line.color, false),
             LineStyle::Dotted if thickness <= 3.0 => {
-                self.dashes(&span, thickness, line.color, true)
+                self.dashes(&span, thickness, line.color, true);
             }
             LineStyle::Dotted => self.dots(&span, thickness, line.color),
             LineStyle::Double | LineStyle::Groove | LineStyle::Ridge | LineStyle::Solid => {
-                self.block(rect, line.color)
+                self.block(rect, line.color);
             }
         }
     }
@@ -565,25 +572,28 @@ impl<S: PaintScene> Brush<'_, S> {
         let length = span.along.end - span.along.start;
         let by_four = length % 4.0;
         let by_six = length % 6.0;
+        let eq = |lhs: f64, rhs: f64| (lhs - rhs).abs() < f64::EPSILON;
         let mut start_dot = None;
         let mut end_dot = None;
-        if (width == 1.0 && length % 2.0 == 0.0) || (width == 3.0 && by_six == 0.0) {
+        if (eq(width, 1.0) && length % 2.0 == 0.0) || (eq(width, 3.0) && by_six == 0.0) {
             start_dot = Some((1.0, 1.0));
         }
-        if (width == 2.0 && (by_four == 0.0 || by_four == 1.0))
-            || (width == 3.0 && (by_six == 1.0 || by_six == 2.0))
+        if (eq(width, 2.0) && (by_four == 0.0 || eq(by_four, 1.0)))
+            || (eq(width, 3.0) && (eq(by_six, 1.0) || eq(by_six, 2.0)))
         {
             start_dot = Some((start_dot.map_or(0.0, |(growth, _)| growth), -1.0));
         }
-        if (width == 2.0 && by_four == 0.0) || (width == 3.0 && by_six == 1.0) {
+        if (eq(width, 2.0) && by_four == 0.0) || (eq(width, 3.0) && eq(by_six, 1.0)) {
             end_dot = Some(0.0);
         }
-        if (width == 2.0 && by_four == 3.0) || (width == 3.0 && (by_six == 4.0 || by_six == 5.0)) {
+        if (eq(width, 2.0) && eq(by_four, 3.0))
+            || (eq(width, 3.0) && (eq(by_six, 4.0) || eq(by_six, 5.0)))
+        {
             start_dot = Some((start_dot.map_or(0.0, |(growth, _)| growth), 1.0));
         }
-        if width == 3.0 && by_six == 5.0 {
+        if eq(width, 3.0) && eq(by_six, 5.0) {
             end_dot = Some(0.0);
-        } else if width == 3.0 && by_six == 0.0 {
+        } else if eq(width, 3.0) && by_six == 0.0 {
             end_dot = Some(1.0);
         }
         let mut along = span.along.clone();
@@ -599,6 +609,12 @@ impl<S: PaintScene> Brush<'_, S> {
         }
         along
     }
+}
+
+struct CollectedCellBorders {
+    column_lines: Vec<f64>,
+    row_lines: Vec<f64>,
+    cells: HashMap<NodeId, (Range<usize>, Range<usize>)>,
 }
 
 pub(crate) struct Edges {
@@ -637,24 +653,64 @@ impl Edges {
         let is_rtl = table_style
             .as_ref()
             .is_some_and(|style| style.clone_direction() == Direction::Rtl);
-        let sides = |node_id: NodeId, order: usize| {
-            let style = dom.get_node(node_id)?.primary_styles()?;
-            Some(Sides::new(&style, is_rtl, scale, order))
-        };
 
         let mut grid = Grid::new(columns, rows);
-        let mut column_lines = vec![None; columns + 1];
-        let mut row_lines = vec![None; rows + 1];
-        let mut cells = HashMap::with_capacity(table.cells.len());
         let mut order = 0;
+        let CollectedCellBorders {
+            column_lines,
+            row_lines,
+            cells,
+        } = Self::collect_cell_borders(dom, node, scale, is_rtl, &mut grid, &mut order);
+        let (sections, shifts) =
+            Self::collect_sections_and_columns(dom, node, scale, is_rtl, &mut grid, &mut order);
+
+        order += 1;
+        if let Some(style) = &table_style {
+            grid.merge(
+                0..rows,
+                0..columns,
+                &Sides::new(style, is_rtl, scale, order),
+            );
+        }
+        Some(Self {
+            grid,
+            column_lines,
+            row_lines,
+            sections,
+            shifts,
+            cells,
+            is_rtl,
+        })
+    }
+
+    fn collect_cell_borders(
+        dom: &BaseDocument,
+        node: &Node,
+        scale: f64,
+        is_rtl: bool,
+        grid: &mut Grid,
+        order: &mut usize,
+    ) -> CollectedCellBorders {
+        let Some(SpecialElementData::TableRoot(table)) =
+            node.element_data().map(|data| &data.special_data)
+        else {
+            return CollectedCellBorders {
+                column_lines: Vec::new(),
+                row_lines: Vec::new(),
+                cells: HashMap::new(),
+            };
+        };
+        let mut column_lines = vec![None; grid.columns + 1];
+        let mut row_lines = vec![None; grid.rows + 1];
+        let mut cells = HashMap::with_capacity(table.cells.len());
         for cell in &table.cells {
-            order += 1;
+            *order += 1;
             let cell_rows = cell.rows();
             let cell_columns = cell.columns();
             if cell_rows.len() > 1 || cell_columns.len() > 1 {
                 grid.block_inside(cell_rows.clone(), cell_columns.clone());
             }
-            if let Some(sides) = sides(cell.node_id, order) {
+            if let Some(sides) = node_sides(dom, cell.node_id, is_rtl, scale, *order) {
                 grid.merge(cell_rows.clone(), cell_columns.clone(), &sides);
             }
             let Some(cell_node) = dom.get_node(cell.node_id) else {
@@ -689,11 +745,32 @@ impl Edges {
         }
         fill_lines(&mut column_lines);
         fill_lines(&mut row_lines);
+        CollectedCellBorders {
+            column_lines: column_lines.into_iter().flatten().collect(),
+            row_lines: row_lines.into_iter().flatten().collect(),
+            cells,
+        }
+    }
 
+    fn collect_sections_and_columns(
+        dom: &BaseDocument,
+        node: &Node,
+        scale: f64,
+        is_rtl: bool,
+        grid: &mut Grid,
+        order: &mut usize,
+    ) -> (Vec<Range<usize>>, Vec<Vec2>) {
+        let Some(SpecialElementData::TableRoot(table)) =
+            node.element_data().map(|data| &data.special_data)
+        else {
+            return (Vec::new(), Vec::new());
+        };
+        let rows = grid.rows;
+        let columns = grid.columns;
         let mut sections: Vec<Range<usize>> = Vec::new();
         for (index, row) in table.rows.iter().enumerate() {
-            order += 1;
-            if let Some(sides) = sides(row.node_id, order) {
+            *order += 1;
+            if let Some(sides) = node_sides(dom, row.node_id, is_rtl, scale, *order) {
                 grid.merge(index..index + 1, 0..columns, &sides);
             }
             match sections.last_mut() {
@@ -703,14 +780,17 @@ impl Edges {
         }
         let mut shifts = Vec::with_capacity(sections.len() + 1);
         for section in &sections {
-            order += 1;
+            *order += 1;
             let group = table.rows[section.start].group;
             let shift = group
                 .and_then(|group| dom.get_node(group))
-                .map(|group| table.group_offset(group, is_rtl))
-                .unwrap_or(taffy::Point::ZERO);
+                .map_or(taffy::Point::ZERO, |group| {
+                    table.group_offset(group, is_rtl)
+                });
             shifts.push(Vec2::new(f64::from(shift.x), f64::from(shift.y)) * scale);
-            if let Some(sides) = group.and_then(|group| sides(group, order)) {
+            if let Some(sides) =
+                group.and_then(|group| node_sides(dom, group, is_rtl, scale, *order))
+            {
                 grid.merge(section.clone(), 0..columns, &sides);
             }
         }
@@ -723,16 +803,16 @@ impl Edges {
                 .and_then(|node| node.primary_styles())
                 .is_some_and(|style| style.clone_display().inside() == DisplayInside::TableColumn)
         };
-        order += 1;
+        *order += 1;
         for (index, column) in table.columns.iter().enumerate().take(columns) {
             if !is_column(column.node_id) {
                 continue;
             }
-            if let Some(sides) = sides(column.node_id, order) {
+            if let Some(sides) = node_sides(dom, column.node_id, is_rtl, scale, *order) {
                 grid.merge(0..rows, index..index + 1, &sides);
             }
         }
-        order += 1;
+        *order += 1;
         let group_of = |index: usize| {
             let column = table.columns.get(index)?;
             match column.group {
@@ -749,28 +829,14 @@ impl Edges {
             while end < grouped && group_of(end) == group {
                 end += 1;
             }
-            if let Some(sides) = group.and_then(|group| sides(group, order)) {
+            if let Some(sides) =
+                group.and_then(|group| node_sides(dom, group, is_rtl, scale, *order))
+            {
                 grid.merge(0..rows, start..end, &sides);
             }
             start = end;
         }
-        order += 1;
-        if let Some(style) = &table_style {
-            grid.merge(
-                0..rows,
-                0..columns,
-                &Sides::new(style, is_rtl, scale, order),
-            );
-        }
-        Some(Self {
-            grid,
-            column_lines: column_lines.into_iter().flatten().collect(),
-            row_lines: row_lines.into_iter().flatten().collect(),
-            sections,
-            shifts,
-            cells,
-            is_rtl,
-        })
+        (sections, shifts)
     }
 
     fn physical(&self, start: f64, size: f64) -> (f64, f64) {
@@ -809,8 +875,14 @@ impl Edges {
                             start.versus != Ordering::Greater && start.block != Ordering::Greater;
                         let end_wins =
                             end.versus != Ordering::Greater && end.block != Ordering::Less;
-                        stretch(&mut top, &mut height, start.down, start_wins, true);
-                        stretch(&mut top, &mut height, end.down, end_wins, false);
+                        stretch(
+                            &mut top,
+                            &mut height,
+                            start.down,
+                            start_wins,
+                            StretchEnd::Start,
+                        );
+                        stretch(&mut top, &mut height, end.down, end_wins, StretchEnd::End);
                         let (x0, x1) =
                             self.physical(self.column_lines[column] - line.width / 2.0, line.width);
                         brush.edge(Rect::new(x0, top, x1, top + height) + *shift, false, line);
@@ -837,8 +909,20 @@ impl Edges {
                         let start_wins =
                             start.versus != Ordering::Less && start.inline != Ordering::Greater;
                         let end_wins = end.versus != Ordering::Less && end.inline != Ordering::Less;
-                        stretch(&mut inline, &mut width, start.across, start_wins, true);
-                        stretch(&mut inline, &mut width, end.across, end_wins, false);
+                        stretch(
+                            &mut inline,
+                            &mut width,
+                            start.across,
+                            start_wins,
+                            StretchEnd::Start,
+                        );
+                        stretch(
+                            &mut inline,
+                            &mut width,
+                            end.across,
+                            end_wins,
+                            StretchEnd::End,
+                        );
                         let (x0, x1) = self.physical(inline, width);
                         let top = self.row_lines[row] - line.width / 2.0;
                         brush.edge(
@@ -854,10 +938,25 @@ impl Edges {
     }
 }
 
+fn node_sides(
+    dom: &BaseDocument,
+    node_id: NodeId,
+    is_rtl: bool,
+    scale: f64,
+    order: usize,
+) -> Option<Sides> {
+    let style = dom.get_node(node_id)?.primary_styles()?;
+    Some(Sides::new(&style, is_rtl, scale, order))
+}
+
 fn snap_origin(transform: Affine) -> Vec2 {
-    let [a, b, c, d, x, y] = transform.as_coeffs();
-    if [a, b, c, d] == [1.0, 0.0, 0.0, 1.0] {
-        Vec2::new(x, y)
+    let [scale_x, skew_y, skew_x, scale_y, tx, ty] = transform.as_coeffs();
+    if (scale_x - 1.0).abs() < f64::EPSILON
+        && skew_y == 0.0
+        && skew_x == 0.0
+        && (scale_y - 1.0).abs() < f64::EPSILON
+    {
+        Vec2::new(tx, ty)
     } else {
         Vec2::ZERO
     }

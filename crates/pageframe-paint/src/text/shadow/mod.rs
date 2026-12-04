@@ -39,7 +39,7 @@ pub(super) fn blurred_shadow_image(
         return None;
     }
     let origin = kurbo::Vec2::new(bounds.x0, bounds.y0);
-    let (width, height) = (bounds.width() as u32, bounds.height() as u32);
+    let (width, height) = (bounds.width().to_u32()?, bounds.height().to_u32()?);
 
     let mut hasher = DefaultHasher::new();
     describe(&mut hasher, origin);
@@ -57,17 +57,25 @@ pub(super) fn blurred_shadow_image(
         height,
     );
     let mut alpha: Vec<u8> = coverage.as_chunks::<4>().0.iter().map(|px| px[3]).collect();
-    blur::mask_blur(&mut alpha, width as usize, height as usize, std_deviation);
+    blur::mask_blur(
+        &mut alpha,
+        usize::try_from(width).ok()?,
+        usize::try_from(height).ok()?,
+        std_deviation,
+    );
 
-    let [r, g, b, a] = color.to_rgba8().to_u8_array();
+    let [red, green, blue, alpha_channel] = color.to_rgba8().to_u8_array();
     let data: Vec<u8> = alpha
         .iter()
         .flat_map(|&coverage| {
             [
-                r,
-                g,
-                b,
-                (f32::from(coverage) * f32::from(a) / 255.0).round() as u8,
+                red,
+                green,
+                blue,
+                (f32::from(coverage) * f32::from(alpha_channel) / 255.0)
+                    .round()
+                    .to_u8()
+                    .unwrap_or(0),
             ]
         })
         .collect();
@@ -104,8 +112,8 @@ pub(crate) fn gaussian_blur(values: &mut [f32], width: usize, height: usize, std
         }
     }
     for (len, left) in boxes {
-        for x in 0..width {
-            box_blur_line(&mut values[x..], width, &mut scratch[..height], len, left);
+        for col in 0..width {
+            box_blur_line(&mut values[col..], width, &mut scratch[..height], len, left);
         }
     }
 }
@@ -120,11 +128,11 @@ fn box_blur_line(values: &mut [f32], stride: usize, out: &mut [f32], len: usize,
     };
     let scale = len.to_f32().unwrap_or(1.0);
     let mut sum: f32 = (0..len).map(at).sum();
-    for (i, slot) in out.iter_mut().enumerate() {
+    for (idx, slot) in out.iter_mut().enumerate() {
         *slot = sum / scale;
-        sum += at(i + len) - at(i);
+        sum += at(idx + len) - at(idx);
     }
-    for (i, value) in out.iter().enumerate() {
-        values[i * stride] = *value;
+    for (idx, value) in out.iter().enumerate() {
+        values[idx * stride] = *value;
     }
 }

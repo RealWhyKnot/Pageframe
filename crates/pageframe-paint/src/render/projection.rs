@@ -24,27 +24,27 @@ pub(super) struct Projection {
 }
 
 impl Projection {
-    fn w(&self, point: Point) -> f64 {
-        let m = &self.matrix;
-        (point.x * m.m14 + point.y * m.m24) / self.scale + m.m44
+    fn proj_w(&self, point: Point) -> f64 {
+        let matrix = &self.matrix;
+        (point.x * matrix.m14 + point.y * matrix.m24) / self.scale + matrix.m44
     }
 
     fn project(&self, point: Point) -> Option<Point> {
-        let m = &self.matrix;
-        let w = self.w(point);
-        if !in_front(w) {
+        let matrix = &self.matrix;
+        let weight = self.proj_w(point);
+        if !in_front(weight) {
             return None;
         }
-        let (x, y) = (point.x / self.scale, point.y / self.scale);
+        let (px, py) = (point.x / self.scale, point.y / self.scale);
         Some(Point::new(
-            (x * m.m11 + y * m.m21 + m.m41) / w * self.scale,
-            (x * m.m12 + y * m.m22 + m.m42) / w * self.scale,
+            (px * matrix.m11 + py * matrix.m21 + matrix.m41) / weight * self.scale,
+            (px * matrix.m12 + py * matrix.m22 + matrix.m42) / weight * self.scale,
         ))
     }
 
     fn assess(&self, cell: Rect, visible: Rect) -> Piece {
-        let m = &self.matrix;
-        let split_x_for_w = (m.m14 * cell.width()).abs() >= (m.m24 * cell.height()).abs();
+        let matrix = &self.matrix;
+        let split_x_for_w = (matrix.m14 * cell.width()).abs() >= (matrix.m24 * cell.height()).abs();
         let footprint = self
             .clip_to_front(&corners(cell))
             .into_iter()
@@ -62,35 +62,34 @@ impl Projection {
             };
         }
 
-        let [a, b, c, d] = corners(cell);
-        let bend = |p: Point, q: Point| -> Option<f64> {
-            let (start, end) = (self.project(p)?, self.project(q)?);
-            let middle = self.project(p.midpoint(q))?;
+        let [top_left, top_right, bottom_right, bottom_left] = corners(cell);
+        let bend = |from: Point, to: Point| -> Option<f64> {
+            let (start, end) = (self.project(from)?, self.project(to)?);
+            let middle = self.project(from.midpoint(to))?;
             Some(2.0 * (middle - start.midpoint(end)).hypot())
         };
         let bends = (|| {
-            let across_x = bend(a, b)?.max(bend(d, c)?);
-            let across_y = bend(a, d)?.max(bend(b, c)?);
-            let diagonal = bend(a, c)?.max(bend(b, d)?);
+            let across_x = bend(top_left, top_right)?.max(bend(bottom_left, bottom_right)?);
+            let across_y = bend(top_left, bottom_left)?.max(bend(top_right, bottom_right)?);
+            let diagonal = bend(top_left, bottom_right)?.max(bend(top_right, bottom_left)?);
             Some((across_x, across_y, diagonal))
         })();
-        match bends {
-            Some((across_x, across_y, diagonal)) => Piece {
+        if let Some((across_x, across_y, diagonal)) = bends {
+            Piece {
                 cell,
                 error: across_x.max(across_y).max(diagonal),
                 split_x: across_x >= across_y,
-            },
-            None => {
-                let thickness = if split_x_for_w {
-                    cell.width()
-                } else {
-                    cell.height()
-                };
-                Piece {
-                    cell,
-                    error: if thickness > 1.0 { f64::INFINITY } else { 0.0 },
-                    split_x: split_x_for_w,
-                }
+            }
+        } else {
+            let thickness = if split_x_for_w {
+                cell.width()
+            } else {
+                cell.height()
+            };
+            Piece {
+                cell,
+                error: if thickness > 1.0 { f64::INFINITY } else { 0.0 },
+                split_x: split_x_for_w,
             }
         }
     }
@@ -98,7 +97,7 @@ impl Projection {
     fn is_behind(&self, cell: Rect) -> bool {
         corners(cell)
             .iter()
-            .all(|&corner| !in_front(self.w(corner)))
+            .all(|&corner| !in_front(self.proj_w(corner)))
     }
 
     fn subdivide(&self, domain: Rect, visible: Rect, max_cells: usize) -> Vec<Rect> {
@@ -110,7 +109,7 @@ impl Projection {
             let Some((worst, _)) = pieces
                 .iter()
                 .enumerate()
-                .max_by(|(_, a), (_, b)| a.error.total_cmp(&b.error))
+                .max_by(|(_, left), (_, right)| left.error.total_cmp(&right.error))
                 .filter(|(_, piece)| piece.error > MAX_ERROR)
             else {
                 break;
@@ -141,13 +140,13 @@ impl Projection {
         let mut clipped = Vec::with_capacity(polygon.len() + 1);
         for (index, &current) in polygon.iter().enumerate() {
             let next = polygon[(index + 1) % polygon.len()];
-            let (w_current, w_next) = (self.w(current), self.w(next));
+            let (w_current, w_next) = (self.proj_w(current), self.proj_w(next));
             if in_front(w_current) {
                 clipped.push(current);
             }
             if in_front(w_current) != in_front(w_next) {
-                let t = (MIN_W - w_current) / (w_next - w_current);
-                clipped.push(current.lerp(next, t));
+                let factor = (MIN_W - w_current) / (w_next - w_current);
+                clipped.push(current.lerp(next, factor));
             }
         }
         clipped
@@ -170,9 +169,9 @@ fn corners(rect: Rect) -> [Point; 4] {
 }
 
 fn affine_through(from: [Point; 3], to: [Point; 3]) -> Option<Affine> {
-    let frame = |[a, b, c]: [Point; 3]| {
-        let (u, v) = (b - a, c - a);
-        Affine::new([u.x, u.y, v.x, v.y, a.x, a.y])
+    let frame = |[origin, first, second]: [Point; 3]| {
+        let (axis_u, axis_v) = (first - origin, second - origin);
+        Affine::new([axis_u.x, axis_u.y, axis_v.x, axis_v.y, origin.x, origin.y])
     };
     let source = frame(from);
     if source.determinant().abs() < 1e-9 {
@@ -218,8 +217,8 @@ impl PageframeDomPainter<'_, '_> {
         let border_box = Rect::new(
             0.0,
             0.0,
-            size.width as f64 * self.scale,
-            size.height as f64 * self.scale,
+            f64::from(size.width) * self.scale,
+            f64::from(size.height) * self.scale,
         );
         let position = self.node_position(node, parent_style_transform);
         let screen = Affine::translate(Vec2::new(-self.initial_x, -self.initial_y)) * position;
@@ -279,8 +278,8 @@ impl PageframeDomPainter<'_, '_> {
             &Rect::new(
                 self.initial_x,
                 self.initial_y,
-                self.initial_x + self.width as f64,
-                self.initial_y + self.height as f64,
+                self.initial_x + f64::from(self.width),
+                self.initial_y + f64::from(self.height),
             ),
             None,
             None,
@@ -364,6 +363,6 @@ impl PageframeDomPainter<'_, '_> {
     }
 }
 
-fn in_front(w: f64) -> bool {
-    w >= MIN_W
+fn in_front(weight: f64) -> bool {
+    weight >= MIN_W
 }

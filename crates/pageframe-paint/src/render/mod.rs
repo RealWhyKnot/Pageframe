@@ -72,7 +72,7 @@ use taffy::Layout;
 const SPAN_GROUP_REACH: f64 = 256.0;
 
 /// An opacity just below 1.0, used to force the renderer to allocate an isolated
-/// buffer for mask and text-clip isolation layers. Renderers (e.g. vello_cpu) may optimize
+/// buffer for mask and text-clip isolation layers. Renderers (e.g. `vello_cpu`) may optimize
 /// layers with `Mix::Normal`/`Compose::SrcOver` and an opacity of exactly 1.0 into
 /// plain non-isolated clip layers, in which case the `Compose::DestIn` mask
 /// compositing would erase the backdrop behind the element as well as the element's own
@@ -81,7 +81,7 @@ pub(super) const ALMOST_OPAQUE: f32 = 1.0 - f32::EPSILON;
 
 /// A short-lived struct which holds a bunch of parameters for rendering a scene so
 /// that we don't have to pass them down as parameters
-pub struct PageframeDomPainter<'dom, 'a> {
+pub(crate) struct PageframeDomPainter<'dom, 'a> {
     /// Input parameters (read only) for generating the Scene
     pub(crate) dom: &'dom BaseDocument,
     pub(crate) scale: f64,
@@ -103,7 +103,7 @@ pub struct PageframeDomPainter<'dom, 'a> {
     pub(crate) deferred_paints: RefCell<Vec<DeferredPaint>>,
     pub(crate) table_edges: RefCell<HashMap<NodeId, Option<Rc<table_borders::Edges>>>>,
     inline_paints: RefCell<HashMap<NodeId, Rc<inline_groups::InlinePaint>>>,
-    /// Cached selection ranges for O(1) lookup: node_id -> (start_offset, end_offset)
+    /// Cached selection ranges for O(1) lookup: `node_id` -> (`start_offset`, `end_offset`)
     pub(crate) selection_ranges: HashMap<NodeId, (usize, usize)>,
 
     // Pre-computed `Scene`s for each CustomWidget
@@ -118,8 +118,8 @@ pub struct PageframeDomPainter<'dom, 'a> {
 }
 
 impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
-    /// Create a new PageframeDomPainter for the given document
-    pub fn new(
+    /// Create a new `PageframeDomPainter` for the given document
+    pub(crate) fn new(
         dom: &'dom BaseDocument,
         scale: f64,
         width: u32,
@@ -173,7 +173,7 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
     ///
     /// This assumes styles are resolved and layout is complete.
     /// Make sure you do those before trying to render
-    pub fn paint_scene(&self, scene: &mut impl PaintScene) {
+    pub(crate) fn paint_scene(&self, scene: &mut impl PaintScene) {
         if self.dom.has_pending_critical_resources() {
             return;
         }
@@ -188,8 +188,9 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
             return;
         };
         let root_id = root_element.id;
-        let bg_width = (self.width as f32).max(root_element.final_layout().size.width);
-        let bg_height = (self.height as f32).max(root_element.final_layout().size.height);
+        let bg_width = f64::from(self.width).max(f64::from(root_element.final_layout().size.width));
+        let bg_height =
+            f64::from(self.height).max(f64::from(root_element.final_layout().size.height));
 
         let background_color = self
             .canvas_source
@@ -204,17 +205,15 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
 
         if let Some(bg_color) = background_color {
             let bg_color = bg_color.as_srgb_color();
-            let rect = Rect::from_origin_size(
-                (self.initial_x, self.initial_y),
-                (bg_width as f64, bg_height as f64),
-            );
+            let rect =
+                Rect::from_origin_size((self.initial_x, self.initial_y), (bg_width, bg_height));
             scene.fill(Fill::NonZero, Affine::IDENTITY, bg_color, None, &rect);
         }
 
         // The root clip rectangle is the viewport (in screen coordinates, with the
         // initial offset already subtracted). Elements outside of this are culled, and
         // scrollports narrow this rectangle further for their descendants.
-        let viewport_clip_rect = Rect::new(0.0, 0.0, self.width as f64, self.height as f64);
+        let viewport_clip_rect = Rect::new(0.0, 0.0, f64::from(self.width), f64::from(self.height));
 
         self.render_element(
             scene,
@@ -229,35 +228,34 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
         self.draw_select_popup(scene);
 
         // Render debug overlay
-        if self.dom.devtools().highlight_hover {
-            if let Some(node_id) = self.dom.as_ref().get_hover_node_id() {
-                render_debug_overlay(
-                    scene,
-                    self.dom,
-                    node_id,
-                    self.scale,
-                    self.initial_x,
-                    self.initial_y,
-                );
-            }
+        if self.dom.devtools().highlight_hover
+            && let Some(node_id) = self.dom.as_ref().get_hover_node_id()
+        {
+            render_debug_overlay(
+                scene,
+                self.dom,
+                node_id,
+                self.scale,
+                self.initial_x,
+                self.initial_y,
+            );
         }
-        if let Some(node_id) = self.dom.devtools().highlight_node {
+        if let Some(node_id) = self.dom.devtools().highlight_node
             // Only nodes with element data have a layout to visualise
-            if self
+            && self
                 .dom
                 .as_ref()
                 .get_node(node_id)
                 .is_some_and(|node| node.element_data().is_some())
-            {
-                render_debug_overlay(
-                    scene,
-                    self.dom,
-                    node_id,
-                    self.scale,
-                    self.initial_x,
-                    self.initial_y,
-                );
-            }
+        {
+            render_debug_overlay(
+                scene,
+                self.dom,
+                node_id,
+                self.scale,
+                self.initial_x,
+                self.initial_y,
+            );
         }
     }
 
@@ -305,7 +303,10 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
 
     fn node_position(&self, node: &Node, parent: Affine) -> Affine {
         let location = node.final_layout().location;
-        parent * Affine::translate(Vec2::new(location.x as f64, location.y as f64) * self.scale)
+        parent
+            * Affine::translate(
+                Vec2::new(f64::from(location.x), f64::from(location.y)) * self.scale,
+            )
     }
 
     fn scrolled_transform(&self, node: &Node, transform: Affine) -> Affine {
@@ -326,9 +327,9 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
         };
         let element = node.element_data();
         self.root_element_id != Some(node.id)
-            && (element.and_then(|e| e.raster_image_data()).is_some()
-                || element.and_then(|e| e.sub_doc_data()).is_some()
-                || element.and_then(|e| e.text_input_data()).is_some()
+            && (element.and_then(ElementData::raster_image_data).is_some()
+                || element.and_then(ElementData::sub_doc_data).is_some()
+                || element.and_then(ElementData::text_input_data).is_some()
                 || contain_paint
                 || node
                     .used_overflow()
@@ -372,50 +373,50 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
             None,
         );
         let transform = self.scrolled_transform(node, transform);
-        if node.flags.is_inline_root() {
-            if let Some(layout) = &cx.element.inline_layout_data {
-                let layout_box = node.final_layout();
-                let subpixel_offset = layout.content_box_subpixel_offset;
-                let x =
-                    f64::from(layout_box.padding.left + layout_box.border.left + subpixel_offset.x)
-                        - node.scroll_offset().x;
-                let y =
-                    f64::from(layout_box.padding.top + layout_box.border.top + subpixel_offset.y)
-                        - node.scroll_offset().y;
-                let is_vertical = styles.writing_mode.is_vertical();
-                let text_transform = transform
-                    * Affine::translate((x * self.scale, y * self.scale))
-                    * cx.inline_axes(is_vertical)
-                    * Affine::translate((0.0, f64::from(layout.block_offset) * self.scale));
-                let text_transform = if is_vertical {
-                    snap_vertical_baseline(text_transform, transform)
-                } else {
-                    text_transform
-                };
-                let (visible_lines, ellipsis) = line_ellipsis(
-                    &styles,
-                    &layout.layout,
-                    cx.inline_content_extent(is_vertical),
-                    pageframe_dom::util::inherited_clamp_line(node),
-                );
-                crate::text::stroke_text(
-                    scene,
-                    layout.layout.lines().take(visible_lines),
-                    self.dom,
-                    text_transform,
-                    TextPaintOptions {
-                        scale: self.scale,
-                        brush_override: Some(Color::BLACK),
-                        ellipsis,
-                        text: Some(&layout.text),
-                        group: None,
-                        flat_ancestors: false,
-                        decorate: true,
-                    },
-                    node.id,
-                    &mut self.draw_text_context.borrow_mut(),
-                );
-            }
+        if node.flags.is_inline_root()
+            && let Some(layout) = &cx.element.inline_layout_data
+        {
+            let layout_box = node.final_layout();
+            let subpixel_offset = layout.content_box_subpixel_offset;
+            let origin_x =
+                f64::from(layout_box.padding.left + layout_box.border.left + subpixel_offset.x)
+                    - node.scroll_offset().x;
+            let origin_y =
+                f64::from(layout_box.padding.top + layout_box.border.top + subpixel_offset.y)
+                    - node.scroll_offset().y;
+            let is_vertical = styles.writing_mode.is_vertical();
+            let text_transform = transform
+                * Affine::translate((origin_x * self.scale, origin_y * self.scale))
+                * cx.inline_axes(is_vertical)
+                * Affine::translate((0.0, f64::from(layout.block_offset) * self.scale));
+            let text_transform = if is_vertical {
+                snap_vertical_baseline(text_transform, transform)
+            } else {
+                text_transform
+            };
+            let (visible_lines, ellipsis) = line_ellipsis(
+                &styles,
+                &layout.layout,
+                cx.inline_content_extent(is_vertical),
+                pageframe_dom::util::inherited_clamp_line(node),
+            );
+            crate::text::stroke_text(
+                scene,
+                layout.layout.lines().take(visible_lines),
+                self.dom,
+                text_transform,
+                TextPaintOptions {
+                    scale: self.scale,
+                    brush_override: Some(Color::BLACK),
+                    ellipsis,
+                    text: Some(&layout.text),
+                    group: None,
+                    flat_ancestors: false,
+                    decorate: true,
+                },
+                node.id,
+                &mut self.draw_text_context.borrow_mut(),
+            );
         }
         if let Some(children) = &*node.layout_children.borrow() {
             for &child_id in children {
@@ -438,7 +439,7 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
     }
 
     /// Renders a node, but is guaranteed that the node is an element
-    /// This is because the font_size is calculated from layout resolution and all text is rendered directly here, instead
+    /// This is because the `font_size` is calculated from layout resolution and all text is rendered directly here, instead
     /// of a separate text stroking phase.
     ///
     /// In Pageframe, text styling gets its attributes from its container element/resolved styles
@@ -463,7 +464,7 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
                 &projection,
             ),
             None => {
-                self.render_element_with(scene, node_id, parent_style_transform, clip_rect, None)
+                self.render_element_with(scene, node_id, parent_style_transform, clip_rect, None);
             }
         }
     }
@@ -491,78 +492,123 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
             self.backdrop_started.set(true);
         }
         let node = &self.dom.as_ref().tree()[node_id];
-
-        // Early return if the element is hidden
         if matches!(node.taffy_display(), taffy::Display::None) {
             return;
         }
-
-        // Only draw elements with a style
         let Some(styles) = node.primary_styles() else {
             return;
         };
-
-        // Hide inputs with type=hidden
-        // Checked here because doing it in the style engine is slower.
         if node.local_name() == "input"
             && node
                 .element_data()
-                .and_then(|el| el.input_type())
+                .and_then(ElementData::input_type)
                 .as_deref()
                 == Some("hidden")
         {
             return;
         }
-
-        // Hide elements with a visibility style other than visible
-        if styles.get_inherited_box().visibility != StyloVisibility::Visible {
-            if self.root_element_id == Some(node_id) {
-                let transform = self.node_transform(node, parent_style_transform);
-                self.element_cx(node, *node.final_layout(), transform, None)
-                    .draw_canvas_background(scene);
-            }
-            if styles.clone_display().inside() == DisplayInside::TableCell
-                && styles.get_inherited_box().visibility == StyloVisibility::Collapse
-            {
-                let transform = self.node_transform(node, parent_style_transform);
-                let cx = self.element_cx(node, *node.final_layout(), transform, None);
-                let base = self.deferred_paints.borrow().len();
-                cx.draw_children(scene, transform, clip_rect, Some(base));
-                return;
-            }
-            if !self.has_visible_descendant(node) {
-                return;
-            }
-        }
         let hidden = styles.get_inherited_box().visibility != StyloVisibility::Visible;
-
-        let effects = styles.get_effects();
-        let opacity = effects.opacity;
-        if opacity == 0.0 {
+        if hidden
+            && self.handle_hidden_visibility(
+                scene,
+                node,
+                &styles,
+                parent_style_transform,
+                clip_rect,
+            )
+        {
             return;
         }
-        let opacity = if is_backdrop_root { 1.0 } else { opacity };
-        let has_opacity = opacity < 1.0;
+
+        let Some(effects) = self.resolve_element_effects(node, &styles, is_backdrop_root) else {
+            return;
+        };
+        let Some(geometry) = self.compute_element_geometry(
+            node,
+            &styles,
+            parent_style_transform,
+            own_transform,
+            &effects.filters,
+            clip_rect,
+        ) else {
+            return;
+        };
+
+        #[cfg(feature = "custom-widget")]
+        let custom_widget_scene = self.custom_widget_scenes.get(&(self.dom.id(), node_id));
+        #[cfg(not(feature = "custom-widget"))]
+        let custom_widget_scene = None;
+
+        let mut cx = self.element_cx(
+            node,
+            *node.final_layout(),
+            geometry.transform,
+            custom_widget_scene,
+        );
+        let (clip_mode, child_clip_rect) = Self::resolve_clip_mode(
+            &cx,
+            geometry.should_clip,
+            geometry.screen_transform,
+            clip_rect,
+        );
+        let options = PaintLayerOptions {
+            opacity: effects.opacity,
+            row_opacity: effects.row_opacity,
+            filters: &effects.filters,
+            content_position: geometry.content_position,
+            child_clip_rect,
+            clip_mode,
+            is_backdrop_root,
+            hidden,
+            has_own_transform: own_transform.is_some(),
+        };
+        self.paint_element_layers(scene, &mut cx, &styles, &options);
+    }
+
+    fn resolve_element_effects(
+        &self,
+        node: &Node,
+        styles: &ComputedValues,
+        is_backdrop_root: bool,
+    ) -> Option<ElementEffects> {
+        let effects = styles.get_effects();
+        if effects.opacity == 0.0 {
+            return None;
+        }
+        let opacity = if is_backdrop_root {
+            1.0
+        } else {
+            effects.opacity
+        };
         let row_opacity = node.row_opacity()
             * node.removed_cell_opacity()
             * node.skipped_ancestor_opacity()
             * node.inline_ancestor_opacity();
         if row_opacity == 0.0 {
-            return;
+            return None;
         }
         let filters = if is_backdrop_root {
             Vec::new()
         } else {
             pixel_filters(&effects.filter.0, &styles.clone_color(), self.scale)
         };
+        Some(ElementEffects {
+            opacity,
+            row_opacity,
+            filters,
+        })
+    }
 
-        let should_clip = self.should_clip_node(node, &styles);
-        let is_text_input = node
-            .element_data()
-            .and_then(|el| el.text_input_data())
-            .is_some();
-
-        // Apply padding/border offset to inline root
+    fn compute_element_geometry(
+        &self,
+        node: &Node,
+        styles: &ComputedValues,
+        parent_style_transform: Affine,
+        own_transform: Option<Affine>,
+        filters: &[crate::filters::PixelFilter],
+        clip_rect: Rect,
+    ) -> Option<ElementGeometry> {
+        let should_clip = self.should_clip_node(node, styles);
         let taffy::Layout {
             size,
             border,
@@ -570,21 +616,20 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
             ..
         } = *node.final_layout();
         let box_size = Size::new(
-            size.width as f64 * self.scale,
-            size.height as f64 * self.scale,
+            f64::from(size.width) * self.scale,
+            f64::from(size.height) * self.scale,
         );
         let border_box = Rect::from_origin_size(Point::ORIGIN, box_size);
         let scaled_pb = (padding + border).map(f64::from);
-        let content_position = kurbo::Point {
+        let content_position = Point {
             x: scaled_pb.left,
             y: scaled_pb.top,
         };
-        let content_box_size = kurbo::Size {
-            width: (size.width as f64 - scaled_pb.left - scaled_pb.right) * self.scale,
-            height: (size.height as f64 - scaled_pb.top - scaled_pb.bottom) * self.scale,
+        let content_box_size = Size {
+            width: (f64::from(size.width) - scaled_pb.left - scaled_pb.right) * self.scale,
+            height: (f64::from(size.height) - scaled_pb.top - scaled_pb.bottom) * self.scale,
         };
 
-        // Don't render things that are out of view
         let overflow = *node.scrollable_overflow();
         let transform = match own_transform {
             Some(own) => self.node_position(node, parent_style_transform) * own,
@@ -595,76 +640,90 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
             y: -self.initial_y,
         }) * transform;
         let screen_bbox = screen_transform.transform_rect_bbox(overflow.union(border_box));
-        let reach = filter_reach(&filters);
+        let reach = filter_reach(filters);
         let screen_bbox = Rect::new(
             screen_bbox.x0 + reach.x0,
             screen_bbox.y0 + reach.y0,
             screen_bbox.x1 + reach.x1,
             screen_bbox.y1 + reach.y1,
         );
-
-        // Cull elements that fall entirely outside the current clip rectangle. In addition to
-        // the viewport, `clip_rect` is narrowed by any ancestor scrollport (see below), so this
-        // also culls elements scrolled out of view inside a clipping/scrolling container.
-        if screen_bbox.x1 < clip_rect.x0
-            || screen_bbox.x0 > clip_rect.x1
-            || screen_bbox.y1 < clip_rect.y0
-            || screen_bbox.y0 > clip_rect.y1
-        {
-            return;
+        if is_culled_or_unrepresentable(screen_bbox, clip_rect) {
+            return None;
         }
-
-        // Cull elements whose transformed geometry is not representable in f32 (e.g.
-        // `transform: scale(99e99)`): the renderer works in f32 and flattening such paths
-        // can attempt to allocate an unbounded number of line segments.
-        let f32_max = f64::from(f32::MAX);
-        if !screen_bbox.is_finite()
-            || [
-                screen_bbox.x0,
-                screen_bbox.y0,
-                screen_bbox.x1,
-                screen_bbox.y1,
-            ]
-            .iter()
-            .any(|c| c.abs() > f32_max)
-        {
-            return;
-        }
-
-        // Optimise zero-area (/very small area) clips by not rendering at all
         let clip_area = content_box_size.width * content_box_size.height;
         let overflow_area =
             node.scrollable_overflow().width() * node.scrollable_overflow().height();
         if should_clip && clip_area < 0.01 && overflow_area < 0.01 {
-            return;
+            return None;
         }
+        Some(ElementGeometry {
+            should_clip,
+            content_position,
+            transform,
+            screen_transform,
+        })
+    }
 
-        #[cfg(feature = "custom-widget")]
-        let custom_widget_scene = self.custom_widget_scenes.get(&(self.dom.id(), node_id));
-        #[cfg(not(feature = "custom-widget"))]
-        let custom_widget_scene = None;
-
-        // Apply CSS transform property (where transforms are 2d)
-
-        let mut cx = self.element_cx(node, *node.final_layout(), transform, custom_widget_scene);
-
-        // If this element clips its overflow it establishes a scrollport: narrow the clip
-        // rectangle passed to descendants to the visible (clipped) region so that content
-        // scrolled out of view is skipped instead of drawn and clipped away. The box used
-        // here matches the clip applied to the content below.
-        let child_clip_rect = if should_clip {
-            let clip_box = if is_text_input {
-                cx.frame.text_input_clip_path()
-            } else {
-                cx.frame.padding_box_path()
-            };
-            clip_rect.intersect(screen_transform.transform_rect_bbox(clip_box.bounding_box()))
+    fn resolve_clip_mode(
+        cx: &ElementCx<'_, '_>,
+        should_clip: bool,
+        screen_transform: Affine,
+        clip_rect: Rect,
+    ) -> (ClipMode, Rect) {
+        let clip_mode = if !should_clip {
+            ClipMode::None
+        } else if cx.text_input.is_some() {
+            ClipMode::TextInput
         } else {
-            clip_rect
+            ClipMode::PaddingBox
         };
+        let child_clip_rect = match clip_mode {
+            ClipMode::None => clip_rect,
+            ClipMode::TextInput => clip_rect.intersect(
+                screen_transform
+                    .transform_rect_bbox(cx.frame.text_input_clip_path().bounding_box()),
+            ),
+            ClipMode::PaddingBox => clip_rect.intersect(
+                screen_transform.transform_rect_bbox(cx.frame.padding_box_path().bounding_box()),
+            ),
+        };
+        (clip_mode, child_clip_rect)
+    }
 
-        // Compute clip-path (if any) and wrap all rendering in a clip layer
-        let clip_path_shape = if is_backdrop_root {
+    fn handle_hidden_visibility(
+        &self,
+        scene: &mut impl PaintScene,
+        node: &Node,
+        styles: &ComputedValues,
+        parent_style_transform: Affine,
+        clip_rect: Rect,
+    ) -> bool {
+        if self.root_element_id == Some(node.id) {
+            let transform = self.node_transform(node, parent_style_transform);
+            self.element_cx(node, *node.final_layout(), transform, None)
+                .draw_canvas_background(scene);
+        }
+        if styles.clone_display().inside() == DisplayInside::TableCell
+            && styles.get_inherited_box().visibility == StyloVisibility::Collapse
+        {
+            let transform = self.node_transform(node, parent_style_transform);
+            let cx = self.element_cx(node, *node.final_layout(), transform, None);
+            let base = self.deferred_paints.borrow().len();
+            cx.draw_children(scene, transform, clip_rect, Some(base));
+            return true;
+        }
+        !self.has_visible_descendant(node)
+    }
+
+    fn paint_element_layers(
+        &self,
+        scene: &mut impl PaintScene,
+        cx: &mut ElementCx<'_, '_>,
+        styles: &ComputedValues,
+        options: &PaintLayerOptions<'_>,
+    ) {
+        let node = cx.node;
+        let clip_path_shape = if options.is_backdrop_root {
             None
         } else {
             self.dom.clip_path_of(node)
@@ -675,104 +734,32 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
         } else {
             Fill::NonZero
         };
-        let mut clip_path_for_layer = clip_path_shape.map(|clip| clip.path).unwrap_or_default();
+        let mut clip_path_for_layer = clip_path_shape.map_or_default(|clip| clip.path);
         clip_path_for_layer.apply_affine(Affine::scale(self.scale));
         if let Some(phase) = pixel_phase(cx.transform) {
             clip_path_for_layer = flatten_quarter_arcs(&clip_path_for_layer, phase);
         }
 
-        // CSS 2 `clip` property (absolutely positioned elements only). Applies to the whole of
-        // the element's rendering (including outlines and shadows), so it is the outermost layer.
         let css_clip_rect = cx.css_clip_rect();
         if css_clip_rect.is_some_and(|rect| rect.is_zero_area()) {
             return;
         }
-        let css_clip_layer_pushed = self.layer_manager.maybe_push_layer(
-            scene,
-            css_clip_rect.is_some(),
-            BlendMode::default(),
-            1.0,
-            cx.transform,
-            &css_clip_rect.unwrap_or(Rect::ZERO),
-            None,
-            None,
+        let outer_layers =
+            self.push_outer_effect_layers(scene, cx.transform, css_clip_rect, styles, options);
+        let body = self.build_effect_body(
+            cx,
+            styles,
+            options,
+            has_clip_path || css_clip_rect.is_some(),
         );
 
-        let row_layer_pushed = self.layer_manager.maybe_push_layer(
-            scene,
-            row_opacity < 1.0,
-            BlendMode::default(),
-            row_opacity,
-            Affine::IDENTITY,
-            &self.viewport_rect(),
-            None,
-            None,
-        );
-
-        // Use the viewport in scene coordinates so outlines, shadows and overflowing
-        // descendants are not clipped to the element's border box.
-        let blend = if is_backdrop_root {
-            BlendMode::default()
-        } else {
-            convert_blend_mode(effects.mix_blend_mode)
-        };
-        let isolate = styles.get_box().isolation == Isolation::Isolate;
-        let blend_layer_pushed = self.layer_manager.maybe_push_layer(
-            scene,
-            isolate || blend != BlendMode::default(),
-            blend,
-            if isolate { 1.0 - f32::EPSILON } else { 1.0 },
-            Affine::IDENTITY,
-            &self.viewport_rect(),
-            None,
-            None,
-        );
-
-        let parent = node
-            .layout_parent
-            .get()
-            .and_then(|parent_id| self.dom.as_ref().tree().get(parent_id));
-        let is_removed_cell =
-            parent
-                .and_then(|parent| parent.element_data())
-                .is_some_and(|element| match &element.special_data {
-                    SpecialElementData::TableRoot(table) => table.cell_is_collapsed(node.id),
-                    _ => false,
-                });
-        let paints_own_box =
-            !hidden && !node.is_inline_with_only_block_children() && !is_removed_cell;
-        let parent_is_flex_or_grid = parent.is_some_and(is_flex_or_grid);
-        let is_table_part = parent.is_some_and(|parent| parent.flags.is_table_root());
-        let is_paint_scope = parent.is_none_or(|parent| parent.flags.is_inline_root())
-            || (parent_is_flex_or_grid && !is_table_part)
-            || node.stacking_context.is_some()
-            || is_painted_above_text(node, parent_is_flex_or_grid)
-            || styles.clone_float() != StyloFloat::None
-            || node.flags.is_table_root()
-            || node.columns().is_some()
-            || should_clip
-            || !filters.is_empty()
-            || has_clip_path
-            || css_clip_rect.is_some()
-            || own_transform.is_some()
-            || custom_widget_scene.is_some();
-        let body = EffectBody {
-            node,
-            is_paint_scope,
-            paints_own_box,
-            is_text_input,
-            should_clip,
-            content_position,
-            child_clip_rect,
-        };
-
-        if filters.is_empty() && !has_clip_path && paints_own_box {
+        if options.filters.is_empty() && !has_clip_path && body.paints_own_box {
             cx.draw_box_shadow_under_legend(scene);
         }
-        let backdrop = if is_backdrop_root || hidden {
+        let backdrop = if options.is_backdrop_root || options.hidden {
             None
         } else {
-            self.backdrop(node, &styles, &cx, own_transform.is_some())
+            self.backdrop(node, styles, cx, options.has_own_transform)
         };
 
         self.layer_manager.maybe_with_clip_layer(
@@ -782,93 +769,210 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
             cx.transform,
             &clip_path_for_layer,
             |scene| {
-                let mask_layer_pushed = !is_backdrop_root && cx.maybe_push_css_mask_layer(scene);
-                let unscrolled_transform = cx.transform;
-
-                if filters.is_empty() {
-                    self.layer_manager.maybe_with_layer(
-                        scene,
-                        has_opacity,
-                        BlendMode::default(),
-                        opacity,
-                        Affine::IDENTITY,
-                        &self.viewport_rect(),
-                        None,
-                        None,
-                        |scene| {
-                            if has_clip_path && paints_own_box {
-                                cx.draw_box_shadow_under_legend(scene);
-                            }
-                            self.draw_backdrop(scene, &cx, backdrop.as_ref());
-                            self.paint_effect_body(&mut cx, scene, &body);
-                            cx.transform = unscrolled_transform;
-                            if !hidden {
-                                cx.draw_outline(scene);
-                            }
-                        },
-                    );
-                    cx.transform = unscrolled_transform;
-                    if !hidden {
-                        cx.draw_resizer(scene);
-                        cx.draw_focus_ring(scene);
-                    }
-                } else {
-                    let mut recording = Scene::new();
-                    if paints_own_box {
-                        cx.draw_box_shadow_under_legend(&mut recording);
-                    }
-                    self.draw_backdrop(&mut recording, &cx, backdrop.as_ref());
-                    self.paint_effect_body(&mut cx, &mut recording, &body);
-                    cx.transform = unscrolled_transform;
-                    if !hidden {
-                        cx.draw_outline(&mut recording);
-                        cx.draw_resizer(&mut recording);
-                        cx.draw_focus_ring(&mut recording);
-                    }
-                    match filtered_image(recording, &filters, self.viewport_rect()) {
-                        FilterOutput::Image(image, region) => {
-                            self.layer_manager.maybe_with_layer(
-                                scene,
-                                has_opacity,
-                                BlendMode::default(),
-                                opacity,
-                                Affine::IDENTITY,
-                                &region,
-                                None,
-                                None,
-                                |scene| {
-                                    scene.draw_image(
-                                        image.as_ref(),
-                                        Affine::translate((region.x0, region.y0)),
-                                    );
-                                },
-                            );
-                        }
-                        FilterOutput::Unfiltered(recording) => {
-                            self.layer_manager.maybe_with_layer(
-                                scene,
-                                has_opacity,
-                                BlendMode::default(),
-                                opacity,
-                                Affine::IDENTITY,
-                                &self.viewport_rect(),
-                                None,
-                                None,
-                                |scene| scene.append_scene(recording, Affine::IDENTITY),
-                            );
-                        }
-                    }
-                }
-
-                cx.maybe_pop_css_mask_layer(scene, mask_layer_pushed);
+                self.paint_filtered_or_direct(
+                    scene,
+                    cx,
+                    &body,
+                    options,
+                    has_clip_path,
+                    backdrop.as_ref(),
+                );
             },
         );
 
         self.layer_manager
-            .maybe_pop_layer(scene, blend_layer_pushed);
-        self.layer_manager.maybe_pop_layer(scene, row_layer_pushed);
+            .maybe_pop_layer(scene, outer_layers.blend);
+        self.layer_manager.maybe_pop_layer(scene, outer_layers.row);
         self.layer_manager
-            .maybe_pop_layer(scene, css_clip_layer_pushed);
+            .maybe_pop_layer(scene, outer_layers.css_clip);
+    }
+
+    fn push_outer_effect_layers(
+        &self,
+        scene: &mut impl PaintScene,
+        transform: Affine,
+        css_clip_rect: Option<Rect>,
+        styles: &ComputedValues,
+        options: &PaintLayerOptions<'_>,
+    ) -> OuterEffectLayers {
+        let css_clip = self.layer_manager.maybe_push_layer(
+            scene,
+            css_clip_rect.is_some(),
+            BlendMode::default(),
+            1.0,
+            transform,
+            &css_clip_rect.unwrap_or(Rect::ZERO),
+            None,
+            None,
+        );
+        let row = self.layer_manager.maybe_push_layer(
+            scene,
+            options.row_opacity < 1.0,
+            BlendMode::default(),
+            options.row_opacity,
+            Affine::IDENTITY,
+            &self.viewport_rect(),
+            None,
+            None,
+        );
+
+        let effects = styles.get_effects();
+        let blend_mode = if options.is_backdrop_root {
+            BlendMode::default()
+        } else {
+            convert_blend_mode(effects.mix_blend_mode)
+        };
+        let isolate = styles.get_box().isolation == Isolation::Isolate;
+        let blend = self.layer_manager.maybe_push_layer(
+            scene,
+            isolate || blend_mode != BlendMode::default(),
+            blend_mode,
+            if isolate { 1.0 - f32::EPSILON } else { 1.0 },
+            Affine::IDENTITY,
+            &self.viewport_rect(),
+            None,
+            None,
+        );
+        OuterEffectLayers {
+            css_clip,
+            row,
+            blend,
+        }
+    }
+
+    fn build_effect_body<'node>(
+        &self,
+        cx: &ElementCx<'node, '_>,
+        styles: &ComputedValues,
+        options: &PaintLayerOptions<'_>,
+        has_clip: bool,
+    ) -> EffectBody<'node> {
+        let node = cx.node;
+        let parent = node
+            .layout_parent
+            .get()
+            .and_then(|parent_id| self.dom.as_ref().tree().get(parent_id));
+        let is_removed_cell = parent.and_then(Node::element_data).is_some_and(|element| {
+            match &element.special_data {
+                SpecialElementData::TableRoot(table) => table.cell_is_collapsed(node.id),
+                _ => false,
+            }
+        });
+        let paints_own_box =
+            !options.hidden && !node.is_inline_with_only_block_children() && !is_removed_cell;
+        let parent_is_flex_or_grid = parent.is_some_and(is_flex_or_grid);
+        let is_table_part = parent.is_some_and(|parent| parent.flags.is_table_root());
+        let is_paint_scope = parent.is_none_or(|parent| parent.flags.is_inline_root())
+            || (parent_is_flex_or_grid && !is_table_part)
+            || node.stacking_context.is_some()
+            || is_painted_above_text(node, parent_is_flex_or_grid)
+            || styles.clone_float() != StyloFloat::None
+            || node.flags.is_table_root()
+            || node.columns().is_some()
+            || options.clip_mode != ClipMode::None
+            || !options.filters.is_empty()
+            || has_clip
+            || options.has_own_transform
+            || cx.custom_widget_scene.is_some();
+        EffectBody {
+            node,
+            is_paint_scope,
+            paints_own_box,
+            clip_mode: options.clip_mode,
+            content_position: options.content_position,
+            child_clip_rect: options.child_clip_rect,
+        }
+    }
+
+    fn paint_filtered_or_direct(
+        &self,
+        scene: &mut impl PaintScene,
+        cx: &mut ElementCx<'_, '_>,
+        body: &EffectBody<'_>,
+        options: &PaintLayerOptions<'_>,
+        has_clip_path: bool,
+        backdrop: Option<&backdrop::Backdrop>,
+    ) {
+        let mask_layer_pushed = !options.is_backdrop_root && cx.maybe_push_css_mask_layer(scene);
+        let unscrolled_transform = cx.transform;
+        let has_opacity = options.opacity < 1.0;
+
+        if options.filters.is_empty() {
+            self.layer_manager.maybe_with_layer(
+                scene,
+                has_opacity,
+                BlendMode::default(),
+                options.opacity,
+                Affine::IDENTITY,
+                &self.viewport_rect(),
+                None,
+                None,
+                |scene| {
+                    if has_clip_path && body.paints_own_box {
+                        cx.draw_box_shadow_under_legend(scene);
+                    }
+                    self.draw_backdrop(scene, cx, backdrop);
+                    self.paint_effect_body(cx, scene, body);
+                    cx.transform = unscrolled_transform;
+                    if !options.hidden {
+                        cx.draw_outline(scene);
+                    }
+                },
+            );
+            cx.transform = unscrolled_transform;
+            if !options.hidden {
+                cx.draw_resizer(scene);
+                cx.draw_focus_ring(scene);
+            }
+        } else {
+            let mut recording = Scene::new();
+            if body.paints_own_box {
+                cx.draw_box_shadow_under_legend(&mut recording);
+            }
+            self.draw_backdrop(&mut recording, cx, backdrop);
+            self.paint_effect_body(cx, &mut recording, body);
+            cx.transform = unscrolled_transform;
+            if !options.hidden {
+                cx.draw_outline(&mut recording);
+                cx.draw_resizer(&mut recording);
+                cx.draw_focus_ring(&mut recording);
+            }
+            match filtered_image(recording, options.filters, self.viewport_rect()) {
+                FilterOutput::Image(image, region) => {
+                    self.layer_manager.maybe_with_layer(
+                        scene,
+                        has_opacity,
+                        BlendMode::default(),
+                        options.opacity,
+                        Affine::IDENTITY,
+                        &region,
+                        None,
+                        None,
+                        |scene| {
+                            scene.draw_image(
+                                image.as_ref(),
+                                Affine::translate((region.x0, region.y0)),
+                            );
+                        },
+                    );
+                }
+                FilterOutput::Unfiltered(recording) => {
+                    self.layer_manager.maybe_with_layer(
+                        scene,
+                        has_opacity,
+                        BlendMode::default(),
+                        options.opacity,
+                        Affine::IDENTITY,
+                        &self.viewport_rect(),
+                        None,
+                        None,
+                        |scene| scene.append_scene(recording, Affine::IDENTITY),
+                    );
+                }
+            }
+        }
+
+        cx.maybe_pop_css_mask_layer(scene, mask_layer_pushed);
     }
 
     fn has_visible_descendant(&self, node: &Node) -> bool {
@@ -907,24 +1011,21 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
         )
     }
 
-    fn paint_effect_body(
-        &self,
+    fn paint_box_decorations(
         cx: &mut ElementCx<'_, '_>,
         scene: &mut impl PaintScene,
-        body: &EffectBody<'_>,
+        paints_own_box: bool,
     ) {
-        let unscrolled_transform = cx.transform;
-        let hidden = cx.is_hidden();
         let native_frame = cx.has_native_frame();
         let mut other_box = cx.decoration_box();
         if let Some(other) = &mut other_box {
             cx.swap_box(other);
         }
-        let outer_clipped = body.paints_own_box && cx.clips_dashed_background();
+        let outer_clipped = paints_own_box && cx.clips_dashed_background();
         if outer_clipped {
             cx.begin_dashed_background(scene);
         }
-        if body.paints_own_box {
+        if paints_own_box {
             if native_frame {
                 cx.draw_native_frame(scene);
             } else {
@@ -939,7 +1040,7 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
         if let Some(other) = &mut other_box {
             cx.swap_box(other);
         }
-        if body.paints_own_box && !native_frame && !cx.has_collapsed_borders() {
+        if paints_own_box && !native_frame && !cx.has_collapsed_borders() {
             let legend_clipped = cx.clip_out_legend(scene);
             cx.draw_border(scene, outer_clipped);
             if legend_clipped {
@@ -953,8 +1054,81 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
             cx.swap_box(other);
         }
         cx.stroke_devtools(scene);
+    }
 
-        let clip = if body.is_text_input {
+    fn paint_column_fragments(
+        &self,
+        cx: &mut ElementCx<'_, '_>,
+        scene: &mut impl PaintScene,
+        columns: &pageframe_dom::ColumnLayout,
+        body: &EffectBody<'_>,
+        content_position: Point,
+        flush_from: Option<usize>,
+    ) {
+        if !cx.is_hidden() {
+            cx.draw_column_rules(scene, columns);
+        }
+        let base = cx.transform;
+        let is_vertical = columns.is_vertical();
+        let translation = base.translation();
+        let origin = if is_vertical {
+            translation.x
+        } else {
+            translation.y
+        };
+        for index in 0..columns.fragments.len() {
+            let offset = columns.shift(index);
+            let shift = Vec2::new(
+                (f64::from(offset.x) * self.scale).round(),
+                (f64::from(offset.y) * self.scale).round(),
+            );
+            let along = if is_vertical { shift.x } else { shift.y };
+            let local = |edge: f32| {
+                ((origin + f64::from(edge) * self.scale).round() - origin - along)
+                    .clamp(-COLUMN_CLIP_REACH, COLUMN_CLIP_REACH)
+            };
+            let (start, end) = columns.flow_span(index);
+            let (start, end) = (local(start), local(end));
+            let clip = if is_vertical {
+                Rect::new(start, -COLUMN_CLIP_REACH, end, COLUMN_CLIP_REACH)
+            } else {
+                Rect::new(-COLUMN_CLIP_REACH, start, COLUMN_CLIP_REACH, end)
+            };
+            cx.transform = base * Affine::translate(shift);
+            self.layer_manager.maybe_with_layer(
+                scene,
+                true,
+                BlendMode::default(),
+                1.0,
+                cx.transform,
+                &clip,
+                None,
+                None,
+                |scene| {
+                    cx.draw_float_children(scene, cx.transform, body.child_clip_rect);
+                    cx.draw_inline_layout(scene, content_position);
+                    if index == 0 {
+                        cx.draw_marker(scene, content_position);
+                    }
+                    cx.draw_children(scene, cx.transform, body.child_clip_rect, flush_from);
+                },
+            );
+        }
+        cx.transform = base;
+    }
+
+    fn paint_effect_body(
+        &self,
+        cx: &mut ElementCx<'_, '_>,
+        scene: &mut impl PaintScene,
+        body: &EffectBody<'_>,
+    ) {
+        let unscrolled_transform = cx.transform;
+        let hidden = cx.is_hidden();
+        Self::paint_box_decorations(cx, scene, body.paints_own_box);
+
+        let should_clip = body.clip_mode != ClipMode::None;
+        let clip = if body.clip_mode == ClipMode::TextInput {
             &cx.frame.text_input_clip_path()
         } else {
             &cx.frame.padding_box_path()
@@ -962,7 +1136,7 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
 
         self.layer_manager.maybe_with_layer(
             scene,
-            body.should_clip,
+            should_clip,
             BlendMode::default(),
             1.0,
             cx.transform,
@@ -1001,7 +1175,7 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
                 let flush_from = body
                     .is_paint_scope
                     .then(|| self.deferred_paints.borrow().len());
-                if flush_from.is_some() && !body.should_clip && cx.is_table_root() {
+                if flush_from.is_some() && !should_clip && cx.is_table_root() {
                     self.deferred_paints
                         .borrow_mut()
                         .push(DeferredPaint::TableBorders {
@@ -1010,61 +1184,14 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
                         });
                 }
                 if let Some(columns) = body.node.columns() {
-                    if !hidden {
-                        cx.draw_column_rules(scene, columns);
-                    }
-                    let base = cx.transform;
-                    let is_vertical = columns.is_vertical();
-                    let translation = base.translation();
-                    let origin = if is_vertical {
-                        translation.x
-                    } else {
-                        translation.y
-                    };
-                    for index in 0..columns.fragments.len() {
-                        let offset = columns.shift(index);
-                        let shift = Vec2::new(
-                            (f64::from(offset.x) * self.scale).round(),
-                            (f64::from(offset.y) * self.scale).round(),
-                        );
-                        let along = if is_vertical { shift.x } else { shift.y };
-                        let local = |edge: f32| {
-                            ((origin + f64::from(edge) * self.scale).round() - origin - along)
-                                .clamp(-COLUMN_CLIP_REACH, COLUMN_CLIP_REACH)
-                        };
-                        let (start, end) = columns.flow_span(index);
-                        let (start, end) = (local(start), local(end));
-                        let clip = if is_vertical {
-                            Rect::new(start, -COLUMN_CLIP_REACH, end, COLUMN_CLIP_REACH)
-                        } else {
-                            Rect::new(-COLUMN_CLIP_REACH, start, COLUMN_CLIP_REACH, end)
-                        };
-                        cx.transform = base * Affine::translate(shift);
-                        self.layer_manager.maybe_with_layer(
-                            scene,
-                            true,
-                            BlendMode::default(),
-                            1.0,
-                            cx.transform,
-                            &clip,
-                            None,
-                            None,
-                            |scene| {
-                                cx.draw_float_children(scene, cx.transform, body.child_clip_rect);
-                                cx.draw_inline_layout(scene, content_position);
-                                if index == 0 {
-                                    cx.draw_marker(scene, content_position);
-                                }
-                                cx.draw_children(
-                                    scene,
-                                    cx.transform,
-                                    body.child_clip_rect,
-                                    flush_from,
-                                );
-                            },
-                        );
-                    }
-                    cx.transform = base;
+                    self.paint_column_fragments(
+                        cx,
+                        scene,
+                        columns,
+                        body,
+                        content_position,
+                        flush_from,
+                    );
                     return;
                 }
                 cx.draw_float_children(scene, cx.transform, body.child_clip_rect);
@@ -1075,7 +1202,7 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
         );
 
         cx.transform = unscrolled_transform;
-        if body.should_clip {
+        if should_clip {
             cx.paint_table_borders(scene);
         }
         #[cfg(feature = "scrollbars")]
@@ -1095,16 +1222,11 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
 
         match &node.data {
             NodeData::Element(_) | NodeData::AnonymousBlock(_) => {
-                self.render_element(scene, node_id, parent_style_transform, clip_rect)
+                self.render_element(scene, node_id, parent_style_transform, clip_rect);
             }
-            NodeData::Text(TextNodeData { .. }) => {
-                // Text nodes should never be rendered directly
-                // (they should always be rendered as part of an inline layout)
-                // unreachable!()
-            }
-            NodeData::Document(_) => {}
-            // NodeData::Doctype => {}
-            NodeData::Comment { .. } => {} // NodeData::ProcessingInstruction { .. } => {}
+            NodeData::Text(TextNodeData { .. })
+            | NodeData::Document(_)
+            | NodeData::Comment { .. } => {}
         }
     }
 
@@ -1189,10 +1311,13 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
             .stylo_element_data()
             .primary_styles()
             .as_ref()
-            .map(|styles| (*styles).clone())
-            .unwrap_or_else(|| {
-                ComputedValues::initial_values_with_font_override(Font::initial_values()).to_arc()
-            });
+            .map_or_else(
+                || {
+                    ComputedValues::initial_values_with_font_override(Font::initial_values())
+                        .to_arc()
+                },
+                |styles| (*styles).clone(),
+            );
 
         let scale = self.scale;
 
@@ -1201,7 +1326,9 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
         // Also! we can cache the bezpaths themselves, saving us a bunch of work
         let frame = create_css_rect(&style, &layout, scale).on_pixels(pixel_phase(transform));
 
-        let element = node.element_data().unwrap();
+        let element = node
+            .element_data()
+            .expect("element_cx called on non-element node");
 
         ElementCx {
             context: self,
@@ -1224,6 +1351,25 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
     }
 }
 
+struct ElementEffects {
+    opacity: f32,
+    row_opacity: f32,
+    filters: Vec<crate::filters::PixelFilter>,
+}
+
+struct ElementGeometry {
+    should_clip: bool,
+    content_position: Point,
+    transform: Affine,
+    screen_transform: Affine,
+}
+
+struct OuterEffectLayers {
+    css_clip: bool,
+    row: bool,
+    blend: bool,
+}
+
 struct OwnBox {
     frame: CssBox,
     transform: Affine,
@@ -1235,12 +1381,11 @@ impl ElementCx<'_, '_> {
     }
 
     fn decoration_box(&self) -> Option<OwnBox> {
-        match self.context.dom.legend_gap(self.node.id) {
-            Some(gap) => self.inset_box(gap.border_inset, 0.0),
-            None => {
-                let (above, below) = self.caption_space();
-                self.inset_box(above, below)
-            }
+        if let Some(gap) = self.context.dom.legend_gap(self.node.id) {
+            self.inset_box(gap.border_inset, 0.0)
+        } else {
+            let (above, below) = self.caption_space();
+            self.inset_box(above, below)
         }
     }
 
@@ -1283,16 +1428,25 @@ impl ElementCx<'_, '_> {
 fn to_image_quality(image_rendering: ImageRendering) -> peniko::ImageQuality {
     match image_rendering {
         ImageRendering::Auto => peniko::ImageQuality::Medium,
-        ImageRendering::CrispEdges => peniko::ImageQuality::Low,
-        ImageRendering::Pixelated => peniko::ImageQuality::Low,
+        ImageRendering::CrispEdges | ImageRendering::Pixelated => peniko::ImageQuality::Low,
     }
 }
 
 /// The transform from an SVG's rendered tree to a viewport of the given size.
 #[cfg(feature = "svg")]
 fn svg_viewport_affine(svg: &pageframe_dom::node::SvgImageData, width: f32, height: f32) -> Affine {
-    let t = svg.viewport_transform(width, height);
-    Affine::new([t.sx, t.ky, t.kx, t.sy, t.tx, t.ty].map(f64::from))
+    let transform = svg.viewport_transform(width, height);
+    Affine::new(
+        [
+            transform.sx,
+            transform.ky,
+            transform.kx,
+            transform.sy,
+            transform.tx,
+            transform.ty,
+        ]
+        .map(f64::from),
+    )
 }
 
 /// Ensure that the `resized_image` field has a correctly sized image
@@ -1363,14 +1517,52 @@ fn is_painted_above_text(node: &Node, is_flex_or_grid_item: bool) -> bool {
             .is_some_and(|style| style.clone_position() != StyloPosition::Static)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClipMode {
+    None,
+    PaddingBox,
+    TextInput,
+}
+
+struct PaintLayerOptions<'a> {
+    opacity: f32,
+    row_opacity: f32,
+    filters: &'a [crate::filters::PixelFilter],
+    content_position: Point,
+    child_clip_rect: Rect,
+    clip_mode: ClipMode,
+    is_backdrop_root: bool,
+    hidden: bool,
+    has_own_transform: bool,
+}
+
 struct EffectBody<'n> {
     node: &'n Node,
     is_paint_scope: bool,
     paints_own_box: bool,
-    is_text_input: bool,
-    should_clip: bool,
+    clip_mode: ClipMode,
     content_position: Point,
     child_clip_rect: Rect,
+}
+
+fn is_culled_or_unrepresentable(screen_bbox: Rect, clip_rect: Rect) -> bool {
+    if screen_bbox.x1 < clip_rect.x0
+        || screen_bbox.x0 > clip_rect.x1
+        || screen_bbox.y1 < clip_rect.y0
+        || screen_bbox.y0 > clip_rect.y1
+    {
+        return true;
+    }
+    let f32_max = f64::from(f32::MAX);
+    !screen_bbox.is_finite()
+        || [
+            screen_bbox.x0,
+            screen_bbox.y0,
+            screen_bbox.x1,
+            screen_bbox.y1,
+        ]
+        .iter()
+        .any(|coord| coord.abs() > f32_max)
 }
 
 const DISCLOSURE_OUTSIDE_GAP: f64 = 8.0;
@@ -1392,11 +1584,10 @@ struct ElementCx<'dom, 'a> {
     text_input: Option<&'dom TextInputData>,
     list_item: Option<&'dom ListItemLayout>,
     devtools: &'dom DevtoolSettings,
-    #[cfg_attr(not(feature = "custom-widget"), expect(unused))]
     custom_widget_scene: Option<&'a Scene>,
 }
 
-/// Converts parley BoundingBox into peniko Rect
+/// Converts parley `BoundingBox` into peniko Rect
 fn convert_rect(rect: &parley::BoundingBox) -> kurbo::Rect {
     peniko::kurbo::Rect::new(rect.x0, rect.y0, rect.x1, rect.y1)
 }
@@ -1416,6 +1607,11 @@ impl ElementCx<'_, '_> {
         // css-scrollbars-1 scrollbar-color: author thumb/track colors
         use pageframe_dom::node::{ScrollbarColor, ScrollbarRef};
         use taffy::AbsoluteAxis;
+
+        // Chromium's hovered/pressed scrollbar contrast ratios.
+        const HOVER_CONTRAST: f32 = 1.8;
+        const ACTIVE_CONTRAST: f32 = 1.3;
+
         let (custom_thumb, custom_track) = match self.node.scrollbar_color() {
             ScrollbarColor::Auto => (None, None),
             ScrollbarColor::Colors { thumb, track } => {
@@ -1454,10 +1650,6 @@ impl ElementCx<'_, '_> {
                 Color::from_rgba8(255, 255, 255, 102),
             )
         };
-
-        // Chromium's hovered/pressed scrollbar contrast ratios.
-        const HOVER_CONTRAST: f32 = 1.8;
-        const ACTIVE_CONTRAST: f32 = 1.3;
 
         for axis in [AbsoluteAxis::Vertical, AbsoluteAxis::Horizontal] {
             if !self.node.wants_scrollbar(axis) {
@@ -1527,40 +1719,11 @@ impl ElementCx<'_, '_> {
         }
     }
 
-    fn draw_inline_fragment(
+    fn inline_fragment_edges(
         &self,
-        scene: &mut impl PaintScene,
-        transform: Affine,
+        style: &ComputedValues,
         fragment: &crate::text::InlineFragment,
-    ) {
-        let is_vertical = self.style.writing_mode.is_vertical();
-        let axes = if self.style.writing_mode.line_left_is_bottom() {
-            Affine::new([0.0, -1.0, 1.0, 0.0, 0.0, 0.0])
-        } else if is_vertical {
-            Affine::new([0.0, 1.0, -1.0, 0.0, 0.0, 0.0])
-        } else {
-            Affine::IDENTITY
-        };
-        let transform = transform * axes.inverse();
-        let origin = transform.translation();
-        let snap_x = |value: f64| pixels::device_round(value + origin.x) - origin.x;
-        let snap_y = |value: f64| pixels::device_round(value + origin.y) - origin.y;
-        let rect = axes.transform_rect_bbox(fragment.rect);
-        let node = self.context.dom.get_node(fragment.node_id);
-        let Some((node, style)) = node
-            .filter(|_| fragment.is_boxed)
-            .and_then(|node| Some((node, node.primary_styles()?)))
-        else {
-            let rect = Rect::new(
-                snap_x(rect.x0),
-                snap_y(rect.y0),
-                snap_x(rect.x1),
-                snap_y(rect.y1),
-            );
-            scene.fill(Fill::NonZero, transform, fragment.color, None, &rect);
-            return;
-        };
-
+    ) -> (Insets, Insets, [bool; 4]) {
         let basis = self
             .element
             .inline_layout_data
@@ -1618,6 +1781,45 @@ impl ElementCx<'_, '_> {
             side(has_right, inset(&s_padding.padding_right)),
             side(has_bottom, inset(&s_padding.padding_bottom)),
         );
+        (border, padding, [has_left, has_top, has_right, has_bottom])
+    }
+
+    fn draw_inline_fragment(
+        &self,
+        scene: &mut impl PaintScene,
+        transform: Affine,
+        fragment: &crate::text::InlineFragment,
+    ) {
+        let is_vertical = self.style.writing_mode.is_vertical();
+        let axes = if self.style.writing_mode.line_left_is_bottom() {
+            Affine::new([0.0, -1.0, 1.0, 0.0, 0.0, 0.0])
+        } else if is_vertical {
+            Affine::new([0.0, 1.0, -1.0, 0.0, 0.0, 0.0])
+        } else {
+            Affine::IDENTITY
+        };
+        let transform = transform * axes.inverse();
+        let origin = transform.translation();
+        let snap_x = |value: f64| pixels::device_round(value + origin.x) - origin.x;
+        let snap_y = |value: f64| pixels::device_round(value + origin.y) - origin.y;
+        let rect = axes.transform_rect_bbox(fragment.rect);
+        let node = self.context.dom.get_node(fragment.node_id);
+        let Some((node, style)) = node
+            .filter(|_| fragment.is_boxed)
+            .and_then(|node| Some((node, node.primary_styles()?)))
+        else {
+            let rect = Rect::new(
+                snap_x(rect.x0),
+                snap_y(rect.y0),
+                snap_x(rect.x1),
+                snap_y(rect.y1),
+            );
+            scene.fill(Fill::NonZero, transform, fragment.color, None, &rect);
+            return;
+        };
+
+        let (border, padding, [has_left, has_top, has_right, has_bottom]) =
+            self.inline_fragment_edges(&style, fragment);
         let outer = if is_vertical {
             Rect::new(
                 rect.x0 - border.x0 - padding.x0,
@@ -1635,8 +1837,8 @@ impl ElementCx<'_, '_> {
         };
         let left = snap_x(outer.x0);
         let top = snap_y(outer.y0);
-        let size = Size::new(snap_x(outer.x1) - left, snap_y(outer.y1) - top);
-        let mut radii = corner_radii(&style, size, self.scale);
+        let box_size = Size::new(snap_x(outer.x1) - left, snap_y(outer.y1) - top);
+        let mut radii = corner_radii(&style, box_size, self.scale);
         if !has_left {
             radii.top_left = Vec2::ZERO;
             radii.bottom_left = Vec2::ZERO;
@@ -1662,7 +1864,7 @@ impl ElementCx<'_, '_> {
         let outline_width = table_borders::device_width(
             style.get_outline().outline_width.0.to_f64_px() * self.scale,
         );
-        cx.frame = CssBox::new(size.to_rect(), border, padding, outline_width, radii)
+        cx.frame = CssBox::new(box_size.to_rect(), border, padding, outline_width, radii)
             .on_pixels(pixel_phase(cx.transform));
         cx.draw_outset_box_shadow(scene);
         let outer_clipped = cx.clips_dashed_background();
@@ -1755,104 +1957,36 @@ impl ElementCx<'_, '_> {
     }
 
     fn draw_text_input_text(&self, scene: &mut impl PaintScene, pos: Point) {
-        // Render the text in text inputs
-        if let Some(input_data) = self.text_input {
-            // For single-line inputs, add an offset to vertically center the text input layout
-            // within the content box of it's node.
-            let y_offset = self.node.text_input_v_centering_offset(self.scale);
-            let subpixel_offset = input_data.content_box_subpixel_offset;
-            let pos = Point {
-                x: pos.x + subpixel_offset.x as f64,
-                y: pos.y + subpixel_offset.y as f64 + y_offset,
-            };
+        let Some(input_data) = self.text_input else {
+            return;
+        };
+        let y_offset = self.node.text_input_v_centering_offset(self.scale);
+        let subpixel_offset = input_data.content_box_subpixel_offset;
+        let pos = Point {
+            x: pos.x + f64::from(subpixel_offset.x),
+            y: pos.y + f64::from(subpixel_offset.y) + y_offset,
+        };
 
-            // Apply the scroll offset (stored in CSS pixels, scaled here to device pixels) so
-            // that the caret stays visible. Single-line inputs scroll horizontally; multi-line
-            // inputs scroll vertically.
-            let scroll_offset = input_data.scroll_offset as f64 * self.scale;
-            let (scroll_x, scroll_y) = if input_data.is_multiline {
-                (0.0, scroll_offset)
-            } else {
-                (scroll_offset, 0.0)
-            };
+        let scroll_offset = f64::from(input_data.scroll_offset) * self.scale;
+        let (scroll_x, scroll_y) = if input_data.is_multiline {
+            (0.0, scroll_offset)
+        } else {
+            (scroll_offset, 0.0)
+        };
 
-            let transform = self.transform
-                * Affine::translate((pos.x * self.scale - scroll_x, pos.y * self.scale - scroll_y));
+        let origin = Vec2::new(pos.x * self.scale - scroll_x, pos.y * self.scale - scroll_y);
+        let transform = self.transform * Affine::translate(origin);
 
-            if let Some(placeholder) = input_data.shown_placeholder()
-                && let Some(layout) = placeholder.editor.try_layout()
-            {
-                let value_baseline = input_data
-                    .editor
-                    .try_layout()
-                    .filter(|_| !input_data.is_multiline)
-                    .and_then(|value| value.lines().next())
-                    .map(|line| line.metrics().baseline);
-                let own_baseline = layout.lines().next().map(|line| line.metrics().baseline);
-                let baseline_shift = value_baseline
-                    .zip(own_baseline)
-                    .map_or(0.0, |(value, own)| f64::from(value - own));
-                let mut draw_text_context = self.context.draw_text_context.borrow_mut();
-                crate::text::stroke_text(
-                    scene,
-                    layout.lines(),
-                    self.context.dom,
-                    transform * Affine::translate((0.0, baseline_shift)),
-                    TextPaintOptions {
-                        scale: self.scale,
-                        brush_override: Some(placeholder.style.clone_color().as_srgb_color()),
-                        ellipsis: None,
-                        text: None,
-                        group: None,
-                        flat_ancestors: false,
-                        decorate: true,
-                    },
-                    self.node.id,
-                    &mut draw_text_context,
-                );
-            }
+        self.draw_text_input_placeholder(scene, input_data, transform);
+        if self.node.is_focussed() {
+            self.draw_text_input_selection_and_caret(scene, input_data, transform, origin);
+        }
 
-            if self.node.is_focussed() {
-                // Render selection/caret
-                for (rect, _line_idx) in input_data.editor.selection_geometry().iter() {
-                    scene.fill(
-                        Fill::NonZero,
-                        transform,
-                        SELECTION_COLOR,
-                        None,
-                        &convert_rect(rect),
-                    );
-                }
-                if let Some(cursor) = input_data.editor.cursor_geometry(0.0)
-                    && let Some(layout) = input_data.editor.try_layout()
-                {
-                    let origin =
-                        Vec2::new(pos.x * self.scale - scroll_x, pos.y * self.scale - scroll_y);
-                    let centred =
-                        !input_data.is_multiline && input_data.editor.raw_text().is_empty();
-                    let caret =
-                        text_field::caret_rect(layout, &cursor, self.scale, origin, centred);
-                    let color = self.style.get_inherited_text().color;
-                    let caret_color = match &self.style.get_inherited_ui().caret_color.0 {
-                        ColorOrAuto::Auto => color,
-                        ColorOrAuto::Color(caret_color) => caret_color.resolve_to_absolute(&color),
-                    };
-
-                    scene.fill(
-                        Fill::NonZero,
-                        transform,
-                        caret_color.as_srgb_color(),
-                        None,
-                        &caret,
-                    );
-                };
-            }
-
-            // Render text
+        if let Some(layout) = input_data.editor.try_layout() {
             let mut draw_text_context = self.context.draw_text_context.borrow_mut();
             crate::text::stroke_text(
                 scene,
-                input_data.editor.try_layout().unwrap().lines(),
+                layout.lines(),
                 self.context.dom,
                 transform,
                 TextPaintOptions {
@@ -1866,6 +2000,85 @@ impl ElementCx<'_, '_> {
                 },
                 self.node.id,
                 &mut draw_text_context,
+            );
+        }
+    }
+
+    fn draw_text_input_placeholder(
+        &self,
+        scene: &mut impl PaintScene,
+        input_data: &TextInputData,
+        transform: Affine,
+    ) {
+        let Some(placeholder) = input_data.shown_placeholder() else {
+            return;
+        };
+        let Some(layout) = placeholder.editor.try_layout() else {
+            return;
+        };
+        let value_baseline = input_data
+            .editor
+            .try_layout()
+            .filter(|_| !input_data.is_multiline)
+            .and_then(|value| value.lines().next())
+            .map(|line| line.metrics().baseline);
+        let own_baseline = layout.lines().next().map(|line| line.metrics().baseline);
+        let baseline_shift = value_baseline
+            .zip(own_baseline)
+            .map_or(0.0, |(value, own)| f64::from(value - own));
+        let mut draw_text_context = self.context.draw_text_context.borrow_mut();
+        crate::text::stroke_text(
+            scene,
+            layout.lines(),
+            self.context.dom,
+            transform * Affine::translate((0.0, baseline_shift)),
+            TextPaintOptions {
+                scale: self.scale,
+                brush_override: Some(placeholder.style.clone_color().as_srgb_color()),
+                ellipsis: None,
+                text: None,
+                group: None,
+                flat_ancestors: false,
+                decorate: true,
+            },
+            self.node.id,
+            &mut draw_text_context,
+        );
+    }
+
+    fn draw_text_input_selection_and_caret(
+        &self,
+        scene: &mut impl PaintScene,
+        input_data: &TextInputData,
+        transform: Affine,
+        origin: Vec2,
+    ) {
+        for (rect, _line_idx) in &input_data.editor.selection_geometry() {
+            scene.fill(
+                Fill::NonZero,
+                transform,
+                SELECTION_COLOR,
+                None,
+                &convert_rect(rect),
+            );
+        }
+        if let Some(cursor) = input_data.editor.cursor_geometry(0.0)
+            && let Some(layout) = input_data.editor.try_layout()
+        {
+            let centred = !input_data.is_multiline && input_data.editor.raw_text().is_empty();
+            let caret = text_field::caret_rect(layout, &cursor, self.scale, origin, centred);
+            let color = self.style.get_inherited_text().color;
+            let caret_color = match &self.style.get_inherited_ui().caret_color.0 {
+                ColorOrAuto::Auto => color,
+                ColorOrAuto::Color(caret_color) => caret_color.resolve_to_absolute(&color),
+            };
+
+            scene.fill(
+                Fill::NonZero,
+                transform,
+                caret_color.as_srgb_color(),
+                None,
+                &caret,
             );
         }
     }
@@ -2022,18 +2235,18 @@ impl ElementCx<'_, '_> {
         let size = f64::from(symbol.size());
         let reach = f64::from(symbol.offset() + MarkerSymbol::OUTSIDE_GAP);
         let (left, right) = self.border_box_inline_edges(pos);
-        let x = if self.is_rtl() {
+        let marker_x = if self.is_rtl() {
             right * self.scale + reach - size
         } else {
             left * self.scale - reach
         };
         let line_top = origin.y * self.scale + baseline;
-        let y = if is_central {
+        let marker_y = if is_central {
             (line_top + f64::from(symbol.top_from_central_baseline()) - 0.5).ceil()
         } else {
             line_top + f64::from(symbol.top_from_baseline())
         };
-        self.draw_symbol(scene, symbol, x, y);
+        self.draw_symbol(scene, symbol, marker_x, marker_y);
     }
 
     fn draw_inside_symbol(
@@ -2054,35 +2267,46 @@ impl ElementCx<'_, '_> {
                 if glyph_run.run().text_range().start == 0 =>
             {
                 let start = f64::from(glyph_run.offset());
-                let x = if glyph_run.run().is_rtl() {
+                let marker_x = if glyph_run.run().is_rtl() {
                     start + f64::from(glyph_run.advance()) - size
                 } else {
                     start
                 };
-                Some((x, f64::from(glyph_run.baseline())))
+                Some((marker_x, f64::from(glyph_run.baseline())))
             }
             _ => None,
         });
-        let Some((x, baseline)) = marker_run else {
+        let Some((marker_x, baseline)) = marker_run else {
             return;
         };
         let top = (origin.y + f64::from(text_layout.block_offset)) * self.scale;
         self.draw_symbol(
             scene,
             symbol,
-            origin.x * self.scale + x,
+            origin.x * self.scale + marker_x,
             top + baseline + f64::from(symbol.top_from_baseline()),
         );
     }
 
-    fn draw_symbol(&self, scene: &mut impl PaintScene, symbol: &MarkerSymbol, x: f64, y: f64) {
+    fn draw_symbol(
+        &self,
+        scene: &mut impl PaintScene,
+        symbol: &MarkerSymbol,
+        pos_x: f64,
+        pos_y: f64,
+    ) {
         let size = f64::from(symbol.size());
-        let x = if self.style.writing_mode.line_left_is_bottom() {
-            x + SIDEWAYS_LR_SYMBOL_SHIFT
+        let pos_x = if self.style.writing_mode.line_left_is_bottom() {
+            pos_x + SIDEWAYS_LR_SYMBOL_SHIFT
         } else {
-            x
+            pos_x
         };
-        let rect = Rect::new(x.round(), y.round(), x.round() + size, y.round() + size);
+        let rect = Rect::new(
+            pos_x.round(),
+            pos_y.round(),
+            pos_x.round() + size,
+            pos_y.round() + size,
+        );
         let color = self
             .marker_color()
             .unwrap_or_else(|| self.style.clone_color().as_srgb_color());
@@ -2204,17 +2428,18 @@ impl ElementCx<'_, '_> {
             }
         }
         let (left, right) = self.border_box_inline_edges(pos);
-        let x = if self.is_rtl() {
+        let marker_x = if self.is_rtl() {
             right + gap
         } else {
             left - gap - width / layout_scale
         };
-        let y = match self.first_line_baseline() {
+        let marker_y = match self.first_line_baseline() {
             Some(baseline) => origin.y + (baseline - marker_baseline) / layout_scale + block_shift,
             None => origin.y,
         };
 
-        let transform = self.transform * Affine::translate((x * self.scale, y * self.scale));
+        let transform =
+            self.transform * Affine::translate((marker_x * self.scale, marker_y * self.scale));
         if let Some(marker) = disclosure_without_run {
             self.draw_disclosure(
                 scene,
@@ -2261,8 +2486,8 @@ impl ElementCx<'_, '_> {
             })
         } else if let Some(offset) = child.lifted_paint_offset(self.node.id) {
             parent_style_transform.pre_translate(kurbo::Vec2 {
-                x: offset.x as f64 * self.scale,
-                y: offset.y as f64 * self.scale,
+                x: f64::from(offset.x) * self.scale,
+                y: f64::from(offset.y) * self.scale,
             })
         } else {
             parent_style_transform
@@ -2474,12 +2699,12 @@ impl ElementCx<'_, '_> {
             return;
         };
 
-        let width = self.frame.content_box.width() as f32;
-        let height = self.frame.content_box.height() as f32;
+        let width = self.frame.content_box.width().to_f32().unwrap_or(0.0);
+        let height = self.frame.content_box.height().to_f32().unwrap_or(0.0);
         let svg_size = svg.tree.size();
 
-        let x = self.frame.content_box.origin().x;
-        let y = self.frame.content_box.origin().y;
+        let origin_x = self.frame.content_box.origin().x;
+        let origin_y = self.frame.content_box.origin().y;
 
         // An SVG with an aspect ratio but no natural size is sized by the default sizing
         // algorithm, which for `none` and `scale-down` contains it within the content box.
@@ -2508,17 +2733,20 @@ impl ElementCx<'_, '_> {
         let paint_size = compute_object_fit(container_size, Some(object_size), object_fit);
 
         // Compute object-position
-        let x_offset = object_position.horizontal.resolve(
-            CSSPixelLength::new(container_size.width - paint_size.width) / self.scale as f32,
-        ) * self.scale as f32;
-        let y_offset = object_position.vertical.resolve(
-            CSSPixelLength::new(container_size.height - paint_size.height) / self.scale as f32,
-        ) * self.scale as f32;
-        let x = x + x_offset.px() as f64;
-        let y = y + y_offset.px() as f64;
+        let scale_f32 = self.scale.to_f32().unwrap_or(1.0);
+        let x_offset = object_position
+            .horizontal
+            .resolve(CSSPixelLength::new(container_size.width - paint_size.width) / scale_f32)
+            * scale_f32;
+        let y_offset = object_position
+            .vertical
+            .resolve(CSSPixelLength::new(container_size.height - paint_size.height) / scale_f32)
+            * scale_f32;
+        let pos_x = origin_x + f64::from(x_offset.px());
+        let pos_y = origin_y + f64::from(y_offset.px());
 
         let viewport = svg_viewport_affine(svg, paint_size.width, paint_size.height);
-        let transform = (self.transform * viewport).then_translate(Vec2 { x, y });
+        let transform = (self.transform * viewport).then_translate(Vec2 { x: pos_x, y: pos_y });
 
         self.with_replaced_content_clip(
             scene,
@@ -2569,12 +2797,12 @@ impl ElementCx<'_, '_> {
         }
         let rect = self.frame.content_box;
         if fallback.inset != 0.0 && rect.width() > 0.0 && rect.height() > 0.0 {
-            let s = self.scale.min(rect.width()).min(rect.height());
+            let stroke = self.scale.min(rect.width()).min(rect.height());
             for edge in [
-                Rect::new(rect.x0, rect.y0, rect.x1, rect.y0 + s),
-                Rect::new(rect.x0, rect.y1 - s, rect.x1, rect.y1),
-                Rect::new(rect.x0, rect.y0, rect.x0 + s, rect.y1),
-                Rect::new(rect.x1 - s, rect.y0, rect.x1, rect.y1),
+                Rect::new(rect.x0, rect.y0, rect.x1, rect.y0 + stroke),
+                Rect::new(rect.x0, rect.y1 - stroke, rect.x1, rect.y1),
+                Rect::new(rect.x0, rect.y0, rect.x0 + stroke, rect.y1),
+                Rect::new(rect.x1 - stroke, rect.y0, rect.x1, rect.y1),
             ] {
                 scene.fill(
                     Fill::NonZero,
@@ -2631,10 +2859,12 @@ impl ElementCx<'_, '_> {
 
     fn draw_image(&self, scene: &mut impl PaintScene) {
         let image = match &self.element.special_data {
-            SpecialElementData::Image(image) => match &**image {
-                pageframe_dom::node::ImageData::Raster(image) => image,
-                _ => return,
-            },
+            SpecialElementData::Image(image) => {
+                let pageframe_dom::node::ImageData::Raster(image) = &**image else {
+                    return;
+                };
+                image
+            }
             SpecialElementData::ImageFallback(_) => {
                 self.draw_image_fallback(scene);
                 return;
@@ -2644,8 +2874,8 @@ impl ElementCx<'_, '_> {
         {
             let width = whole_px_extent(self.frame.content_box.width());
             let height = whole_px_extent(self.frame.content_box.height());
-            let x = self.frame.content_box.origin().x;
-            let y = self.frame.content_box.origin().y;
+            let origin_x = self.frame.content_box.origin().x;
+            let origin_y = self.frame.content_box.origin().y;
 
             let object_fit = self.style.clone_object_fit();
             let object_position = self.style.get_object_position();
@@ -2654,8 +2884,8 @@ impl ElementCx<'_, '_> {
 
             // Apply object-fit algorithm
             let container_size = taffy::Size {
-                width: width as f32,
-                height: height as f32,
+                width: width.to_f32().unwrap_or(0.0),
+                height: height.to_f32().unwrap_or(0.0),
             };
             let object_size = taffy::Size {
                 width: (f64::from(image.width) * self.scale)
@@ -2668,39 +2898,46 @@ impl ElementCx<'_, '_> {
             let paint_size = compute_object_fit(container_size, Some(object_size), object_fit);
 
             // Compute object-position
-            let x_offset = object_position.horizontal.resolve(
-                CSSPixelLength::new(container_size.width - paint_size.width) / self.scale as f32,
-            ) * self.scale as f32;
+            let scale_f32 = self.scale.to_f32().unwrap_or(1.0);
+            let x_offset = object_position
+                .horizontal
+                .resolve(CSSPixelLength::new(container_size.width - paint_size.width) / scale_f32)
+                * scale_f32;
             let y_offset = object_position.vertical.resolve(
-                CSSPixelLength::new(container_size.height - paint_size.height) / self.scale as f32,
-            ) * self.scale as f32;
+                CSSPixelLength::new(container_size.height - paint_size.height) / scale_f32,
+            ) * scale_f32;
             let layout = self.node.final_layout();
             let unsnapped = self.node.layout_data().unsnapped;
             let drift = |offset: f32, border: f32, padding: f32, snapped: f32| {
                 f64::from(offset + border + padding - snapped) * self.scale
             };
-            let x =
-                x + drift(
+            let pos_x = origin_x
+                + drift(
                     unsnapped.offset.x,
                     unsnapped.border.left,
                     unsnapped.padding.left,
                     layout.border.left + layout.padding.left,
-                ) + f64::from(x_offset.px());
-            let y =
-                y + drift(
+                )
+                + f64::from(x_offset.px());
+            let pos_y = origin_y
+                + drift(
                     unsnapped.offset.y,
                     unsnapped.border.top,
                     unsnapped.padding.top,
                     layout.border.top + layout.padding.top,
-                ) + f64::from(y_offset.px());
-            let (x, width) = snap_span(x, f64::from(paint_size.width));
-            let (y, height) = snap_span(y, f64::from(paint_size.height));
+                )
+                + f64::from(y_offset.px());
+            let (snapped_x, width) = snap_span(pos_x, f64::from(paint_size.width));
+            let (snapped_y, height) = snap_span(pos_y, f64::from(paint_size.height));
 
             let x_scale = width / f64::from(image.width);
             let y_scale = height / f64::from(image.height);
             let transform = self
                 .transform
-                .pre_translate(Vec2 { x, y })
+                .pre_translate(Vec2 {
+                    x: snapped_x,
+                    y: snapped_y,
+                })
                 .pre_scale_non_uniform(x_scale, y_scale);
 
             self.with_replaced_content_clip(
@@ -2722,9 +2959,12 @@ impl ElementCx<'_, '_> {
     #[cfg(feature = "custom-widget")]
     fn draw_custom_widget(&self, scene: &mut impl PaintScene) {
         if let Some(widget_scene) = self.custom_widget_scene {
-            let x = self.frame.content_box.origin().x;
-            let y = self.frame.content_box.origin().y;
-            let transform = self.transform.then_translate(Vec2 { x, y });
+            let origin_x = self.frame.content_box.origin().x;
+            let origin_y = self.frame.content_box.origin().y;
+            let transform = self.transform.then_translate(Vec2 {
+                x: origin_x,
+                y: origin_y,
+            });
 
             // TODO: eliminate clone
             scene.append_scene(widget_scene.clone(), transform);
@@ -2766,8 +3006,7 @@ impl ElementCx<'_, '_> {
                     Color::new([1.0, 0.0, 0.0, 1.0])
                 }
                 taffy::Display::Flex => Color::new([0.0, 1.0, 0.0, 1.0]),
-                taffy::Display::Grid => Color::new([0.0, 0.0, 1.0, 1.0]),
-                taffy::Display::None => Color::new([0.0, 0.0, 1.0, 1.0]),
+                taffy::Display::Grid | taffy::Display::None => Color::new([0.0, 0.0, 1.0, 1.0]),
             };
 
             scene.stroke(&stroke, self.transform, stroke_color, None, &shape);
@@ -2852,8 +3091,12 @@ fn has_corner_radius(style: &ComputedValues) -> bool {
 }
 
 fn pixel_phase(transform: Affine) -> Option<f64> {
-    let [a, b, c, d, _, y] = transform.as_coeffs();
-    (a == 1.0 && b == 0.0 && c == 0.0 && d == 1.0).then(|| y - y.floor())
+    let [scale_x, skew_y, skew_x, scale_y, _, ty] = transform.as_coeffs();
+    ((scale_x - 1.0).abs() < f64::EPSILON
+        && skew_y == 0.0
+        && skew_x == 0.0
+        && (scale_y - 1.0).abs() < f64::EPSILON)
+        .then(|| ty - ty.floor())
 }
 
 fn snap_vertical_baseline(transform: Affine, base: Affine) -> Affine {
@@ -2870,15 +3113,15 @@ fn snap_vertical_baseline(transform: Affine, base: Affine) -> Affine {
 fn create_css_rect(style: &ComputedValues, layout: &Layout, scale: f64) -> CssBox {
     // Resolve and rescale
     // We have to scale since document pixels are not same same as rendered pixels
-    let width: f64 = layout.size.width as f64;
-    let height: f64 = layout.size.height as f64;
+    let width: f64 = f64::from(layout.size.width);
+    let height: f64 = f64::from(layout.size.height);
     let border_box = Rect::new(0.0, 0.0, width * scale, height * scale);
     let border = insets_from_taffy_rect(
         layout
             .border
             .map(|width| whole_device_px(f64::from(width) * scale)),
     );
-    let padding = insets_from_taffy_rect(layout.padding.map(|p| p as f64 * scale));
+    let padding = insets_from_taffy_rect(layout.padding.map(|pad| f64::from(pad) * scale));
     let outline_width =
         table_borders::device_width(style.get_outline().outline_width.0.to_f64_px() * scale);
 

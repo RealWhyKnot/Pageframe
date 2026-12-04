@@ -33,7 +33,7 @@ pub(super) struct RasterAxisInput {
 }
 
 pub(super) fn raster_axis(input: RasterAxisInput) -> RasterAxis {
-    use BackgroundRepeatKeyword::*;
+    use BackgroundRepeatKeyword::{NoRepeat, Repeat, Round, Space};
 
     let RasterAxisInput {
         repeat,

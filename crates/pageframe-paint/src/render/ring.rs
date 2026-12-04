@@ -38,7 +38,13 @@ fn grow(radii: RoundedRectRadii, by: f64) -> RoundedRectRadii {
 }
 
 fn fit(rect: Rect, radii: RoundedRectRadii) -> RoundedRectRadii {
-    let ratio = |side: f64, a: f64, b: f64| if a + b > side { side / (a + b) } else { 1.0 };
+    let ratio = |side: f64, first: f64, second: f64| {
+        if first + second > side {
+            side / (first + second)
+        } else {
+            1.0
+        }
+    };
     let scale = ratio(rect.width(), radii.top_left, radii.top_right)
         .min(ratio(rect.width(), radii.bottom_left, radii.bottom_right))
         .min(ratio(rect.height(), radii.top_left, radii.bottom_left))
@@ -98,12 +104,12 @@ fn push_arc(points: &mut Vec<Point>, center: Point, radius: f64, from: Vec2, to:
     for (start, control, end) in quads {
         let segments = segment_count(start, control, end);
         for step in 1..=segments {
-            let t = f64::from(step) / f64::from(segments);
-            let mt = 1.0 - t;
+            let param = f64::from(step) / f64::from(segments);
+            let mt = 1.0 - param;
             points.push(
                 (start.to_vec2() * (mt * mt)
-                    + control.to_vec2() * (2.0 * mt * t)
-                    + end.to_vec2() * (t * t))
+                    + control.to_vec2() * (2.0 * mt * param)
+                    + end.to_vec2() * (param * param))
                     .to_point(),
             );
         }
@@ -123,7 +129,7 @@ fn split_arc(
     let start = center + first * radius;
     let end = center + last * radius;
     let control = center + (first + last) * (radius / (1.0 + first.dot(last)));
-    let middle = (range.0 + range.1) / 2.0;
+    let middle = f64::midpoint(range.0, range.1);
     let target = center + conic_direction(arc, middle) * radius;
     let quad_middle =
         ((start.to_vec2() + control.to_vec2() * 2.0 + end.to_vec2()) / 4.0).to_point();
@@ -135,17 +141,20 @@ fn split_arc(
     }
 }
 
-fn conic_direction((from, to): (Vec2, Vec2), t: f64) -> Vec2 {
+fn conic_direction((from, to): (Vec2, Vec2), param: f64) -> Vec2 {
     let weight = std::f64::consts::FRAC_1_SQRT_2;
-    let mt = 1.0 - t;
-    let point = from * (mt * mt) + (from + to) * (2.0 * weight * mt * t) + to * (t * t);
+    let mt = 1.0 - param;
+    let point = from * (mt * mt) + (from + to) * (2.0 * weight * mt * param) + to * (param * param);
     point.normalize()
 }
 
 fn segment_count(start: Point, control: Point, end: Point) -> u32 {
     let fixed = |value: f64| (value * FIXED_SCALE).trunc();
-    let deviation =
-        |a: f64, b: f64, c: f64| ((2.0 * fixed(b) - fixed(a) - fixed(c)) / 4.0).floor().abs();
+    let deviation = |start_val: f64, ctrl_val: f64, end_val: f64| {
+        ((2.0 * fixed(ctrl_val) - fixed(start_val) - fixed(end_val)) / 4.0)
+            .floor()
+            .abs()
+    };
     let dx = deviation(start.x, control.x, end.x);
     let dy = deviation(start.y, control.y, end.y);
     let distance = dx.max(dy) + (dx.min(dy) / 2.0).floor();
@@ -158,8 +167,8 @@ fn segment_count(start: Point, control: Point, end: Point) -> u32 {
     2_u32.pow((bits / 2).clamp(1, MAX_SHIFT))
 }
 
-fn snap_y(y: f64) -> f64 {
-    ((y + 0.125) * 4.0).floor() / 4.0
+fn snap_y(coord: f64) -> f64 {
+    ((coord + 0.125) * 4.0).floor() / 4.0
 }
 
 #[cfg(test)]
@@ -202,8 +211,12 @@ mod tests {
     #[test]
     fn quads_meet_the_arc_ends() {
         let quads = corner_quads(6.0);
-        let first = quads.first().unwrap();
-        let last = quads.last().unwrap();
+        let Some(first) = quads.first() else {
+            panic!("expected at least one corner quad");
+        };
+        let Some(last) = quads.last() else {
+            panic!("expected at least one corner quad");
+        };
         assert!(first.0.distance(Point::new(94.0, 100.0)) < 1e-9);
         assert!(last.2.distance(Point::new(100.0, 94.0)) < 1e-9);
         for pair in quads.windows(2) {

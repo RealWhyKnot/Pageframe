@@ -11,13 +11,13 @@ pub(crate) struct LayerManager {
     layer_depth: Cell<u32>,
     layers_wanted: Cell<u32>,
     layers_reserved: Cell<u32>,
-
-    #[allow(unused)] // Only used for debugging. Enabled as required.
-    layer_depth_used: Cell<u32>,
 }
 
 impl LayerManager {
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "matches anyrender PaintScene::push_layer parameters across crate callers"
+    )]
     pub(crate) fn maybe_with_layer<S: PaintScene, F: FnOnce(&mut S)>(
         &self,
         scene: &mut S,
@@ -56,19 +56,22 @@ impl LayerManager {
         let used = condition && self.claim_layer();
         if used {
             scene.push_clip_layer(fill, transform, shape);
-            self.layers_used.update(|x| x + 1);
-            self.layer_depth.update(|x| x + 1);
+            self.layers_used.update(|count| count + 1);
+            self.layer_depth.update(|depth| depth + 1);
         }
         paint(scene);
         self.maybe_pop_layer(scene, used);
     }
 
     fn claim_layer(&self) -> bool {
-        self.layers_wanted.update(|x| x + 1);
+        self.layers_wanted.update(|count| count + 1);
         self.layers_used.get() + self.layers_reserved.get() <= LAYER_LIMIT
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "matches anyrender PaintScene::push_layer parameters across crate callers"
+    )]
     pub(crate) fn maybe_push_layer(
         &self,
         scene: &mut impl PaintScene,
@@ -83,7 +86,7 @@ impl LayerManager {
         if !condition {
             return false;
         }
-        self.layers_wanted.update(|x| x + 1);
+        self.layers_wanted.update(|count| count + 1);
 
         // Check if clips are above limit
         let layers_available = self.layers_used.get() + self.layers_reserved.get() <= LAYER_LIMIT;
@@ -93,7 +96,7 @@ impl LayerManager {
 
         // Actually push the layer
         if blend_mode == BlendMode::default()
-            && opacity == 1.0
+            && opacity.to_bits() == 1.0_f32.to_bits()
             && filter.is_none()
             && backdrop_filter.is_none()
         {
@@ -108,12 +111,13 @@ impl LayerManager {
                 filter,
                 backdrop_filter,
             );
-        };
+        }
 
         // Update accounting
-        self.layers_used.update(|x| x + 1);
-        self.layer_depth.update(|x| x + 1);
-        self.layer_depth.update(|x| x.max(self.layer_depth.get()));
+        self.layers_used.update(|count| count + 1);
+        self.layer_depth.update(|depth| depth + 1);
+        self.layer_depth
+            .update(|depth| depth.max(self.layer_depth.get()));
 
         true
     }
@@ -133,21 +137,21 @@ impl LayerManager {
     }
 
     pub(crate) fn take(&self, count: u32) {
-        self.layers_used.update(|x| x + count);
+        self.layers_used.update(|used| used + count);
     }
 
     pub(crate) fn reserve(&self, count: u32) {
-        self.layers_reserved.update(|x| x + count);
+        self.layers_reserved.update(|reserved| reserved + count);
     }
 
     pub(crate) fn release(&self, count: u32) {
-        self.layers_reserved.update(|x| x - count);
+        self.layers_reserved.update(|reserved| reserved - count);
     }
 
     pub(crate) fn maybe_pop_layer(&self, scene: &mut impl PaintScene, condition: bool) {
         if condition {
             scene.pop_layer();
-            self.layer_depth.update(|x| x - 1);
+            self.layer_depth.update(|depth| depth - 1);
         }
     }
 }
@@ -227,6 +231,6 @@ mod tests {
                 |_| {},
             );
         }
-        assert!(scene.commands.is_empty());
+        assert_eq!(scene.commands.len(), 0);
     }
 }

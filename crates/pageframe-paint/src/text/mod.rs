@@ -138,8 +138,7 @@ fn resolve_decoration_entry(doc: &BaseDocument, node_id: NodeId) -> DecorationSt
         let color = text
             .text_decoration_color
             .as_absolute()
-            .map(ToColorColor::as_color_color)
-            .unwrap_or(text_color);
+            .map_or(text_color, ToColorColor::as_color_color);
 
         ResolvedDecoration {
             line,
@@ -170,8 +169,11 @@ fn resolve_decoration_entry(doc: &BaseDocument, node_id: NodeId) -> DecorationSt
                 .color
                 .resolve_to_absolute(&itext.color)
                 .as_srgb_color(),
-            offset: kurbo::Vec2::new(shadow.horizontal.px() as f64, shadow.vertical.px() as f64),
-            blur: shadow.blur.px() as f64,
+            offset: kurbo::Vec2::new(
+                f64::from(shadow.horizontal.px()),
+                f64::from(shadow.vertical.px()),
+            ),
+            blur: f64::from(shadow.blur.px()),
         })
         .collect();
 
@@ -319,7 +321,7 @@ pub(crate) struct LineEllipsis {
 }
 
 /// How one line is cut short: glyphs outside `min_x..max_x` are dropped and the ellipsis
-/// (`count` copies of glyph `id`, `advance` apart from `x`) is drawn in the run at
+/// (`count` copies of glyph `id`, `advance` apart from `pos_x`) is drawn in the run at
 /// `run_index`. What remains of the line spans `start..end`.
 #[derive(Clone, Copy)]
 struct LineCut {
@@ -329,10 +331,10 @@ struct LineCut {
     start: f32,
     end: f32,
     id: u32,
-    x: f32,
-    y: f32,
+    pos_x: f32,
+    pos_y: f32,
     advance: f32,
-    count: usize,
+    count: u8,
 }
 
 impl LineCut {
@@ -343,8 +345,8 @@ impl LineCut {
     fn glyphs(self) -> impl Iterator<Item = anyrender::Glyph> + Clone {
         (0..self.count).map(move |index| anyrender::Glyph {
             id: self.id,
-            x: self.x + self.advance * index as f32,
-            y: self.y,
+            x: self.pos_x + self.advance * f32::from(index),
+            y: self.pos_y,
         })
     }
 }
@@ -368,7 +370,7 @@ fn line_cut(
         runs.take_while(|(_, run)| run.offset() < width).last()?
     };
     let (id, advance, count) = ellipsis_glyph(run.run())?;
-    let length = advance * count as f32;
+    let length = advance * f32::from(count);
     let metrics = line.metrics();
     let origin = metrics.offset + metrics.inline_min_coord;
     let (text_start, text_end) = if ellipsis.rtl {
@@ -404,7 +406,7 @@ fn line_cut(
             }
         }
     }
-    let (start, end, x) = if ellipsis.rtl {
+    let (start, end, pos_x) = if ellipsis.rtl {
         let kept_start = kept_start.max(text_start).min(origin + metrics.advance);
         (kept_start - length, f32::INFINITY, kept_start - length)
     } else {
@@ -418,8 +420,8 @@ fn line_cut(
         start,
         end,
         id,
-        x,
-        y: run.baseline(),
+        pos_x,
+        pos_y: run.baseline(),
         advance,
         count,
     })
@@ -427,7 +429,7 @@ fn line_cut(
 
 /// The glyph used to draw an ellipsis in a run's font, its advance and how many times it
 /// is repeated: U+2026 HORIZONTAL ELLIPSIS once, or three full stops when the font lacks it.
-fn ellipsis_glyph(run: &parley::Run<'_, TextBrush>) -> Option<(u32, f32, usize)> {
+fn ellipsis_glyph(run: &parley::Run<'_, TextBrush>) -> Option<(u32, f32, u8)> {
     use skrifa::MetadataProvider as _;
     use skrifa::instance::{LocationRef, Size};
     use skrifa::raw::FontRef;
@@ -496,21 +498,23 @@ impl LineInk<'_, '_> {
                 if self.cut.is_some_and(|cut| !cut.keeps(&glyph)) {
                     continue;
                 }
-                let y = f64::from(glyph.y);
-                let (Some(low), Some(high)) = ((y - band_bottom).to_f32(), (y - band_top).to_f32())
-                else {
+                let glyph_y = f64::from(glyph.y);
+                let (Some(low), Some(high)) = (
+                    (glyph_y - band_bottom).to_f32(),
+                    (glyph_y - band_top).to_f32(),
+                ) else {
                     continue;
                 };
                 if let Some((left, right)) = self.cache.extent(&ink_run, glyph.id, low, high) {
-                    let x = f64::from(glyph.x) + origin_x;
+                    let glyph_x = f64::from(glyph.x) + origin_x;
                     skips.push((
-                        (x + f64::from(left) - outset).round() - origin_x,
-                        (x + f64::from(right) + outset).round() - origin_x,
+                        (glyph_x + f64::from(left) - outset).round() - origin_x,
+                        (glyph_x + f64::from(right) + outset).round() - origin_x,
                     ));
                 }
             }
         }
-        skips.sort_by(|a, b| a.0.total_cmp(&b.0));
+        skips.sort_by(|left, right| left.0.total_cmp(&right.0));
         skips
     }
 }

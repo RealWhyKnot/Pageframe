@@ -46,7 +46,7 @@ impl ElementCx<'_, '_> {
             && color.components[3] > 0.0
             && sides.into_iter().all(|(line, side_color, side_width)| {
                 line == BorderStyle::Dashed
-                    && side_width == width.y0
+                    && (side_width - width.y0).abs() < f64::EPSILON
                     && side_color
                         .resolve_to_absolute(&current_color)
                         .as_srgb_color()

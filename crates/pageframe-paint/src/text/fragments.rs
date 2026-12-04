@@ -94,8 +94,8 @@ fn inline_ancestors(
 }
 
 pub(super) fn relative_shift(node: &pageframe_dom::Node) -> Vec2 {
-    let (x, y) = node.inline_relative_offset();
-    Vec2::new(f64::from(x), f64::from(y))
+    let (offset_x, offset_y) = node.inline_relative_offset();
+    Vec2::new(f64::from(offset_x), f64::from(offset_y))
 }
 
 pub(super) fn covers_its_start(doc: &BaseDocument, owner: NodeId, is_rtl: bool) -> bool {
@@ -200,175 +200,214 @@ pub(crate) fn inline_fragments<'a>(
         let mut boxes: Vec<SpanBox> = Vec::new();
         let trim = LineTrim::new(root, &line, text);
         for item in line.items() {
-            let (start, span_item) = match item {
-                PositionedLayoutItem::GlyphRun(glyph_run) => {
-                    let run = glyph_run.run();
-                    let metrics = run.font_metrics();
-                    let left = f64::from(glyph_run.offset());
-                    let font_size = f64::from(run.font_size());
-                    let ascent = f64::from(metrics.ascent);
-                    let descent = f64::from(metrics.descent);
-                    if font_size > 0.0 {
-                        font_ratios = Some((ascent / font_size, descent / font_size));
-                    }
-                    let owner = glyph_run.style().brush.id;
-                    let run_text = text.get(run.text_range()).unwrap_or_default();
-                    (
-                        Some(owner),
-                        SpanItem {
-                            left,
-                            right: left + f64::from(glyph_run.advance()),
-                            baseline: f64::from(glyph_run.baseline()),
-                            font: Some((owner, ascent, descent, font_size)),
-                            opens: run_text.starts_with(pageframe_dom::util::INLINE_EDGE_START),
-                            closes: run_text.ends_with(pageframe_dom::util::INLINE_EDGE_END),
-                            is_reordered_space: is_reordered_preserved_space(
-                                root, &glyph_run, text,
-                            ),
-                        },
-                    )
-                }
-                PositionedLayoutItem::InlineBox(inline_box)
-                    if inline_box.kind == parley::InlineBoxKind::InFlow
-                        && !is_block_level(doc, inline_box.id) =>
-                {
-                    let left = f64::from(inline_box.x);
-                    (
-                        doc.get_node(NodeId::from_u64(inline_box.id))
-                            .and_then(|node| node.parent),
-                        SpanItem {
-                            left,
-                            right: left + f64::from(inline_box.width),
-                            baseline: line_baseline,
-                            font: None,
-                            opens: false,
-                            closes: false,
-                            is_reordered_space: false,
-                        },
-                    )
-                }
-                PositionedLayoutItem::InlineBox(_) => continue,
+            let Some((start, mut span_item)) =
+                line_span_item(item, doc, root, text, line_baseline, &mut font_ratios)
+            else {
+                continue;
             };
-            let mut span_item = span_item;
             if let (Some(left), Some(right)) = (span_item.left.to_f32(), span_item.right.to_f32())
                 && trim.is_hung(left, right)
             {
                 span_item.left = f64::INFINITY;
                 span_item.right = f64::NEG_INFINITY;
             }
-
             let ancestors = inline_ancestors(doc, start, inline_root_id);
-            let depth_of_first = ancestors.len();
-            let mut outer_shift = ancestors
-                .iter()
-                .fold(Vec2::ZERO, |sum, ancestor| sum + ancestor.shift);
-            let groups: Vec<Option<NodeId>> = (0..ancestors.len())
-                .map(|index| {
-                    ancestors
-                        .get(index..)
-                        .unwrap_or_default()
-                        .iter()
-                        .find(|ancestor| ancestor.is_faded || ancestor.is_positioned)
-                        .map(|ancestor| ancestor.node_id)
-                })
-                .collect();
-            for ((index, ancestor), group) in ancestors.into_iter().enumerate().zip(groups) {
-                let shift = outer_shift * scale;
-                outer_shift -= ancestor.shift;
-                if ancestor.color == Color::TRANSPARENT
-                    && !ancestor.is_boxed
-                    && !ancestor.is_faded
-                    && !ancestor.is_positioned
-                {
-                    continue;
-                }
-                let node_id = ancestor.node_id;
-                let is_own = span_item.font.is_some_and(|(owner, ..)| owner == node_id);
-                let position = boxes
-                    .iter()
-                    .rposition(|span_box| span_box.span.node_id == node_id)
-                    .filter(|&index| {
-                        boxes[index]
-                            .span
-                            .continues(span_item.left, span_item.is_reordered_space)
-                    })
-                    .unwrap_or_else(|| {
-                        boxes.push(SpanBox {
-                            span: LineSpan {
-                                node_id,
-                                left: span_item.left,
-                                right: span_item.right,
-                                is_start: false,
-                                is_end: false,
-                                has_reordered_space: false,
-                            },
-                            depth: depth_of_first - index,
-                            color: ancestor.color,
-                            is_boxed: ancestor.is_boxed,
-                            font_size: ancestor.font_size * scale,
-                            baseline: line_baseline,
-                            extent: None,
-                            is_own_font: false,
-                            shift,
-                            group,
-                        });
-                        boxes.len() - 1
-                    });
-                let span_box = &mut boxes[position];
-                let span = &mut span_box.span;
-                span.left = span.left.min(span_item.left);
-                span.right = span.right.max(span_item.right);
-                span.is_start |= is_own && span_item.opens;
-                span.is_end |= is_own && span_item.closes;
-                span.has_reordered_space |= span_item.is_reordered_space;
-                let Some((_, ascent, descent, run_font_size)) = span_item.font else {
-                    continue;
-                };
-                if span_box.is_own_font {
-                    continue;
-                }
-                if is_own {
-                    span_box.is_own_font = true;
-                    span_box.baseline = span_item.baseline;
-                    span_box.extent = Some((ascent, descent));
-                } else if span_box.extent.is_none() && run_font_size > 0.0 {
-                    let ratio = span_box.font_size / run_font_size;
-                    span_box.extent = Some((ascent * ratio, descent * ratio));
-                }
-            }
+            accumulate_span_boxes(ancestors, &span_item, line_baseline, scale, &mut boxes);
         }
 
         boxes.sort_by_key(|span_box| span_box.depth);
         let mut spans: Vec<_> = boxes.iter().map(|span_box| span_box.span).collect();
         settle_line_spans(root, &mut spans, &trim, clone_basis, scale_f32);
-        for (span_box, span) in boxes.into_iter().zip(spans) {
-            let primary = primary_extents.entry(span.node_id).or_insert_with(|| {
-                doc.inline_font_ascent_descent(span.node_id)
-                    .map(|(ascent, descent)| (f64::from(ascent), f64::from(descent)))
-            });
-            let extent = primary.or(span_box.extent).or_else(|| {
-                font_ratios.map(|(ascent, descent)| {
-                    (ascent * span_box.font_size, descent * span_box.font_size)
-                })
-            });
-            let Some((ascent, descent)) = extent else {
-                continue;
-            };
-            fragments.push(InlineFragment {
-                node_id: span.node_id,
-                color: span_box.color,
-                rect: Rect::new(
-                    span.left,
-                    span_box.baseline - ascent.round(),
-                    span.right,
-                    span_box.baseline + descent.round(),
-                ) + span_box.shift,
-                is_boxed: span_box.is_boxed,
-                is_start: span.is_start,
-                is_end: span.is_end,
-                group: span_box.group,
-            });
-        }
+        emit_line_fragments(
+            doc,
+            boxes,
+            spans,
+            &mut primary_extents,
+            font_ratios,
+            &mut fragments,
+        );
     }
     fragments
+}
+
+fn line_span_item(
+    item: PositionedLayoutItem<'_, TextBrush>,
+    doc: &BaseDocument,
+    root: &pageframe_dom::Node,
+    text: &str,
+    line_baseline: f64,
+    font_ratios: &mut Option<(f64, f64)>,
+) -> Option<(Option<NodeId>, SpanItem)> {
+    match item {
+        PositionedLayoutItem::GlyphRun(glyph_run) => {
+            let run = glyph_run.run();
+            let metrics = run.font_metrics();
+            let left = f64::from(glyph_run.offset());
+            let font_size = f64::from(run.font_size());
+            let ascent = f64::from(metrics.ascent);
+            let descent = f64::from(metrics.descent);
+            if font_size > 0.0 {
+                *font_ratios = Some((ascent / font_size, descent / font_size));
+            }
+            let owner = glyph_run.style().brush.id;
+            let run_text = text.get(run.text_range()).unwrap_or_default();
+            Some((
+                Some(owner),
+                SpanItem {
+                    left,
+                    right: left + f64::from(glyph_run.advance()),
+                    baseline: f64::from(glyph_run.baseline()),
+                    font: Some((owner, ascent, descent, font_size)),
+                    opens: run_text.starts_with(pageframe_dom::util::INLINE_EDGE_START),
+                    closes: run_text.ends_with(pageframe_dom::util::INLINE_EDGE_END),
+                    is_reordered_space: is_reordered_preserved_space(root, &glyph_run, text),
+                },
+            ))
+        }
+        PositionedLayoutItem::InlineBox(inline_box)
+            if inline_box.kind == parley::InlineBoxKind::InFlow
+                && !is_block_level(doc, inline_box.id) =>
+        {
+            let left = f64::from(inline_box.x);
+            Some((
+                doc.get_node(NodeId::from_u64(inline_box.id))
+                    .and_then(|node| node.parent),
+                SpanItem {
+                    left,
+                    right: left + f64::from(inline_box.width),
+                    baseline: line_baseline,
+                    font: None,
+                    opens: false,
+                    closes: false,
+                    is_reordered_space: false,
+                },
+            ))
+        }
+        PositionedLayoutItem::InlineBox(_) => None,
+    }
+}
+
+fn accumulate_span_boxes(
+    ancestors: Vec<InlineAncestor>,
+    span_item: &SpanItem,
+    line_baseline: f64,
+    scale: f64,
+    boxes: &mut Vec<SpanBox>,
+) {
+    let depth_of_first = ancestors.len();
+    let mut outer_shift = ancestors
+        .iter()
+        .fold(Vec2::ZERO, |sum, ancestor| sum + ancestor.shift);
+    let groups: Vec<Option<NodeId>> = (0..ancestors.len())
+        .map(|index| {
+            ancestors
+                .get(index..)
+                .unwrap_or_default()
+                .iter()
+                .find(|ancestor| ancestor.is_faded || ancestor.is_positioned)
+                .map(|ancestor| ancestor.node_id)
+        })
+        .collect();
+    for ((index, ancestor), group) in ancestors.into_iter().enumerate().zip(groups) {
+        let shift = outer_shift * scale;
+        outer_shift -= ancestor.shift;
+        if ancestor.color == Color::TRANSPARENT
+            && !ancestor.is_boxed
+            && !ancestor.is_faded
+            && !ancestor.is_positioned
+        {
+            continue;
+        }
+        let node_id = ancestor.node_id;
+        let is_own = span_item.font.is_some_and(|(owner, ..)| owner == node_id);
+        let position = boxes
+            .iter()
+            .rposition(|span_box| span_box.span.node_id == node_id)
+            .filter(|&index| {
+                boxes[index]
+                    .span
+                    .continues(span_item.left, span_item.is_reordered_space)
+            })
+            .unwrap_or_else(|| {
+                boxes.push(SpanBox {
+                    span: LineSpan {
+                        node_id,
+                        left: span_item.left,
+                        right: span_item.right,
+                        is_start: false,
+                        is_end: false,
+                        has_reordered_space: false,
+                    },
+                    depth: depth_of_first - index,
+                    color: ancestor.color,
+                    is_boxed: ancestor.is_boxed,
+                    font_size: ancestor.font_size * scale,
+                    baseline: line_baseline,
+                    extent: None,
+                    is_own_font: false,
+                    shift,
+                    group,
+                });
+                boxes.len() - 1
+            });
+        let span_box = &mut boxes[position];
+        let span = &mut span_box.span;
+        span.left = span.left.min(span_item.left);
+        span.right = span.right.max(span_item.right);
+        span.is_start |= is_own && span_item.opens;
+        span.is_end |= is_own && span_item.closes;
+        span.has_reordered_space |= span_item.is_reordered_space;
+        let Some((_, ascent, descent, run_font_size)) = span_item.font else {
+            continue;
+        };
+        if span_box.is_own_font {
+            continue;
+        }
+        if is_own {
+            span_box.is_own_font = true;
+            span_box.baseline = span_item.baseline;
+            span_box.extent = Some((ascent, descent));
+        } else if span_box.extent.is_none() && run_font_size > 0.0 {
+            let ratio = span_box.font_size / run_font_size;
+            span_box.extent = Some((ascent * ratio, descent * ratio));
+        }
+    }
+}
+
+fn emit_line_fragments(
+    doc: &BaseDocument,
+    boxes: Vec<SpanBox>,
+    spans: Vec<LineSpan<f64>>,
+    primary_extents: &mut HashMap<NodeId, Option<(f64, f64)>>,
+    font_ratios: Option<(f64, f64)>,
+    fragments: &mut Vec<InlineFragment>,
+) {
+    for (span_box, span) in boxes.into_iter().zip(spans) {
+        let primary = primary_extents.entry(span.node_id).or_insert_with(|| {
+            doc.inline_font_ascent_descent(span.node_id)
+                .map(|(ascent, descent)| (f64::from(ascent), f64::from(descent)))
+        });
+        let extent = primary.or(span_box.extent).or_else(|| {
+            font_ratios.map(|(ascent, descent)| {
+                (ascent * span_box.font_size, descent * span_box.font_size)
+            })
+        });
+        let Some((ascent, descent)) = extent else {
+            continue;
+        };
+        fragments.push(InlineFragment {
+            node_id: span.node_id,
+            color: span_box.color,
+            rect: Rect::new(
+                span.left,
+                span_box.baseline - ascent.round(),
+                span.right,
+                span_box.baseline + descent.round(),
+            ) + span_box.shift,
+            is_boxed: span_box.is_boxed,
+            is_start: span.is_start,
+            is_end: span.is_end,
+            group: span_box.group,
+        });
+    }
 }

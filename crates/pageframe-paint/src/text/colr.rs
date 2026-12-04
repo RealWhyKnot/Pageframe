@@ -61,7 +61,7 @@ fn palette(font: &FontRef<'_>) -> Vec<Color> {
         .iter()
         .skip(first)
         .take(count)
-        .map(|c| Color::from_rgba8(c.red, c.green, c.blue, c.alpha))
+        .map(|color| Color::from_rgba8(color.red, color.green, color.blue, color.alpha))
         .collect()
 }
 
@@ -355,9 +355,9 @@ mod tests {
         let opened = scene
             .commands
             .iter()
-            .filter(|c| {
+            .filter(|cmd| {
                 matches!(
-                    c,
+                    cmd,
                     RenderCommand::PushLayer(_) | RenderCommand::PushClipLayer(_)
                 )
             })
@@ -365,7 +365,7 @@ mod tests {
         let closed = scene
             .commands
             .iter()
-            .filter(|c| matches!(c, RenderCommand::PopLayer))
+            .filter(|cmd| matches!(cmd, RenderCommand::PopLayer))
             .count();
         assert!(opened > 0);
         assert_eq!(opened, closed);
@@ -373,7 +373,7 @@ mod tests {
         let fills: Vec<_> = scene
             .commands
             .iter()
-            .filter_map(|c| match c {
+            .filter_map(|cmd| match cmd {
                 RenderCommand::Fill(fill) => Some(fill),
                 _ => None,
             })
@@ -381,7 +381,7 @@ mod tests {
         assert!(
             fills
                 .iter()
-                .any(|f| matches!(f.brush, anyrender::Paint::Gradient(_)))
+                .any(|fill| matches!(fill.brush, anyrender::Paint::Gradient(_)))
         );
         for fill in fills {
             let bounds = fill
@@ -393,7 +393,7 @@ mod tests {
             !scene
                 .commands
                 .iter()
-                .any(|c| matches!(c, RenderCommand::GlyphRun(_)))
+                .any(|cmd| matches!(cmd, RenderCommand::GlyphRun(_)))
         );
     }
 
@@ -411,6 +411,6 @@ mod tests {
             Affine::IDENTITY,
             digit,
         );
-        assert!(scene.commands.is_empty());
+        assert_eq!(scene.commands.len(), 0);
     }
 }

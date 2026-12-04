@@ -9,7 +9,7 @@ pub(super) fn snap_hard_stops(gradient: &mut Gradient) {
         let offset = stops[start].offset;
         let end = stops[start + 1..]
             .iter()
-            .position(|stop| stop.offset != offset)
+            .position(|stop| stop.offset.to_bits() != offset.to_bits())
             .map_or(stops.len(), |gap| start + 1 + gap);
         if end - start > 1 && offset > 0.0 && offset < 1.0 {
             let snapped = ((offset * (LUT_ENTRIES - 1.0)).floor() + 0.5) / LUT_ENTRIES;
@@ -37,8 +37,8 @@ mod tests {
         ColorStop::from((offset, AlphaColor::<Srgb>::new([red, 0.0, 0.0, 1.0])))
     }
 
-    fn lut_entry(t: f32) -> f32 {
-        (t * (LUT_ENTRIES - 1.0)).trunc()
+    fn lut_entry(offset: f32) -> f32 {
+        (offset * (LUT_ENTRIES - 1.0)).trunc()
     }
 
     #[test]

@@ -9,8 +9,8 @@ const DOT_EPSILON: f64 = 0.01;
 const DOT_FLATTEN_TOLERANCE: f64 = 0.01;
 
 fn dot_tolerance(transform: Affine) -> f64 {
-    let [a, b, c, d, _, _] = transform.as_coeffs();
-    let scale = a.hypot(b).max(c.hypot(d));
+    let coeffs = transform.as_coeffs();
+    let scale = coeffs[0].hypot(coeffs[1]).max(coeffs[2].hypot(coeffs[3]));
     if scale.is_finite() && scale > 0.0 {
         DOT_FLATTEN_TOLERANCE / scale
     } else {
@@ -26,6 +26,10 @@ fn push_round_dot(path: &mut BezPath, center: Point, radius: f64, tolerance: f64
     );
 }
 
+fn approx_eq(left: f64, right: f64) -> bool {
+    (left - right).abs() < f64::EPSILON
+}
+
 fn square_dot_spans(start: f64, length: f64, width: f64) -> Vec<(f64, f64)> {
     if length <= 2.0 * width {
         return vec![(start, start + length)];
@@ -37,26 +41,32 @@ fn square_dot_spans(start: f64, length: f64, width: f64) -> Vec<(f64, f64)> {
     };
     let mod_4 = length.rem_euclid(4.0);
     let mod_6 = length.rem_euclid(6.0);
-    let thin = width == 1.0;
-    let medium = width == 2.0;
-    let thick = width == 3.0;
+    let thin = approx_eq(width, 1.0);
+    let medium = approx_eq(width, 2.0);
+    let thick = approx_eq(width, 3.0);
     let mut spans = Vec::new();
     let mut first = start;
     let mut last = start + length;
 
     let mut start_dot = None;
-    if (thin && length.rem_euclid(2.0) == 0.0) || (thick && mod_6 == 0.0) {
+    if (thin && approx_eq(length.rem_euclid(2.0), 0.0)) || (thick && approx_eq(mod_6, 0.0)) {
         start_dot = Some((1.0, 1.0));
     }
-    if (medium && (mod_4 == 0.0 || mod_4 == 1.0)) || (thick && (mod_6 == 1.0 || mod_6 == 2.0)) {
+    if (medium && (approx_eq(mod_4, 0.0) || approx_eq(mod_4, 1.0)))
+        || (thick && (approx_eq(mod_6, 1.0) || approx_eq(mod_6, 2.0)))
+    {
         start_dot = Some((0.0, -1.0));
     }
-    if (medium && mod_4 == 3.0) || (thick && (mod_6 == 4.0 || mod_6 == 5.0)) {
+    if (medium && approx_eq(mod_4, 3.0))
+        || (thick && (approx_eq(mod_6, 4.0) || approx_eq(mod_6, 5.0)))
+    {
         start_dot = Some((0.0, 1.0));
     }
-    let end_growth = if (medium && mod_4 == 0.0) || (thick && (mod_6 == 1.0 || mod_6 == 5.0)) {
+    let end_growth = if (medium && approx_eq(mod_4, 0.0))
+        || (thick && (approx_eq(mod_6, 1.0) || approx_eq(mod_6, 5.0)))
+    {
         Some(0.0)
-    } else if thick && mod_6 == 0.0 {
+    } else if thick && approx_eq(mod_6, 0.0) {
         Some(1.0)
     } else {
         None
@@ -177,7 +187,7 @@ impl ElementCx<'_, '_> {
                 path.extend(rect.path_elements(0.1));
             }
         } else {
-            let middle = (across_start + across_end) / 2.0;
+            let middle = f64::midpoint(across_start, across_end);
             let tolerance = dot_tolerance(self.transform);
             for along in round_dot_centers(start, length, width) {
                 let center = if vertical {

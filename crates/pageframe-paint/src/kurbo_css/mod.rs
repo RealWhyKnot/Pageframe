@@ -1,7 +1,7 @@
 //! A rounded rect closer to the browser
 //! Implemented in such a way that splits the border into 4 parts at the midway of each radius
 //!
-//! This object is meant to be updated only when the data changes - BezPaths are expensive!
+//! This object is meant to be updated only when the data changes - `BezPaths` are expensive!
 //!
 //! Can I just say, this is a lot of work for a border
 //! HTML/css is annoyingly wild
@@ -13,11 +13,11 @@ mod css_box;
 mod non_uniform_radii;
 
 pub(crate) use corner::flatten_quarter_arcs;
-pub use css_box::CssBox;
-pub use non_uniform_radii::NonUniformRoundedRectRadii;
+pub(crate) use css_box::CssBox;
+pub(crate) use non_uniform_radii::NonUniformRoundedRectRadii;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Edge {
+pub(crate) enum Edge {
     Top,
     Right,
     Bottom,
@@ -25,7 +25,7 @@ pub enum Edge {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EdgeEnd {
+pub(crate) enum EdgeEnd {
     Mitered,
     Full,
     Butt,
@@ -40,7 +40,7 @@ pub(crate) enum Corner {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[allow(clippy::enum_variant_names, reason = "Use CSS standard terminology")]
+#[expect(clippy::enum_variant_names, reason = "Use CSS standard terminology")]
 pub(crate) enum CssBoxKind {
     BorderBox,
     PaddingBox,
@@ -53,16 +53,16 @@ pub(crate) enum Direction {
     Anticlockwise,
 }
 
-fn add_insets(a: Insets, b: Insets) -> Insets {
+fn add_insets(first: Insets, second: Insets) -> Insets {
     Insets {
-        x0: a.x0 + b.x0,
-        y0: a.y0 + b.y0,
-        x1: a.x1 + b.x1,
-        y1: a.y1 + b.y1,
+        x0: first.x0 + second.x0,
+        y0: first.y0 + second.y0,
+        x1: first.x1 + second.x1,
+        y1: first.y1 + second.y1,
     }
 }
 
-#[inline(always)]
+#[inline]
 fn get_corner_insets(insets: Insets, corner: Corner) -> Vec2 {
     match corner {
         Corner::TopLeft => Vec2 {

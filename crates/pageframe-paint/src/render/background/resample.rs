@@ -1,5 +1,6 @@
 use anyrender::PaintScene;
 use kurbo::{Affine, Rect};
+use num_traits::ToPrimitive as _;
 use pageframe_dom::node::{PixelFormat, RasterImageData};
 use peniko::{
     Blob, Extend, Fill, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality,
@@ -9,10 +10,29 @@ use std::sync::Arc;
 const MAX_PIXELS: f64 = 4_194_304.0;
 const MAX_COORD: f64 = 16_777_216.0;
 const FIXED_ONE: i32 = 1 << 16;
+const FIXED_ONE_F32: f32 = 65_536.0;
 const FRACTIONAL_ONE: f64 = 4_294_967_296.0;
 const RASTER_TILE: i32 = 254;
 const SHADE_CHUNK: i32 = 127;
 const ALIGN_EPSILON: f64 = 1e-4;
+
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "Fixed-point pixel resampling intentionally wraps to the low 32 bits"
+)]
+fn low_i32(value: i64) -> i32 {
+    value as i32
+}
+
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "Saturating f32-to-i32 conversion for fixed-point pixel resampling"
+)]
+fn f32_to_i32(value: f32) -> i32 {
+    value as i32
+}
 
 struct Axis {
     scale: f64,
@@ -24,7 +44,7 @@ struct Axis {
 
 impl Axis {
     fn new(scale: f64, translate: f64, size: u32, repeat: bool) -> Self {
-        let size = size as i32;
+        let size = size.cast_signed();
         Self {
             scale,
             translate,
@@ -36,15 +56,16 @@ impl Axis {
 
     fn map(&self, pixel: i32) -> (f32, f32) {
         let origin = pixel.div_euclid(RASTER_TILE) * RASTER_TILE;
-        let inverse = 1.0 / self.scale as f32;
+        let inverse = 1.0 / self.scale.to_f32().unwrap_or(1.0);
         let mut step = inverse;
-        let mut offset = -((self.translate - f64::from(origin)) as f32) * inverse;
+        let mut offset = -(self.translate - f64::from(origin)).to_f32().unwrap_or(0.0) * inverse;
         if self.repeat {
-            let normalize = 1.0 / self.size as f32;
+            let normalize = 1.0 / self.size.to_f32().unwrap_or(1.0);
             step *= normalize;
             offset *= normalize;
         }
-        (step, ((pixel - origin) as f32 + 0.5) * step + offset)
+        let local_pixel = u8::try_from(pixel - origin).map_or(0.0, f32::from);
+        (step, (local_pixel + 0.5) * step + offset)
     }
 
     fn bias(&self) -> i32 {
@@ -53,17 +74,18 @@ impl Axis {
 
     fn tile(&self, fixed: i32) -> usize {
         if self.repeat {
-            (((fixed as u32 & 0xFFFF) * self.size as u32) >> 16) as usize
+            usize::try_from(((fixed.cast_unsigned() & 0xFFFF) * self.size.cast_unsigned()) >> 16)
+                .unwrap_or(0)
         } else {
-            (fixed >> 16).clamp(0, self.size - 1) as usize
+            usize::try_from((fixed >> 16).clamp(0, self.size - 1)).unwrap_or(0)
         }
     }
 
     fn weight(&self, fixed: i32) -> u32 {
         if self.repeat {
-            (((fixed as u32 & 0xFFFF) * self.size as u32) >> 12) & 0xF
+            (((fixed.cast_unsigned() & 0xFFFF) * self.size.cast_unsigned()) >> 12) & 0xF
         } else {
-            (fixed >> 12) as u32 & 0xF
+            (fixed >> 12).cast_unsigned() & 0xF
         }
     }
 
@@ -80,20 +102,20 @@ impl Axis {
         let span_start = span_start.max(origin).min(pixel);
         let anchor = span_start + (pixel - span_start) / SHADE_CHUNK * SHADE_CHUNK;
         let (step, point) = self.map(anchor);
-        let step = (f64::from(step) * FRACTIONAL_ONE) as i64;
-        let fractional = (f64::from(point) * FRACTIONAL_ONE) as i64
+        let step = (f64::from(step) * FRACTIONAL_ONE).to_i64().unwrap_or(0);
+        let fractional = (f64::from(point) * FRACTIONAL_ONE).to_i64().unwrap_or(0)
             - (i64::from(self.bias()) << 16)
             + i64::from(pixel - anchor) * step;
-        self.sample((fractional >> 16) as i32)
+        self.sample(low_i32(fractional >> 16))
     }
 
     fn row(&self, pixel: i32) -> (usize, usize, u32) {
-        let fixed = (self.map(pixel).1 * FIXED_ONE as f32) as i32;
+        let fixed = f32_to_i32(self.map(pixel).1 * FIXED_ONE_F32);
         self.sample(fixed.wrapping_sub(self.bias()))
     }
 }
 
-fn premultiply(pixel: &[u8; 4]) -> [u32; 4] {
+fn premultiply(pixel: [u8; 4]) -> [u32; 4] {
     let mul = |channel: u8| {
         let product = u32::from(channel) * u32::from(pixel[3]) + 128;
         (product + (product >> 8)) >> 8
@@ -110,9 +132,65 @@ fn bounded(values: [f64; 4]) -> bool {
     values.iter().all(|value| value.abs() <= MAX_COORD)
 }
 
-fn pixel_aligned(scale_x: f64, scale_y: f64, x: f64, y: f64) -> bool {
+fn pixel_aligned(scale_x: f64, scale_y: f64, offset_x: f64, offset_y: f64) -> bool {
     let near = |value: f64, target: f64| (value - target).abs() <= ALIGN_EPSILON;
-    near(scale_x, 1.0) && near(scale_y, 1.0) && near(x, x.round()) && near(y, y.round())
+    near(scale_x, 1.0)
+        && near(scale_y, 1.0)
+        && near(offset_x, offset_x.round())
+        && near(offset_y, offset_y.round())
+}
+
+fn render_filtered_pixels(
+    source: &[[u8; 4]],
+    stride: usize,
+    shape: Rect,
+    area: Rect,
+    (width, height): (u32, u32),
+    (axis_x, axis_y): (&Axis, &Axis),
+) -> Option<Vec<u8>> {
+    let (left, top) = (area.x0.to_i32()?, area.y0.to_i32()?);
+    let interior = shape.x0.ceil().to_i32()?;
+    let right_edge = (shape.x1.fract() != 0.0)
+        .then(|| shape.x1.floor().to_i32())
+        .flatten();
+    let columns: Vec<_> = (left..left + width.cast_signed())
+        .map(|pixel| {
+            let lone = pixel < interior || Some(pixel) == right_edge;
+            axis_x.column(pixel, if lone { pixel } else { interior })
+        })
+        .collect();
+    let capacity = usize::try_from(width)
+        .unwrap_or(0)
+        .saturating_mul(usize::try_from(height).unwrap_or(0))
+        .saturating_mul(4);
+    let mut pixels = Vec::with_capacity(capacity);
+    for row in 0..height.cast_signed() {
+        let (y0, y1, wy) = axis_y.row(top + row);
+        for &(x0, x1, wx) in &columns {
+            let weights = [
+                (16 - wx) * (16 - wy),
+                wx * (16 - wy),
+                (16 - wx) * wy,
+                wx * wy,
+            ];
+            let texels = [
+                premultiply(source[y0 * stride + x0]),
+                premultiply(source[y0 * stride + x1]),
+                premultiply(source[y1 * stride + x0]),
+                premultiply(source[y1 * stride + x1]),
+            ];
+            let blend = |channel: usize| {
+                let sum: u32 = texels
+                    .iter()
+                    .zip(weights)
+                    .map(|(texel, weight)| texel[channel] * weight)
+                    .sum();
+                u8::try_from(sum >> 8).unwrap_or(u8::MAX)
+            };
+            pixels.extend((0..4).map(blend));
+        }
+    }
+    Some(pixels)
 }
 
 pub(super) fn draw_filtered(
@@ -123,22 +201,22 @@ pub(super) fn draw_filtered(
     dest: Rect,
     extend: Extend,
 ) -> bool {
-    let [a, b, c, d, e, f] = transform.as_coeffs();
+    let [scale_x, skew_y, skew_x, scale_y, translate_x, translate_y] = transform.as_coeffs();
     let size_ok =
         image.width > 0 && image.height > 0 && image.width <= 65535 && image.height <= 65535;
     let repeat = match extend {
         Extend::Repeat => true,
         Extend::Pad => false,
-        _ => return false,
+        Extend::Reflect => return false,
     };
     if image.format != PixelFormat::Rgba8
-        || b != 0.0
-        || c != 0.0
-        || a < 1.0
-        || d < 1.0
+        || skew_y != 0.0
+        || skew_x != 0.0
+        || scale_x < 1.0
+        || scale_y < 1.0
         || !size_ok
-        || !bounded([a, d, e, f])
-        || pixel_aligned(a, d, e, f)
+        || !bounded([scale_x, scale_y, translate_x, translate_y])
+        || pixel_aligned(scale_x, scale_y, translate_x, translate_y)
     {
         return false;
     }
@@ -153,50 +231,31 @@ pub(super) fn draw_filtered(
     if area.area() > MAX_PIXELS {
         return false;
     }
-    let (width, height) = (area.width() as u32, area.height() as u32);
-    let (left, top) = (area.x0 as i32, area.y0 as i32);
-    let x = Axis::new(a, e, image.width, repeat);
-    let y = Axis::new(d, f, image.height, repeat);
-    let stride = image.width as usize;
+    let (Some(width), Some(height)) = (area.width().to_u32(), area.height().to_u32()) else {
+        return false;
+    };
+    let axis_x = Axis::new(scale_x, translate_x, image.width, repeat);
+    let axis_y = Axis::new(scale_y, translate_y, image.height, repeat);
+    let Ok(stride) = usize::try_from(image.width) else {
+        return false;
+    };
+    let Ok(image_height) = usize::try_from(image.height) else {
+        return false;
+    };
     let source = image.data.data().as_chunks::<4>().0;
-    if source.len() < stride * image.height as usize {
+    if source.len() < stride * image_height {
         return false;
     }
-    let interior = shape.x0.ceil() as i32;
-    let right_edge = (shape.x1.fract() != 0.0).then(|| shape.x1.floor() as i32);
-    let columns: Vec<_> = (left..left + width as i32)
-        .map(|pixel| {
-            let lone = pixel < interior || Some(pixel) == right_edge;
-            x.column(pixel, if lone { pixel } else { interior })
-        })
-        .collect();
-    let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
-    for row in 0..height as i32 {
-        let (y0, y1, wy) = y.row(top + row);
-        for &(x0, x1, wx) in &columns {
-            let weights = [
-                (16 - wx) * (16 - wy),
-                wx * (16 - wy),
-                (16 - wx) * wy,
-                wx * wy,
-            ];
-            let texels = [
-                premultiply(&source[y0 * stride + x0]),
-                premultiply(&source[y0 * stride + x1]),
-                premultiply(&source[y1 * stride + x0]),
-                premultiply(&source[y1 * stride + x1]),
-            ];
-            let blend = |channel: usize| {
-                let sum: u32 = texels
-                    .iter()
-                    .zip(weights)
-                    .map(|(t, w)| t[channel] * w)
-                    .sum();
-                (sum >> 8) as u8
-            };
-            pixels.extend((0..4).map(blend));
-        }
-    }
+    let Some(pixels) = render_filtered_pixels(
+        source,
+        stride,
+        shape,
+        area,
+        (width, height),
+        (&axis_x, &axis_y),
+    ) else {
+        return false;
+    };
     let brush = ImageBrush::new(ImageData {
         data: Blob::new(Arc::new(pixels)),
         format: ImageFormat::Rgba8,

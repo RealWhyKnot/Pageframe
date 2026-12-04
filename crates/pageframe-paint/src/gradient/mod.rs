@@ -1,10 +1,9 @@
-use crate::color::ToColorColor;
-use color::{ColorSpaceTag, DynamicColor, Flags, HueDirection, Missing};
-use kurbo::{self, Affine, Point, Rect, Vec2};
+use color::{ColorSpaceTag, HueDirection};
+use kurbo::{Affine, Point, Rect, Vec2};
 use num_traits::ToPrimitive as _;
-use peniko::{self, ColorStop, Gradient, LinearGradientPosition, SweepGradientPosition};
-use style::color::mix::{ColorInterpolationMethod, HueInterpolationMethod};
-use style::color::{AbsoluteColor, ColorFlags, ColorSpace};
+use peniko::{ColorStop, LinearGradientPosition, SweepGradientPosition};
+use style::color::AbsoluteColor;
+use style::color::mix::ColorInterpolationMethod;
 use style::{
     OwnedSlice,
     values::{
@@ -21,10 +20,7 @@ use style::{
             },
             position::GenericPosition,
         },
-        specified::{
-            percentage::ToPercentage,
-            position::{HorizontalPositionKeyword, VerticalPositionKeyword},
-        },
+        specified::position::{HorizontalPositionKeyword, VerticalPositionKeyword},
     },
 };
 
@@ -57,6 +53,16 @@ type ConicGradient<'a> = (
     GradientFlags,
 );
 
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "CSSPixelLength stores f32 while gradient layout geometry is computed in f64"
+)]
+#[inline]
+fn f64_to_f32(value: f64) -> f32 {
+    value as f32
+}
+
 pub(crate) fn to_peniko_gradient(
     gradient: &StyloGradient,
     origin_rect: Rect,
@@ -75,7 +81,7 @@ pub(crate) fn to_peniko_gradient(
             transform.map(|transform| Affine::scale(scale) * transform),
         )
     };
-    let (GenericGradient::Linear {
+    let &(GenericGradient::Linear {
         color_interpolation_method: method,
         ..
     }
@@ -193,7 +199,7 @@ fn linear_gradient(
     rect: Rect,
     scale: f64,
     current_color: &AbsoluteColor,
-    method: &ColorInterpolationMethod,
+    method: ColorInterpolationMethod,
 ) -> (peniko::Gradient, Option<Affine>) {
     let (direction, items, flags) = gradient;
 
@@ -235,7 +241,7 @@ fn linear_gradient(
         }
     };
 
-    let gradient_length = CSSPixelLength::new((start.distance(end) / scale) as f32);
+    let gradient_length = CSSPixelLength::new(f64_to_f32(start.distance(end) / scale));
     let repeating = flags.contains(GradientFlags::REPEATING);
 
     let mut gradient = interpolated(
@@ -256,8 +262,8 @@ fn linear_gradient(
     );
     if repeating && gradient.stops.len() > 1 {
         gradient.kind = peniko::GradientKind::Linear(LinearGradientPosition {
-            start: start + (end - start) * first_offset as f64,
-            end: end + (start - end) * (1.0 - last_offset) as f64,
+            start: start + (end - start) * f64::from(first_offset),
+            end: end + (start - end) * f64::from(1.0 - last_offset),
         });
     }
 
@@ -268,7 +274,7 @@ fn radial_gradient(
     gradient: RadialGradient,
     rect: Rect,
     current_color: &AbsoluteColor,
-    method: &ColorInterpolationMethod,
+    method: ColorInterpolationMethod,
 ) -> (peniko::Gradient, Option<Affine>) {
     let (shape, position, items, flags) = gradient;
     let repeating = flags.contains(GradientFlags::REPEATING);
@@ -305,7 +311,7 @@ fn radial_gradient(
                         .hypot(height_px.min(rect.height() - height_px)),
                     _ => 0.0,
                 },
-                GenericCircle::Radius(radius) => radius.0.px() as f64,
+                GenericCircle::Radius(radius) => f64::from(radius.0.px()),
             };
             Some(Vec2::new(scale, scale))
         }
@@ -333,9 +339,9 @@ fn radial_gradient(
                 }
                 _ => None,
             },
-            GenericEllipse::Radii(x, y) => Some(Vec2::new(
-                resolve_gradient_length(&x.0, rect.width()),
-                resolve_gradient_length(&y.0, rect.height()),
+            GenericEllipse::Radii(radius_x, radius_y) => Some(Vec2::new(
+                resolve_gradient_length(&radius_x.0, rect.width()),
+                resolve_gradient_length(&radius_y.0, rect.height()),
             )),
         },
     };
@@ -346,12 +352,12 @@ fn radial_gradient(
             let (first_offset, last_offset) = resolve_length_color_stops(
                 current_color,
                 items,
-                CSSPixelLength::new(gradient_scale.x as f32),
+                CSSPixelLength::new(f64_to_f32(gradient_scale.x)),
                 &mut gradient,
                 repeating,
             );
             let scale = if repeating && gradient.stops.len() >= 2 {
-                (last_offset - first_offset) as f64
+                f64::from(last_offset - first_offset)
             } else {
                 1.0
             };
@@ -371,7 +377,7 @@ fn conic_gradient(
     gradient: ConicGradient,
     rect: Rect,
     current_color: &AbsoluteColor,
-    method: &ColorInterpolationMethod,
+    method: ColorInterpolationMethod,
 ) -> (peniko::Gradient, Option<Affine>) {
     let (angle, position, items, flags) = gradient;
 
@@ -403,7 +409,7 @@ fn conic_gradient(
     }
 
     let gradient_transform = Some(
-        Affine::rotate(angle.radians() as f64 - std::f64::consts::PI / 2.0)
+        Affine::rotate(f64::from(angle.radians()) - std::f64::consts::PI / 2.0)
             .then_translate(get_translation(position, rect)),
     );
 
@@ -413,10 +419,12 @@ fn conic_gradient(
 #[inline]
 fn resolve_gradient_length(value: &LengthPercentage, basis: f64) -> f64 {
     // Percentage resolution can overflow even though computed lengths are finite.
-    value
-        .resolve(CSSPixelLength::new(basis as f32))
-        .px()
-        .clamp(f32::MIN, f32::MAX) as f64
+    f64::from(
+        value
+            .resolve(CSSPixelLength::new(f64_to_f32(basis)))
+            .px()
+            .clamp(f32::MIN, f32::MAX),
+    )
 }
 
 #[inline]
@@ -438,7 +446,10 @@ mod tests {
     fn gradient_percentage_overflow_is_clamped() {
         for percentage in [f32::MAX, f32::MIN] {
             let value = LengthPercentage::new_percent(Percentage(percentage));
-            assert_eq!(resolve_gradient_length(&value, 300.0), percentage as f64);
+            assert_eq!(
+                resolve_gradient_length(&value, 300.0),
+                f64::from(percentage)
+            );
         }
     }
 

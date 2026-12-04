@@ -50,9 +50,11 @@ pub(crate) fn flatten_quarter_arcs(path: &BezPath, phase: f64) -> BezPath {
 }
 
 fn quarter_arc([from, first, second, to]: [Point; 4]) -> Option<Arc> {
-    let center = if first.y == from.y && second.x == to.x {
+    let center = if (first.y - from.y).abs() < f64::EPSILON
+        && (second.x - to.x).abs() < f64::EPSILON
+    {
         Point::new(from.x, to.y)
-    } else if first.x == from.x && second.y == to.y {
+    } else if (first.x - from.x).abs() < f64::EPSILON && (second.y - to.y).abs() < f64::EPSILON {
         Point::new(to.x, from.y)
     } else {
         return None;
@@ -89,7 +91,7 @@ pub(super) fn arc_points(arc: &Arc, phase: f64) -> Vec<Point> {
     } else {
         (arc.start_angle, end)
     };
-    let base = ((low + high) / 2.0 / FRAC_PI_2).floor() * FRAC_PI_2;
+    let base = (f64::midpoint(low, high) / FRAC_PI_2).floor() * FRAC_PI_2;
     let from = Vec2::new(base.cos().round(), base.sin().round());
     let to = Vec2::new(-from.y, from.x);
     let quarter = Quarter {
@@ -246,8 +248,8 @@ fn quad_lines(points: &mut Vec<Point>, [start, control, end]: [Point; 3], phase:
                 } else {
                     (raw.x - previous.x) / rise
                 };
-                let y = whole_y(raw.y, phase).min(last_y);
-                Point::new(raw.x - slope * (raw.y - y), y)
+                let snapped_y = whole_y(raw.y, phase).min(last_y);
+                Point::new(raw.x - slope * (raw.y - snapped_y), snapped_y)
             } else {
                 Point::new(raw.x, snap_y(raw.y, phase).min(last_y))
             }
@@ -284,12 +286,12 @@ fn segment_count(start: Point, control: Point, end: Point) -> u32 {
     2_u32.pow((bits / 2).clamp(1, MAX_SHIFT))
 }
 
-fn snap_y(y: f64, phase: f64) -> f64 {
-    ((y + phase + 0.125) * 4.0).floor() / 4.0 - phase
+fn snap_y(coord_y: f64, phase: f64) -> f64 {
+    ((coord_y + phase + 0.125) * 4.0).floor() / 4.0 - phase
 }
 
-fn whole_y(y: f64, phase: f64) -> f64 {
-    (y + phase + 0.5).floor() - phase
+fn whole_y(coord_y: f64, phase: f64) -> f64 {
+    (coord_y + phase + 0.5).floor() - phase
 }
 
 #[cfg(test)]

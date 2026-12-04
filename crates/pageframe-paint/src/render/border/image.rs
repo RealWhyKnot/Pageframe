@@ -162,6 +162,13 @@ impl Edge {
     }
 }
 
+struct BorderImageEdges {
+    top: Edge,
+    right: Edge,
+    bottom: Edge,
+    left: Edge,
+}
+
 struct Piece {
     source: Rect,
     destination: Rect,
@@ -169,12 +176,200 @@ struct Piece {
     vertical: Tiling,
 }
 
-fn slice(value: &NonNegativeNumberOrPercentage, extent: f64, number_scale: f64) -> f64 {
+fn slice(value: NonNegativeNumberOrPercentage, extent: f64, number_scale: f64) -> f64 {
     let resolved = match value.0 {
         NumberOrPercentage::Percentage(percentage) => f64::from(percentage.0) * extent,
         NumberOrPercentage::Number(number) => f64::from(number) * number_scale,
     };
     resolved.min(extent)
+}
+
+fn build_border_image_pieces(
+    area: Rect,
+    image: Size,
+    edges: &BorderImageEdges,
+    repeat: BorderImageRepeat,
+    fill: bool,
+) -> Vec<Piece> {
+    let BorderImageRepeat(horizontal_rule, vertical_rule) = repeat;
+    let stretch = Tiling {
+        scale: 1.0,
+        phase: 0.0,
+        spacing: 0.0,
+        stretch: true,
+    };
+    let inner_x = (area.x0 + edges.left.width, area.x1 - edges.right.width);
+    let inner_y = (area.y0 + edges.top.width, area.y1 - edges.bottom.width);
+    let source_x = (edges.left.slice, image.width - edges.right.slice);
+    let source_y = (edges.top.slice, image.height - edges.bottom.slice);
+    let mut pieces = Vec::with_capacity(9);
+    let corners = [
+        (&edges.top, &edges.left, (0.0, 0.0), (area.x0, area.y0)),
+        (
+            &edges.top,
+            &edges.right,
+            (image.width - edges.right.slice, 0.0),
+            (area.x1 - edges.right.width, area.y0),
+        ),
+        (
+            &edges.bottom,
+            &edges.right,
+            (
+                image.width - edges.right.slice,
+                image.height - edges.bottom.slice,
+            ),
+            (area.x1 - edges.right.width, area.y1 - edges.bottom.width),
+        ),
+        (
+            &edges.bottom,
+            &edges.left,
+            (0.0, image.height - edges.bottom.slice),
+            (area.x0, area.y1 - edges.bottom.width),
+        ),
+    ];
+    for (vertical, horizontal, (sx, sy), (dx, dy)) in corners {
+        if vertical.drawable() && horizontal.drawable() {
+            pieces.push(Piece {
+                source: Rect::new(sx, sy, sx + horizontal.slice, sy + vertical.slice),
+                destination: Rect::new(dx, dy, dx + horizontal.width, dy + vertical.width),
+                horizontal: stretch,
+                vertical: stretch,
+            });
+        }
+    }
+    push_border_image_side_pieces(&mut pieces, area, image, edges, repeat, stretch);
+    let source_width = source_x.1 - source_x.0;
+    let source_height = source_y.1 - source_y.0;
+    let destination_width = inner_x.1 - inner_x.0;
+    let destination_height = inner_y.1 - inner_y.0;
+    if fill
+        && source_width > 0.0
+        && source_height > 0.0
+        && destination_width > 0.0
+        && destination_height > 0.0
+    {
+        let scale_x = if edges.top.drawable() {
+            edges.top.scale()
+        } else if edges.bottom.drawable() {
+            edges.bottom.scale()
+        } else {
+            1.0
+        };
+        let scale_y = if edges.left.drawable() {
+            edges.left.scale()
+        } else if edges.right.drawable() {
+            edges.right.scale()
+        } else {
+            1.0
+        };
+        if let (Some(horizontal), Some(vertical)) = (
+            tiling(horizontal_rule, destination_width, source_width, scale_x),
+            tiling(vertical_rule, destination_height, source_height, scale_y),
+        ) {
+            pieces.push(Piece {
+                source: Rect::new(source_x.0, source_y.0, source_x.1, source_y.1),
+                destination: Rect::new(inner_x.0, inner_y.0, inner_x.1, inner_y.1),
+                horizontal,
+                vertical,
+            });
+        }
+    }
+    pieces
+}
+
+fn push_border_image_side_pieces(
+    pieces: &mut Vec<Piece>,
+    area: Rect,
+    image: Size,
+    edges: &BorderImageEdges,
+    BorderImageRepeat(horizontal_rule, vertical_rule): BorderImageRepeat,
+    stretch: Tiling,
+) {
+    let inner_x = (area.x0 + edges.left.width, area.x1 - edges.right.width);
+    let inner_y = (area.y0 + edges.top.width, area.y1 - edges.bottom.width);
+    let source_x = (edges.left.slice, image.width - edges.right.slice);
+    let source_y = (edges.top.slice, image.height - edges.bottom.slice);
+    let source_width = source_x.1 - source_x.0;
+    let source_height = source_y.1 - source_y.0;
+    let destination_width = inner_x.1 - inner_x.0;
+    let destination_height = inner_y.1 - inner_y.0;
+    if source_width > 0.0 && destination_width > 0.0 {
+        for (edge, source_top, destination_top) in [
+            (&edges.top, 0.0, area.y0),
+            (
+                &edges.bottom,
+                image.height - edges.bottom.slice,
+                area.y1 - edges.bottom.width,
+            ),
+        ] {
+            if !edge.drawable() {
+                continue;
+            }
+            let Some(horizontal) = tiling(
+                horizontal_rule,
+                destination_width,
+                source_width,
+                edge.scale(),
+            ) else {
+                continue;
+            };
+            pieces.push(Piece {
+                source: Rect::new(source_x.0, source_top, source_x.1, source_top + edge.slice),
+                destination: Rect::new(
+                    inner_x.0,
+                    destination_top,
+                    inner_x.1,
+                    destination_top + edge.width,
+                ),
+                horizontal,
+                vertical: Tiling {
+                    scale: edge.scale(),
+                    ..stretch
+                },
+            });
+        }
+    }
+    if source_height > 0.0 && destination_height > 0.0 {
+        for (edge, source_left, destination_left) in [
+            (&edges.left, 0.0, area.x0),
+            (
+                &edges.right,
+                image.width - edges.right.slice,
+                area.x1 - edges.right.width,
+            ),
+        ] {
+            if !edge.drawable() {
+                continue;
+            }
+            let Some(vertical) = tiling(
+                vertical_rule,
+                destination_height,
+                source_height,
+                edge.scale(),
+            ) else {
+                continue;
+            };
+            pieces.push(Piece {
+                source: Rect::new(
+                    source_left,
+                    source_y.0,
+                    source_left + edge.slice,
+                    source_y.1,
+                ),
+                destination: Rect::new(
+                    destination_left,
+                    inner_y.0,
+                    destination_left + edge.width,
+                    inner_y.1,
+                ),
+                horizontal: Tiling {
+                    scale: edge.scale(),
+                    ..stretch
+                },
+                vertical,
+            });
+        }
+    }
 }
 
 impl ElementCx<'_, '_> {
@@ -205,7 +400,7 @@ impl ElementCx<'_, '_> {
         css * self.scale
     }
 
-    fn outset(&self, value: &NonNegativeLengthOrNumber, border_width: f64) -> f64 {
+    fn outset(&self, value: NonNegativeLengthOrNumber, border_width: f64) -> f64 {
         match value {
             GenericLengthOrNumber::Number(number) => f64::from(number.0) * border_width,
             GenericLengthOrNumber::Length(length) => self.device_length(f64::from(length.0.px())),
@@ -265,46 +460,27 @@ impl ElementCx<'_, '_> {
         }
     }
 
-    pub(super) fn draw_border_image(&self, scene: &mut impl PaintScene) -> bool {
-        let Some(source) = self.border_image_source() else {
-            return false;
-        };
+    fn resolve_border_image_edges(&self, area: Rect, image: Size) -> BorderImageEdges {
         let border = self.style.get_border();
         let widths = self.frame.border_width;
-        let outsets = &border.border_image_outset;
-        let bounds = self.frame.border_box;
-        let area = Rect::new(
-            (bounds.x0 - self.outset(&outsets.3, widths.x0)).round(),
-            (bounds.y0 - self.outset(&outsets.0, widths.y0)).round(),
-            (bounds.x1 + self.outset(&outsets.1, widths.x1)).round(),
-            (bounds.y1 + self.outset(&outsets.2, widths.y1)).round(),
-        );
-        if area.width() <= 0.0 || area.height() <= 0.0 {
-            return true;
-        }
-        let image = self.virtual_size(&source, area.size());
-        if image.width <= 0.0 || image.height <= 0.0 {
-            return true;
-        }
-
         let slices = &border.border_image_slice;
         let number_scale = self.scale;
         let side = |value, extent| slice(value, extent, number_scale);
         let image_widths = &border.border_image_width;
         let mut top = Edge {
-            slice: side(&slices.offsets.0, image.height),
+            slice: side(slices.offsets.0, image.height),
             width: 0.0,
         };
         let mut right = Edge {
-            slice: side(&slices.offsets.1, image.width),
+            slice: side(slices.offsets.1, image.width),
             width: 0.0,
         };
         let mut bottom = Edge {
-            slice: side(&slices.offsets.2, image.height),
+            slice: side(slices.offsets.2, image.height),
             width: 0.0,
         };
         let mut left = Edge {
-            slice: side(&slices.offsets.3, image.width),
+            slice: side(slices.offsets.3, image.width),
             width: 0.0,
         };
         top.width = self.image_width(&image_widths.0, widths.y0.round(), top.slice, area.height());
@@ -328,167 +504,55 @@ impl ElementCx<'_, '_> {
                 edge.width = (edge.width * factor).floor();
             }
         }
+        BorderImageEdges {
+            top,
+            right,
+            bottom,
+            left,
+        }
+    }
 
-        let BorderImageRepeat(horizontal_rule, vertical_rule) = border.border_image_repeat;
-        let stretch = Tiling {
-            scale: 1.0,
-            phase: 0.0,
-            spacing: 0.0,
-            stretch: true,
+    pub(super) fn draw_border_image(&self, scene: &mut impl PaintScene) -> bool {
+        let Some(source) = self.border_image_source() else {
+            return false;
         };
-        let inner_x = (area.x0 + left.width, area.x1 - right.width);
-        let inner_y = (area.y0 + top.width, area.y1 - bottom.width);
-        let source_x = (left.slice, image.width - right.slice);
-        let source_y = (top.slice, image.height - bottom.slice);
-        let mut pieces = Vec::with_capacity(9);
-        let corners = [
-            (&top, &left, (0.0, 0.0), (area.x0, area.y0)),
-            (
-                &top,
-                &right,
-                (image.width - right.slice, 0.0),
-                (area.x1 - right.width, area.y0),
-            ),
-            (
-                &bottom,
-                &right,
-                (image.width - right.slice, image.height - bottom.slice),
-                (area.x1 - right.width, area.y1 - bottom.width),
-            ),
-            (
-                &bottom,
-                &left,
-                (0.0, image.height - bottom.slice),
-                (area.x0, area.y1 - bottom.width),
-            ),
-        ];
-        for (vertical, horizontal, (sx, sy), (dx, dy)) in corners {
-            if vertical.drawable() && horizontal.drawable() {
-                pieces.push(Piece {
-                    source: Rect::new(sx, sy, sx + horizontal.slice, sy + vertical.slice),
-                    destination: Rect::new(dx, dy, dx + horizontal.width, dy + vertical.width),
-                    horizontal: stretch,
-                    vertical: stretch,
-                });
-            }
+        let border = self.style.get_border();
+        let widths = self.frame.border_width;
+        let outsets = &border.border_image_outset;
+        let bounds = self.frame.border_box;
+        let area = Rect::new(
+            (bounds.x0 - self.outset(outsets.3, widths.x0)).round(),
+            (bounds.y0 - self.outset(outsets.0, widths.y0)).round(),
+            (bounds.x1 + self.outset(outsets.1, widths.x1)).round(),
+            (bounds.y1 + self.outset(outsets.2, widths.y1)).round(),
+        );
+        if area.width() <= 0.0 || area.height() <= 0.0 {
+            return true;
         }
-        let source_width = source_x.1 - source_x.0;
-        let source_height = source_y.1 - source_y.0;
-        let destination_width = inner_x.1 - inner_x.0;
-        let destination_height = inner_y.1 - inner_y.0;
-        if source_width > 0.0 && destination_width > 0.0 {
-            for (edge, source_top, destination_top) in [
-                (&top, 0.0, area.y0),
-                (&bottom, image.height - bottom.slice, area.y1 - bottom.width),
-            ] {
-                if !edge.drawable() {
-                    continue;
-                }
-                let Some(horizontal) = tiling(
-                    horizontal_rule,
-                    destination_width,
-                    source_width,
-                    edge.scale(),
-                ) else {
-                    continue;
-                };
-                pieces.push(Piece {
-                    source: Rect::new(source_x.0, source_top, source_x.1, source_top + edge.slice),
-                    destination: Rect::new(
-                        inner_x.0,
-                        destination_top,
-                        inner_x.1,
-                        destination_top + edge.width,
-                    ),
-                    horizontal,
-                    vertical: Tiling {
-                        scale: edge.scale(),
-                        ..stretch
-                    },
-                });
-            }
-        }
-        if source_height > 0.0 && destination_height > 0.0 {
-            for (edge, source_left, destination_left) in [
-                (&left, 0.0, area.x0),
-                (&right, image.width - right.slice, area.x1 - right.width),
-            ] {
-                if !edge.drawable() {
-                    continue;
-                }
-                let Some(vertical) = tiling(
-                    vertical_rule,
-                    destination_height,
-                    source_height,
-                    edge.scale(),
-                ) else {
-                    continue;
-                };
-                pieces.push(Piece {
-                    source: Rect::new(
-                        source_left,
-                        source_y.0,
-                        source_left + edge.slice,
-                        source_y.1,
-                    ),
-                    destination: Rect::new(
-                        destination_left,
-                        inner_y.0,
-                        destination_left + edge.width,
-                        inner_y.1,
-                    ),
-                    horizontal: Tiling {
-                        scale: edge.scale(),
-                        ..stretch
-                    },
-                    vertical,
-                });
-            }
-        }
-        if slices.fill
-            && source_width > 0.0
-            && source_height > 0.0
-            && destination_width > 0.0
-            && destination_height > 0.0
-        {
-            let scale_x = if top.drawable() {
-                top.scale()
-            } else if bottom.drawable() {
-                bottom.scale()
-            } else {
-                1.0
-            };
-            let scale_y = if left.drawable() {
-                left.scale()
-            } else if right.drawable() {
-                right.scale()
-            } else {
-                1.0
-            };
-            if let (Some(horizontal), Some(vertical)) = (
-                tiling(horizontal_rule, destination_width, source_width, scale_x),
-                tiling(vertical_rule, destination_height, source_height, scale_y),
-            ) {
-                pieces.push(Piece {
-                    source: Rect::new(source_x.0, source_y.0, source_x.1, source_y.1),
-                    destination: Rect::new(inner_x.0, inner_y.0, inner_x.1, inner_y.1),
-                    horizontal,
-                    vertical,
-                });
-            }
+        let image = self.virtual_size(&source, area.size());
+        if image.width <= 0.0 || image.height <= 0.0 {
+            return true;
         }
 
-        let gradient = match source {
-            Source::Gradient(gradient) => {
-                let (gradient, transform) = to_peniko_gradient(
-                    gradient,
-                    Rect::from_origin_size((0.0, 0.0), image),
-                    self.scale,
-                    &self.style.clone_color(),
-                );
-                Some((gradient, transform.unwrap_or(Affine::IDENTITY)))
-            }
-            _ => None,
+        let edges = self.resolve_border_image_edges(area, image);
+        let pieces = build_border_image_pieces(
+            area,
+            image,
+            &edges,
+            border.border_image_repeat,
+            border.border_image_slice.fill,
+        );
+
+        let gradient = if let Source::Gradient(gradient) = source {
+            let (gradient, transform) = to_peniko_gradient(
+                gradient,
+                Rect::from_origin_size((0.0, 0.0), image),
+                self.scale,
+                &self.style.clone_color(),
+            );
+            Some((gradient, transform.unwrap_or(Affine::IDENTITY)))
+        } else {
+            None
         };
         let art = Art {
             source,
@@ -574,11 +638,11 @@ impl ElementCx<'_, '_> {
         if !self.transform.determinant().is_normal() {
             return;
         }
-        let [scale_xx, scale_xy, scale_yx, scale_yy, _, _] = self.transform.as_coeffs();
+        let coeffs = self.transform.as_coeffs();
         let pattern_side =
             |period: f64, stretch: f64| (period * stretch).ceil().clamp(1.0, MAX_PATTERN_SIDE);
-        let pattern_width = pattern_side(period_x, scale_xx.hypot(scale_xy));
-        let pattern_height = pattern_side(period_y, scale_yx.hypot(scale_yy));
+        let pattern_width = pattern_side(period_x, coeffs[0].hypot(coeffs[1]));
+        let pattern_height = pattern_side(period_y, coeffs[2].hypot(coeffs[3]));
         let (Some(pixels_wide), Some(pixels_high)) =
             (pattern_width.to_u32(), pattern_height.to_u32())
         else {
