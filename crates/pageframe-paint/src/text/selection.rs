@@ -19,9 +19,8 @@ fn ruby_base_top(node: &pageframe_dom::Node) -> Option<f64> {
     if !node.is_ruby_box() {
         return None;
     }
-    let children = node.layout_children.borrow();
-    children
-        .iter()
+    node.layout_children()
+        .into_iter()
         .flatten()
         .filter_map(|&child| node.tree().get(child))
         .filter(|child| {

@@ -403,10 +403,20 @@ pub struct BaseDocument {
     // TODO: collapse animating state into a bitflags
     /// Whether there are active CSS animations/transitions (so we should re-render every frame)
     pub(crate) has_active_animations: bool,
-    /// Whether there is a `<canvas>` element in the DOM (so we should re-render every frame)
+    /// Whether there is an active custom-paint `<canvas src="<id>">` element in the DOM
     pub(crate) has_canvas: bool,
+    /// Whether a `<canvas>` bitmap was updated since the last `resolve()`
+    pub(crate) canvas_dirty: bool,
     /// Whether there are subdocuments that are animating (so we should re-render every frame)
     pub(crate) subdoc_is_animating: bool,
+    /// Whether `resolve()` has completed at least once for this document
+    pub(crate) has_resolved_once: bool,
+    /// Catch-all dirty flag for changes that require `resolve()` even without node damage
+    pub(crate) resolve_dirty: bool,
+    /// Whether DOM structure/attributes affecting CSS counters/quotes/lists changed
+    pub(crate) generated_content_dirty: bool,
+    /// Nodes with non-normal `container-type` (tracked during style traversal for container queries)
+    pub(crate) container_nodes: HashSet<NodeId>,
 
     /// Map of id attribute values to node IDs for fast lookups.
     /// May contain multiple nodes for the same id: `get_element_by_id`
@@ -426,8 +436,8 @@ pub struct BaseDocument {
     /// Load state (abort controller and in-flight request id) for each
     /// `<iframe>` element whose sub-document is loaded automatically
     pub(crate) iframe_loads: HashMap<NodeId, crate::iframe::IframeLoad>,
-    /// Set of changed nodes for updating the accessibility tree
-    pub(crate) changed_nodes: HashSet<NodeId>,
+    /// Whether the document has pending changes for the accessibility tree
+    pub(crate) accessibility_dirty: AtomicBool,
     /// Set of changed nodes for updating the accessibility tree
     pub(crate) deferred_construction_nodes: Vec<ConstructionTask>,
 
@@ -440,7 +450,7 @@ pub struct BaseDocument {
 
     /// Cache of loaded images, keyed by URL. Allows reusing images across multiple
     /// elements without re-fetching from the network.
-    pub(crate) image_cache: HashMap<String, ImageData>,
+    pub(crate) image_cache: crate::image_cache::DocumentImageCache,
 
     /// Tracks in-flight image requests. When an image is being fetched, additional
     /// requests for the same URL are queued here instead of starting new fetches.
@@ -497,23 +507,51 @@ pub(crate) struct DocumentScratch {
 
 static NEXT_DOCUMENT_ID: AtomicUsize = AtomicUsize::new(1);
 
+struct SharedBaseFonts {
+    font_ctx: FontContext,
+    generic_family_names: Vec<(parley::fontique::GenericFamily, String)>,
+}
+
+static SHARED_BASE_FONTS: LazyLock<SharedBaseFonts> = LazyLock::new(|| {
+    use parley::fontique::{Collection, CollectionOptions, GenericFamily, SourceCache};
+    let mut font_ctx = FontContext {
+        source_cache: SourceCache::new_shared(),
+        collection: Collection::new(CollectionOptions {
+            shared: false,
+            system_fonts: cfg!(all(feature = "system-fonts", not(target_arch = "wasm32"))),
+        }),
+    };
+    crate::script_fallback::prefer_browser_script_fallbacks(&mut font_ctx.collection);
+    let generic_family_names = [
+        GenericFamily::Serif,
+        GenericFamily::SansSerif,
+        GenericFamily::Monospace,
+        GenericFamily::Cursive,
+        GenericFamily::Fantasy,
+        GenericFamily::SystemUi,
+    ]
+    .into_iter()
+    .filter_map(|generic| {
+        let first = font_ctx.collection.generic_families(generic).next()?;
+        Some((generic, font_ctx.collection.family_name(first)?.to_owned()))
+    })
+    .collect();
+    SharedBaseFonts {
+        font_ctx,
+        generic_family_names,
+    }
+});
+
+pub(crate) fn shared_generic_family_names() -> &'static [(parley::fontique::GenericFamily, String)]
+{
+    &SHARED_BASE_FONTS.generic_family_names
+}
+
 fn resolve_font_context(font_ctx: Option<FontContext>) -> Arc<Mutex<FontContext>> {
     let font_ctx = font_ctx.map_or_else(
-        || {
-            use parley::fontique::{Collection, CollectionOptions, SourceCache};
-            let mut font_ctx = FontContext {
-                source_cache: SourceCache::new_shared(),
-                collection: Collection::new(CollectionOptions {
-                    shared: false,
-                    system_fonts: cfg!(all(feature = "system-fonts", not(target_arch = "wasm32"))),
-                }),
-            };
-            crate::script_fallback::prefer_browser_script_fallbacks(&mut font_ctx.collection);
-            font_ctx
-        },
+        || SHARED_BASE_FONTS.font_ctx.clone(),
         |mut font_ctx| {
             font_ctx.source_cache.make_shared();
-            // font_ctx.collection.make_shared();
             font_ctx
         },
     );
@@ -576,7 +614,8 @@ impl BaseDocument {
         let media_type = config.media_type.take().unwrap_or_else(MediaType::screen);
         let device = make_device(&viewport, media_type.clone(), Arc::clone(&font_ctx));
         let stylist = Stylist::new(device, QuirksMode::NoQuirks);
-        let mut nodes = Box::new(NodeTree::new());
+        let guard = SharedRwLock::new();
+        let mut nodes = Box::new(NodeTree::new(guard.clone()));
         nodes.set_device_scale(viewport.scale());
         let providers = resolve_providers(&mut config);
         let (tx, rx) = channel();
@@ -586,7 +625,7 @@ impl BaseDocument {
             id,
             tx,
             rx: Some(rx),
-            guard: SharedRwLock::new(),
+            guard,
             nodes,
             root_node_id: NodeId::default(),
             stylist,
@@ -621,15 +660,20 @@ impl BaseDocument {
             has_active_animations: false,
             subdoc_is_animating: false,
             has_canvas: false,
+            canvas_dirty: false,
+            has_resolved_once: false,
+            resolve_dirty: true,
+            generated_content_dirty: true,
+            container_nodes: HashSet::new(),
             sub_document_nodes: HashSet::new(),
             iframe_loads: HashMap::new(),
             #[cfg(feature = "custom-widget")]
             custom_widget_nodes: HashSet::new(),
             #[cfg(feature = "custom-widget")]
             pending_resource_deallocations: Vec::new(),
-            changed_nodes: HashSet::new(),
+            accessibility_dirty: AtomicBool::new(false),
             deferred_construction_nodes: Vec::new(),
-            image_cache: HashMap::new(),
+            image_cache: crate::image_cache::DocumentImageCache::default(),
             pending_images: HashMap::new(),
             pending_style_image_nodes: Vec::new(),
             pending_placeholder_hosts: Vec::new(),
@@ -1036,14 +1080,13 @@ impl BaseDocument {
 
     pub fn create_node(&mut self, node_data: NodeData) -> NodeId {
         let tree_ptr = std::ptr::from_mut::<NodeTree>(self.nodes.as_mut());
-        let guard = self.guard.clone();
 
         let id = self
             .nodes
-            .insert_with_key(|id| Node::new(tree_ptr, id, guard, node_data));
+            .insert_with_key(|id| Node::new(tree_ptr, id, node_data));
 
-        // Mark the new node as changed.
-        self.changed_nodes.insert(id);
+        // Mark the document dirty for accessibility updates.
+        self.accessibility_dirty.store(true, Ordering::Relaxed);
         id
     }
 
@@ -1063,7 +1106,11 @@ impl BaseDocument {
                     .extend_from_slice(&resources);
             }
         }
-        self.nodes.remove(node_id)
+        let removed = self.nodes.remove(node_id);
+        if removed.is_some() {
+            self.accessibility_dirty.store(true, Ordering::Relaxed);
+        }
+        removed
     }
 
     /// The nearest element ancestor of `node_id` that is still in the
@@ -1195,7 +1242,7 @@ impl BaseDocument {
 
             // Anonymous blocks live only in the slab, so deallocate the ones this
             // node owns rather than leaking them.
-            for &anon_id in &node.anonymous_blocks {
+            for &anon_id in node.anonymous_blocks() {
                 self.deallocate_anonymous_block(anon_id);
             }
         }
@@ -1212,7 +1259,7 @@ impl BaseDocument {
         }
 
         // Free any anonymous blocks that this block owns before removing it.
-        let nested = std::mem::take(&mut self.nodes[anon_id].anonymous_blocks);
+        let nested = self.nodes[anon_id].take_anonymous_blocks();
         for nested_id in nested {
             self.deallocate_anonymous_block(nested_id);
         }
@@ -1220,9 +1267,9 @@ impl BaseDocument {
         self.remove_node_from_tree(anon_id);
     }
 
-    /// Whether the document has been mutated
+    /// Whether the document has been mutated since the accessibility tree was last built
     pub fn has_changes(&self) -> bool {
-        self.changed_nodes.is_empty()
+        self.accessibility_dirty.load(Ordering::Relaxed)
     }
 
     pub fn create_text_node(&mut self, text: &str) -> NodeId {
@@ -1261,6 +1308,7 @@ impl BaseDocument {
             self.nodes[child_id].parent = Some(new_node_id);
         }
         self.nodes[new_node_id].children = new_children;
+        self.nodes.sync_sibling_indices(new_node_id, 0);
 
         new_node_id
     }
@@ -1272,7 +1320,7 @@ impl BaseDocument {
                 for &child in &node.children {
                     remove_pe_ignoring_parent(doc, child);
                 }
-                for &anon_id in &node.anonymous_blocks {
+                for &anon_id in node.anonymous_blocks() {
                     doc.deallocate_anonymous_block(anon_id);
                 }
             }
@@ -1285,6 +1333,7 @@ impl BaseDocument {
         if let Some(parent_id) = node.as_ref().and_then(|node| node.parent) {
             let parent = &mut self.nodes[parent_id];
             parent.children.retain(|id| *id != node_id);
+            self.nodes.sync_sibling_indices(parent_id, 0);
         }
 
         node
@@ -1343,6 +1392,7 @@ impl BaseDocument {
 
     pub fn set_quirks_mode(&mut self, quirks: bool) {
         self.in_quirks_mode = quirks;
+        self.resolve_dirty = true;
         let sheet = UserAgentStylesheet::quirks_sheet();
         if !quirks {
             self.remove_user_agent_stylesheet(&sheet);
@@ -1480,24 +1530,28 @@ impl BaseDocument {
     }
 
     pub fn handle_messages(&mut self) {
-        // Remove event Reciever from the Document so that we can process events
+        // Remove event Receiver from the Document so that we can process events
         // without holding a borrow to the Document
         let rx = self.rx.take().expect("document event receiver missing");
 
         while let Ok(msg) = rx.try_recv() {
+            self.resolve_dirty = true;
             self.handle_message(msg);
         }
 
-        // Put Reciever back
+        // Put Receiver back
         self.rx = Some(rx);
     }
 
-    pub(crate) fn handle_style_image_messages(&mut self) {
+    pub(crate) fn handle_style_image_messages(&mut self) -> bool {
         let rx = self.rx.take().expect("document event receiver missing");
         let mut deferred = Vec::new();
+        let mut handled_any = false;
         while let Ok(msg) = rx.try_recv() {
             if is_style_image(&msg) {
+                self.resolve_dirty = true;
                 self.handle_message(msg);
+                handled_any = true;
             } else {
                 deferred.push(msg);
             }
@@ -1506,6 +1560,7 @@ impl BaseDocument {
             let _ = self.tx.send(msg);
         }
         self.rx = Some(rx);
+        handled_any
     }
 
     pub fn handle_message(&mut self, msg: DocumentEvent) {
@@ -1585,7 +1640,7 @@ impl BaseDocument {
             #[cfg(feature = "svg")]
             Resource::Svg(_kind, svg) => {
                 // Create the ImageData and cache it
-                let image = ImageData::Svg(svg);
+                let image = ImageData::Svg(Box::new(svg));
 
                 let Some(url) = res.resolved_url.as_ref() else {
                     return;
@@ -1696,11 +1751,11 @@ impl BaseDocument {
                 ImageType::Background(idx) | ImageType::Mask(idx) | ImageType::Border(idx) => {
                     let layer_image = node.element_data_mut().and_then(|el| {
                         let images = match image_type {
-                            ImageType::Background(_) => &mut el.background_images,
-                            ImageType::Mask(_) => &mut el.mask_images,
-                            ImageType::Border(_) => &mut el.border_images,
+                            ImageType::Background(_) => el.try_background_images_mut(),
+                            ImageType::Mask(_) => el.try_mask_images_mut(),
+                            ImageType::Border(_) => el.try_border_images_mut(),
                             ImageType::Image => unreachable!(),
-                        };
+                        }?;
                         images.get_mut(idx)
                     });
                     if let Some(Some(layer_image)) = layer_image {
@@ -1755,6 +1810,13 @@ impl BaseDocument {
                 .get_mut(&opaque_node_id)
                 .is_none_or(|snapshot| snapshot.attrs.is_none());
 
+        let (id_changed, class_changed, other_attributes_changed) = match changed_attr {
+            Some(attr) if *attr == local_name!("id") => (true, false, false),
+            Some(attr) if *attr == local_name!("class") => (false, true, false),
+            Some(_) => (false, false, true),
+            None => (false, false, false),
+        };
+
         let (attrs, changed_attrs) = if needs_attrs {
             let node = &self.nodes[node_id];
             let attrs: Option<Vec<_>> = node.attrs().map(|attrs| {
@@ -1786,14 +1848,8 @@ impl BaseDocument {
                     .collect()
             });
 
-            let mut changed_attrs: Vec<_> = attrs
-                .as_ref()
-                .map_or_default(|attrs| attrs.iter().map(|attr| attr.0.name.clone()).collect());
-            if let Some(attr) = changed_attr
-                && !changed_attrs.iter().any(|name| name.0 == *attr)
-            {
-                changed_attrs.push(GenericAtomIdent(attr.clone()));
-            }
+            let changed_attrs =
+                changed_attr.map_or_default(|attr| vec![GenericAtomIdent(attr.clone())]);
 
             (attrs, changed_attrs)
         } else {
@@ -1806,14 +1862,14 @@ impl BaseDocument {
             if needs_attrs {
                 snapshot.attrs = attrs;
                 snapshot.changed_attrs = changed_attrs;
-                snapshot.class_changed = true;
-                snapshot.id_changed = true;
-                snapshot.other_attributes_changed = true;
             } else if let Some(attr) = changed_attr
                 && !snapshot.changed_attrs.iter().any(|name| name.0 == *attr)
             {
                 snapshot.changed_attrs.push(GenericAtomIdent(attr.clone()));
             }
+            snapshot.id_changed |= id_changed;
+            snapshot.class_changed |= class_changed;
+            snapshot.other_attributes_changed |= other_attributes_changed;
         } else {
             self.snapshots.insert(
                 opaque_node_id,
@@ -1821,9 +1877,9 @@ impl BaseDocument {
                     state: Some(*self.nodes[node_id].element_state()),
                     attrs,
                     changed_attrs,
-                    class_changed: needs_attrs,
-                    id_changed: needs_attrs,
-                    other_attributes_changed: needs_attrs,
+                    class_changed,
+                    id_changed,
+                    other_attributes_changed,
                 },
             );
         }
@@ -2413,6 +2469,7 @@ impl BaseDocument {
         let custom_widget_is_animating = false;
 
         self.has_canvas
+            || self.canvas_dirty
             || self.has_active_animations
             || self.subdoc_is_animating
             || custom_widget_is_animating
@@ -2612,6 +2669,7 @@ impl BaseDocument {
 
     pub fn set_viewport_scroll(&mut self, scroll: crate::Point<f64>) {
         self.nodes.set_viewport_scroll(scroll);
+        self.resolve_dirty = true;
     }
 
     /// Find the node targeted by a URL fragment (the `#...` part of a URL).
@@ -3051,10 +3109,10 @@ impl BaseDocument {
     pub(crate) fn compute_has_canvas(&self) -> bool {
         TreeTraverser::new(self).any(|node_id| {
             let node = &self.nodes[node_id];
-            let Some(element) = node.element_data() else {
-                return false;
-            };
-            element.name.local == local_name!("canvas") && element.has_attr(local_name!("src"))
+            node.element_data().is_some_and(|element| {
+                element.name.local == local_name!("canvas")
+                    && matches!(element.special_data, SpecialElementData::Canvas(_))
+            })
         })
     }
 
@@ -3151,15 +3209,13 @@ impl BaseDocument {
             (true, false) => local_x,
             (true, true) => width - local_x,
         };
-        let candidates: Vec<&Node> = {
-            let children = node.layout_children.borrow();
-            children
-                .iter()
-                .flatten()
-                .filter_map(|id| self.get_node(*id))
-                .filter(|child| is_caret_candidate(child))
-                .collect()
-        };
+        let candidates: Vec<&Node> = node
+            .layout_children()
+            .into_iter()
+            .flatten()
+            .filter_map(|id| self.get_node(*id))
+            .filter(|child| is_caret_candidate(child))
+            .collect();
         let last = *candidates.last()?;
         let is_block_flow = matches!(
             node.display_constructed_as().inside(),
@@ -3230,8 +3286,7 @@ impl BaseDocument {
             return (Some(parent_id), None);
         };
 
-        let layout_children = parent.layout_children.borrow();
-        let Some(children) = layout_children.as_ref() else {
+        let Some(children) = parent.layout_children() else {
             return (Some(parent_id), None);
         };
 
@@ -3289,8 +3344,7 @@ impl BaseDocument {
         target_index: usize,
     ) -> Option<NodeId> {
         let parent = self.get_node(parent_id)?;
-        let layout_children = parent.layout_children.borrow();
-        let children = layout_children.as_ref()?;
+        let children = parent.layout_children()?;
 
         children
             .iter()
@@ -4106,7 +4160,7 @@ mod hover_invalidation_tests {
 
         let background_image_url = |doc: &BaseDocument, id: NodeId| -> Option<String> {
             let elem = doc.nodes[id].data.downcast_element().unwrap();
-            elem.background_images
+            elem.background_images()
                 .first()
                 .and_then(|img| img.as_ref())
                 .map(|img| img.url.as_str().to_string())
@@ -4516,5 +4570,378 @@ mod style_image_message_tests {
             })
             .collect();
         assert_eq!(waiting, [1, 3]);
+    }
+
+    #[test]
+    fn has_changes_tracks_mutations_and_clears_after_accessibility_build() {
+        let mut doc = BaseDocument::new(DocumentConfig::default());
+        assert!(
+            doc.has_changes(),
+            "document should report changes after root creation",
+        );
+
+        #[cfg(feature = "accessibility")]
+        {
+            let _ = doc.build_accessibility_tree();
+            assert!(
+                !doc.has_changes(),
+                "building the accessibility tree should clear dirty state",
+            );
+            let _ = doc.create_text_node("hello");
+            assert!(
+                doc.has_changes(),
+                "creating a node should mark the document dirty again",
+            );
+        }
+    }
+
+    #[cfg(all(feature = "system-fonts", not(target_arch = "wasm32")))]
+    #[test]
+    fn shared_font_context_isolates_document_font_faces() {
+        use crate::net::FontFaceOverrides;
+        use parley::fontique::{GenericFamily, QueryFamily, QueryFont, QueryStatus};
+
+        const ALIAS: &str = "DocOnlyIsolatedFont";
+        let mut doc_a = BaseDocument::new(DocumentConfig::default());
+        let doc_b = BaseDocument::new(DocumentConfig::default());
+
+        let mut font_bytes = None;
+        {
+            let mut guard = doc_a.font_ctx.lock().expect("font_ctx mutex poisoned");
+            let ctx = &mut *guard;
+            let mut query = ctx.collection.query(&mut ctx.source_cache);
+            query.set_families([QueryFamily::Generic(GenericFamily::SansSerif)]);
+            query.matches_with(|font: &QueryFont| {
+                font_bytes = Some(pageframe_traits::net::Bytes::copy_from_slice(
+                    font.blob.as_ref(),
+                ));
+                QueryStatus::Stop
+            });
+            drop(query);
+            drop(guard);
+        }
+        let font_bytes = font_bytes.expect("a system sans-serif font is available");
+
+        doc_a.register_loaded_font(
+            font_bytes,
+            &FontFaceOverrides {
+                family_name: Some(String::from(ALIAS)),
+                weight: None,
+                style: None,
+            },
+        );
+
+        assert!(
+            doc_a
+                .font_ctx
+                .lock()
+                .expect("font_ctx mutex poisoned")
+                .collection
+                .family_id(ALIAS)
+                .is_some(),
+            "document A should see its registered @font-face",
+        );
+        assert!(
+            doc_b
+                .font_ctx
+                .lock()
+                .expect("font_ctx mutex poisoned")
+                .collection
+                .family_id(ALIAS)
+                .is_none(),
+            "document B must not observe @font-face registered in document A",
+        );
+    }
+
+    #[test]
+    fn display_none_evicts_layout_and_paint_state_and_recovers() {
+        use crate::{Attribute, qual_name};
+        use pageframe_traits::shell::ColorScheme;
+
+        let mut doc = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        });
+        let root_id = doc.root_node().id;
+        let style_attr = |value: &str| Attribute {
+            name: qual_name!("style"),
+            value: value.to_string(),
+        };
+
+        let mut mutator = doc.mutate();
+        let html = mutator.create_element(qual_name!("html"), vec![]);
+        let body = mutator.create_element(qual_name!("body"), vec![style_attr("margin:0")]);
+        let panel = mutator.create_element(
+            qual_name!("div"),
+            vec![style_attr(
+                "display:block;width:200px;height:100px;position:relative;z-index:1",
+            )],
+        );
+        let child =
+            mutator.create_element(qual_name!("p"), vec![style_attr("display:block;margin:0")]);
+        let text = mutator.create_text_node("hello world");
+        mutator.append_children(child, &[text]);
+        mutator.append_children(panel, &[child]);
+        mutator.append_children(body, &[panel]);
+        mutator.append_children(html, &[body]);
+        mutator.append_children(root_id, &[html]);
+        drop(mutator);
+
+        doc.resolve(0.0);
+        assert!(
+            doc.nodes[panel]
+                .element_data()
+                .expect("panel")
+                .layout_data
+                .is_some()
+        );
+        assert!(doc.nodes[panel].stacking_context().is_some());
+        assert!(
+            doc.nodes[child]
+                .element_data()
+                .expect("child")
+                .inline_layout_data
+                .is_some()
+        );
+
+        // Hide the panel with `display: none` and verify layout/paint eviction.
+        doc.mutate().set_attribute(
+            panel,
+            qual_name!("style"),
+            "display:none;width:200px;height:100px;position:relative;z-index:1",
+        );
+        doc.resolve(0.0);
+
+        let panel_el = doc.nodes[panel].element_data().expect("panel");
+        assert!(panel_el.layout_data.is_none());
+        assert!(panel_el.inline_layout_data.is_none());
+        assert!(panel_el.box_tree.is_none());
+        let child_el = doc.nodes[child].element_data().expect("child");
+        assert!(child_el.layout_data.is_none());
+        assert!(child_el.inline_layout_data.is_none());
+        assert!(child_el.box_tree.is_none());
+        assert_eq!(doc.resolved_style_value(panel, "display"), "none");
+
+        // Re-show the panel and verify layout, inline text, and paint tree recover.
+        doc.mutate().set_attribute(
+            panel,
+            qual_name!("style"),
+            "display:block;width:200px;height:100px;position:relative;z-index:1",
+        );
+        doc.resolve(0.0);
+
+        assert!(
+            (doc.nodes[panel].final_layout().size.width - 200.0).abs() < 1e-3,
+            "re-shown panel should lay out at 200px width",
+        );
+        assert!(doc.nodes[panel].stacking_context().is_some());
+        assert!(
+            doc.nodes[child]
+                .element_data()
+                .expect("child")
+                .inline_layout_data
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn clean_resolve_fast_path_skips_relayout_and_invalidates_on_mutations() {
+        use crate::{Attribute, qual_name};
+        use pageframe_traits::shell::ColorScheme;
+
+        let mut doc = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        });
+        let root_id = doc.root_node().id;
+        let style_attr = |value: &str| Attribute {
+            name: qual_name!("style"),
+            value: value.to_string(),
+        };
+
+        let box_id = {
+            let mut mutator = doc.mutate();
+            mutator.set_bulk_parse(true);
+            let html = mutator.create_element(qual_name!("html"), vec![]);
+            let body = mutator.create_element(qual_name!("body"), vec![style_attr("margin:0")]);
+            let box_el = mutator.create_element(
+                qual_name!("div"),
+                vec![style_attr("display:block;width:100px;height:40px")],
+            );
+            mutator.append_children(body, &[box_el]);
+            mutator.append_children(html, &[body]);
+            mutator.append_children(root_id, &[html]);
+            mutator.set_bulk_parse(false);
+            box_el
+        };
+
+        doc.resolve(0.0);
+        assert!((doc.nodes[box_id].final_layout().size.height - 40.0).abs() < 1e-3);
+        let gen_after_initial = doc.nodes.geometry_generation();
+
+        // Repeated idle resolves must take the clean fast-path without bumping geometry_generation.
+        doc.resolve(0.0);
+        doc.resolve(0.0);
+        assert_eq!(doc.nodes.geometry_generation(), gen_after_initial);
+
+        // Layout-changing style mutation must invalidate fast-path and update layout.
+        doc.mutate().set_attribute(
+            box_id,
+            qual_name!("style"),
+            "display:block;width:100px;height:120px",
+        );
+        doc.resolve(0.0);
+        assert!(doc.nodes.geometry_generation() > gen_after_initial);
+        assert!((doc.nodes[box_id].final_layout().size.height - 120.0).abs() < 1e-3);
+
+        let gen_after_style = doc.nodes.geometry_generation();
+        doc.resolve(0.0);
+        assert_eq!(doc.nodes.geometry_generation(), gen_after_style);
+
+        // Viewport change must invalidate the clean fast-path.
+        doc.set_viewport(Viewport::new(600, 400, 1.0, ColorScheme::Light));
+        doc.resolve(0.0);
+        assert!(doc.nodes.geometry_generation() > gen_after_style);
+    }
+
+    #[test]
+    fn snapshot_node_impl_tracks_only_mutated_attribute_flags_and_merges() {
+        use crate::{Attribute, qual_name};
+        use pageframe_traits::shell::ColorScheme;
+
+        let mut doc = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(200, 200, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        });
+        let root_id = doc.root_node().id;
+        let attr = |name: LocalName, value: &str| Attribute {
+            name: crate::QualName::new(None, markup5ever::ns!(), name),
+            value: value.to_string(),
+        };
+
+        let target_id = {
+            let mut mutator = doc.mutate();
+            let html = mutator.create_element(qual_name!("html"), vec![]);
+            let body = mutator.create_element(qual_name!("body"), vec![]);
+            let elem = mutator.create_element(
+                qual_name!("div"),
+                vec![
+                    attr(local_name!("id"), "box"),
+                    attr(local_name!("class"), "one"),
+                    attr(LocalName::from("data-a"), "1"),
+                    attr(LocalName::from("data-b"), "2"),
+                ],
+            );
+            mutator.append_children(body, &[elem]);
+            mutator.append_children(html, &[body]);
+            mutator.append_children(root_id, &[html]);
+            elem
+        };
+
+        doc.resolve(0.0);
+
+        let opaque = TNode::opaque(&&doc.nodes[target_id]);
+        doc.snapshot_node(target_id, &LocalName::from("data-a"));
+        {
+            let snap = (*doc.snapshots).get(&opaque).expect("snapshot created");
+            assert!(!snap.id_changed);
+            assert!(!snap.class_changed);
+            assert!(snap.other_attributes_changed);
+            assert_eq!(snap.changed_attrs.len(), 1);
+            assert_eq!(snap.changed_attrs[0].0, LocalName::from("data-a"));
+        }
+
+        doc.resolve(0.0);
+        assert!(doc.snapshots.is_empty());
+
+        doc.snapshot_node(target_id, &local_name!("class"));
+        {
+            let snap = (*doc.snapshots)
+                .get(&opaque)
+                .expect("class snapshot created");
+            assert!(!snap.id_changed);
+            assert!(snap.class_changed);
+            assert!(!snap.other_attributes_changed);
+            assert_eq!(snap.changed_attrs.len(), 1);
+        }
+
+        doc.snapshot_node(target_id, &local_name!("id"));
+        {
+            let snap = (*doc.snapshots).get(&opaque).expect("merged snapshot");
+            assert!(snap.id_changed);
+            assert!(snap.class_changed);
+            assert!(!snap.other_attributes_changed);
+            assert_eq!(snap.changed_attrs.len(), 2);
+        }
+
+        doc.snapshot_node(target_id, &LocalName::from("data-b"));
+        {
+            let snap = (*doc.snapshots)
+                .get(&opaque)
+                .expect("merged snapshot with other");
+            assert!(snap.id_changed);
+            assert!(snap.class_changed);
+            assert!(snap.other_attributes_changed);
+            assert_eq!(snap.changed_attrs.len(), 3);
+        }
+    }
+
+    #[test]
+    fn static_canvas_does_not_spin_is_animating() {
+        use crate::qual_name;
+        use pageframe_traits::shell::ColorScheme;
+
+        let mut doc = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(200, 200, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        });
+        let root_id = doc.root_node().id;
+        let canvas_id = {
+            let mut mutator = doc.mutate();
+            let html = mutator.create_element(qual_name!("html"), vec![]);
+            let body = mutator.create_element(qual_name!("body"), vec![]);
+            let canvas = mutator.create_element(qual_name!("canvas"), vec![]);
+            mutator.append_children(body, &[canvas]);
+            mutator.append_children(html, &[body]);
+            mutator.append_children(root_id, &[html]);
+            canvas
+        };
+
+        doc.resolve(0.0);
+        assert!(
+            !doc.is_animating(),
+            "static <canvas> without custom paint source should not animate continuously"
+        );
+
+        let mut surface = crate::canvas::Canvas2D::new(16, 16);
+        surface.fill_rect(0.0, 0.0, 16.0, 16.0);
+        crate::canvas::present(&mut doc, canvas_id, &surface);
+        assert!(
+            doc.is_animating(),
+            "newly presented <canvas> frame should mark animating until resolved"
+        );
+
+        doc.resolve(0.0);
+        assert!(
+            !doc.is_animating(),
+            "static <canvas> should stop animating after its frame is resolved"
+        );
+
+        // Non-numeric src does not create a custom paint source.
+        doc.mutate()
+            .set_attribute(canvas_id, qual_name!("src"), "not-an-id");
+        doc.resolve(0.0);
+        assert!(!doc.is_animating());
+
+        // Numeric src attaches a live custom paint source.
+        doc.mutate()
+            .set_attribute(canvas_id, qual_name!("src"), "42");
+        doc.resolve(0.0);
+        assert!(doc.is_animating());
+
+        // Clearing src stops custom paint animation.
+        doc.mutate().clear_attribute(canvas_id, qual_name!("src"));
+        doc.resolve(0.0);
+        assert!(!doc.is_animating());
     }
 }

@@ -153,9 +153,8 @@ impl LayoutPassState<'_> {
         if !node.flags.is_inline_root() {
             return Some(0.0);
         }
-        node.layout_children
-            .borrow()
-            .iter()
+        node.layout_children()
+            .into_iter()
             .flatten()
             .filter(|&&child| !self.nodes[child].is_out_of_flow())
             .map(|&child| {
@@ -473,10 +472,8 @@ impl LayoutPassState<'_> {
         inputs: LayoutInput,
     ) -> LayoutOutput {
         let children = self.nodes[node_id]
-            .layout_children
-            .borrow()
-            .as_ref()
-            .map_or_default(|children| children.to_vec());
+            .layout_children()
+            .map_or_default(<[NodeId]>::to_vec);
         let columns = pair_columns(&children, |child| {
             self.nodes[child]
                 .data

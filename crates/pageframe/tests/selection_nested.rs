@@ -27,9 +27,10 @@ fn inline_root(doc: &BaseDocument, selector: &str) -> NodeId {
         return element;
     }
     doc.get_node(element)
-        .and_then(|node| node.layout_children.borrow().clone())
+        .and_then(pageframe_dom::Node::layout_children)
         .into_iter()
         .flatten()
+        .copied()
         .find(|&child| !root_text(doc, child).is_empty())
         .expect("the element holds an inline root")
 }

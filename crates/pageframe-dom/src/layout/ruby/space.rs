@@ -267,8 +267,7 @@ impl LayoutPassState<'_> {
 
     fn previous_in_flow_sibling(&self, node_id: NodeId) -> Option<NodeId> {
         let parent = self.nodes[node_id].layout_parent.get()?;
-        let children = self.nodes[parent].layout_children.borrow();
-        let children = children.as_ref()?;
+        let children = self.nodes[parent].layout_children()?;
         let index = children.iter().position(|&child| child == node_id)?;
         children[..index].iter().rev().copied().find(|&child| {
             let sibling = &self.nodes[child];
@@ -324,7 +323,7 @@ impl LayoutPassState<'_> {
         if edges.border.bottom != 0.0 || self.establishes_bfc(node_id) {
             return 0.0;
         }
-        let last = node.layout_children.borrow().as_ref().and_then(|children| {
+        let last = node.layout_children().and_then(|children| {
             children.iter().rev().copied().find(|&child| {
                 let child = &self.nodes[child];
                 !child.is_out_of_flow()

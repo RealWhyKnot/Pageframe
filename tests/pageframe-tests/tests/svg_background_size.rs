@@ -39,9 +39,9 @@ fn pixel(background: &str, svg_src: &str, px_x: usize, px_y: usize) -> [u8; 3] {
             .expect("valid test SVG");
         let node = doc.get_node_mut(box_id).unwrap();
         let el = node.element_data_mut().unwrap();
-        for layer in el.background_images.iter_mut().flatten() {
+        for layer in el.background_images_mut().iter_mut().flatten() {
             layer.status = pageframe_dom::node::Status::Ok;
-            layer.image = ImageData::Svg(svg.clone());
+            layer.image = ImageData::Svg(Box::new(svg.clone()));
         }
     }
     doc.resolve(0.0);

@@ -532,7 +532,7 @@ fn resolve_collapsed_borders(
         let half = flip_inline(half, is_ltr);
         cell.style.border = half.map(style_helpers::length);
         if let Some(element) = doc.nodes[cell.node_id].element_data_mut() {
-            element.collapsed_border = Some(wm.physical_rect(half));
+            element.set_collapsed_border(Some(wm.physical_rect(half)));
         }
     }
     flip_inline(outer, is_ltr).map(style_helpers::length)
@@ -659,7 +659,7 @@ fn apply_table_border_collapse(
     if collector.border_collapse != BorderCollapse::Collapse {
         for cell in &collector.cells {
             if let Some(element) = doc.nodes[cell.node_id].element_data_mut() {
-                element.collapsed_border = None;
+                element.set_collapsed_border(None);
             }
         }
         return;

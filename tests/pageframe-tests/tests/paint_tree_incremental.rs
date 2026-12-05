@@ -65,7 +65,7 @@ fn hit(doc: &HtmlDocument, pos_x: f32, pos_y: f32) -> NodeId {
 /// `child` in `sc_root`'s stacking context.
 fn hoisted_entry(doc: &HtmlDocument, sc_root: NodeId, child: NodeId) -> Option<(i32, (f32, f32))> {
     let root = doc.get_node(sc_root).unwrap();
-    let sc = root.stacking_context.as_ref()?;
+    let sc = root.stacking_context()?;
     let entry = sc.children.iter().find(|item| item.node_id == child)?;
     let offset = entry.position(doc.tree(), sc_root);
     let location = doc.get_node(child).unwrap().final_layout().location;
@@ -162,14 +162,9 @@ fn clean_subtree_entries_are_replayed() {
         let node_z = id(&doc, "#z");
         let s1 = id(&doc, "#s1");
 
-        assert!(doc.get_node(root_r).unwrap().stacking_context.is_some());
+        assert!(doc.get_node(root_r).unwrap().stacking_context().is_some());
         assert_eq!(hoisted_entry(&doc, root_r, node_z), Some((1, (5.0, 5.0))));
-        let s1_cache_len = doc
-            .get_node(s1)
-            .unwrap()
-            .sc_contribution_cache
-            .borrow()
-            .len();
+        let s1_cache_len = doc.get_node(s1).unwrap().sc_contribution_cache().len();
         assert_eq!(s1_cache_len, 1, "S1 caches the entry it contributed to R");
 
         hover(&mut doc, "#w");
@@ -189,8 +184,7 @@ fn clean_subtree_entries_are_replayed() {
         assert_eq!(
             doc.get_node(root_r)
                 .unwrap()
-                .stacking_context
-                .as_ref()
+                .stacking_context()
                 .unwrap()
                 .children
                 .len(),
@@ -290,8 +284,7 @@ fn hoisted_position_is_memoised_per_generation() {
     let entry = |doc: &HtmlDocument| {
         doc.get_node(root)
             .unwrap()
-            .stacking_context
-            .as_ref()
+            .stacking_context()
             .unwrap()
             .children
             .iter()
@@ -309,7 +302,12 @@ fn hoisted_position_is_memoised_per_generation() {
     assert_eq!(doc.tree().geometry_generation(), generation);
     assert!(entry(&doc));
 
-    // Layout ran: the cache is stale until next use.
+    // Clean idle resolve skips layout: the memoised offset stays valid.
+    doc.resolve(0.0);
+    assert!(entry(&doc));
+
+    // Layout ran (viewport resize without paint rebuild): the cache is stale until next use.
+    doc.set_viewport(Viewport::new(400, 401, 1.0, ColorScheme::Light));
     doc.resolve(0.0);
     assert!(!entry(&doc));
     let _ = doc.hit(50.0, 20.0);
@@ -346,7 +344,7 @@ fn flex_item_role_change_rebuilds_child() {
         let inner = id(&doc, "#inner");
 
         // Flex: `#item` is an SC root (z-index 3 flex item) above `#ext` (2).
-        assert!(doc.get_node(item).unwrap().stacking_context.is_some());
+        assert!(doc.get_node(item).unwrap().stacking_context().is_some());
         assert!(hoisted_entry(&doc, item, inner).is_some());
         assert_eq!(hit(&doc, 50.0, 50.0), inner);
 
@@ -354,7 +352,7 @@ fn flex_item_role_change_rebuilds_child() {
         // hoisted to the root stacking context, still above `#ext`.
         hover(&mut doc, "#inner");
         assert!(
-            doc.get_node(item).unwrap().stacking_context.is_none(),
+            doc.get_node(item).unwrap().stacking_context().is_none(),
             "incremental={incremental}"
         );
         assert!(hoisted_entry(&doc, item, inner).is_none());
@@ -365,7 +363,7 @@ fn flex_item_role_change_rebuilds_child() {
         // at the wrong level) and be owned by `#item`.
         unhover(&mut doc);
         assert!(
-            doc.get_node(item).unwrap().stacking_context.is_some(),
+            doc.get_node(item).unwrap().stacking_context().is_some(),
             "incremental={incremental}"
         );
         assert!(hoisted_entry(&doc, item, inner).is_some());
@@ -398,14 +396,14 @@ fn reparent_from_flex_to_block_rebuilds_child() {
         let item = id(&doc, "#item");
         let inner = id(&doc, "#inner");
         let block = id(&doc, "#block");
-        assert!(doc.get_node(item).unwrap().stacking_context.is_some());
+        assert!(doc.get_node(item).unwrap().stacking_context().is_some());
         assert_eq!(hit(&doc, 50.0, 50.0), inner);
 
         doc.mutate().append_children(block, &[item]);
         doc.resolve(0.0);
 
         assert!(
-            doc.get_node(item).unwrap().stacking_context.is_none(),
+            doc.get_node(item).unwrap().stacking_context().is_none(),
             "incremental={incremental}"
         );
         assert_eq!(hit(&doc, 50.0, 50.0), inner, "incremental={incremental}");
@@ -474,9 +472,8 @@ fn hoisted_children_of_scrolled_sc_root_are_hit() {
 fn paint_children(doc: &HtmlDocument, node_id: NodeId) -> Vec<NodeId> {
     doc.get_node(node_id)
         .unwrap()
-        .paint_children
-        .borrow()
-        .iter()
+        .paint_children()
+        .into_iter()
         .flatten()
         .copied()
         .collect()
@@ -585,7 +582,7 @@ fn z_indexed_oof_box_position_follows_static_position() {
         let msg = format!("incremental={incremental}");
 
         assert!(
-            doc.get_node(cb).unwrap().stacking_context.is_some(),
+            doc.get_node(cb).unwrap().stacking_context().is_some(),
             "{msg}"
         );
         assert_eq!(

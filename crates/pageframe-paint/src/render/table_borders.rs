@@ -1021,33 +1021,36 @@ impl ElementCx<'_, '_> {
             f64::from(layout.size.width - layout.border.right),
             f64::from(layout.size.height - layout.border.bottom),
         );
-        let children = self.node.layout_children.borrow();
-        children.iter().flatten().any(|child_id| {
-            let Some(child) = self.context.dom.get_node(*child_id) else {
-                return false;
-            };
-            let Some(style) = child.primary_styles() else {
-                return false;
-            };
-            let color = style
-                .get_background()
-                .background_color
-                .resolve_to_absolute(&style.clone_color())
-                .as_srgb_color();
-            let layout = child.final_layout();
-            let left = f64::from(layout.location.x);
-            let top = f64::from(layout.location.y);
-            let outer = Rect::new(
-                left - COVER_SLACK,
-                top - COVER_SLACK,
-                left + f64::from(layout.size.width) + COVER_SLACK,
-                top + f64::from(layout.size.height) + COVER_SLACK,
-            );
-            color.components[3] >= 1.0
-                && style.clone_visibility() == Visibility::Visible
-                && style.get_effects().opacity >= 1.0
-                && outer.union(inner) == outer
-        })
+        self.node
+            .layout_children()
+            .into_iter()
+            .flatten()
+            .any(|child_id| {
+                let Some(child) = self.context.dom.get_node(*child_id) else {
+                    return false;
+                };
+                let Some(style) = child.primary_styles() else {
+                    return false;
+                };
+                let color = style
+                    .get_background()
+                    .background_color
+                    .resolve_to_absolute(&style.clone_color())
+                    .as_srgb_color();
+                let layout = child.final_layout();
+                let left = f64::from(layout.location.x);
+                let top = f64::from(layout.location.y);
+                let outer = Rect::new(
+                    left - COVER_SLACK,
+                    top - COVER_SLACK,
+                    left + f64::from(layout.size.width) + COVER_SLACK,
+                    top + f64::from(layout.size.height) + COVER_SLACK,
+                );
+                color.components[3] >= 1.0
+                    && style.clone_visibility() == Visibility::Visible
+                    && style.get_effects().opacity >= 1.0
+                    && outer.union(inner) == outer
+            })
     }
 
     pub(crate) fn is_table_root(&self) -> bool {

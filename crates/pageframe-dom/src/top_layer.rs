@@ -56,6 +56,7 @@ impl BaseDocument {
         }
         self.nodes[node_id].flags.insert(NodeFlags::IN_TOP_LAYER);
         self.set_modal_state(node_id, true);
+        self.resolve_dirty = true;
         true
     }
 
@@ -71,22 +72,22 @@ impl BaseDocument {
         }
         self.unhoist(node_id);
         self.set_modal_state(node_id, false);
+        self.resolve_dirty = true;
         true
     }
 
     fn unhoist(&mut self, node_id: NodeId) {
         let Some(containing_block) = self
             .nodes
-            .get(node_id)
-            .and_then(|node| node.oof_containing_block.take())
+            .get_mut(node_id)
+            .and_then(crate::Node::take_oof_containing_block)
         else {
             return;
         };
         if let Some(containing_block) = self.nodes.get_mut(containing_block) {
-            containing_block
-                .hoisted_children
-                .borrow_mut()
-                .retain(|&child| child != node_id);
+            if let Some(tree) = containing_block.try_box_tree_mut() {
+                tree.hoisted_children.retain(|&child| child != node_id);
+            }
             containing_block.insert_damage(ALL_DAMAGE);
             containing_block.mark_ancestors_dirty();
         }
@@ -220,6 +221,9 @@ impl BaseDocument {
     }
 
     pub(crate) fn refresh_top_layer(&mut self) {
+        if self.top_layer.is_empty() && self.backdrop_styles.is_empty() {
+            return;
+        }
         let stale: Vec<NodeId> = self
             .top_layer
             .iter()
@@ -273,8 +277,7 @@ pub(crate) fn place_top_layer_in_viewport(
             state.nodes.get(id).is_some_and(|node| {
                 node.taffy_position() == taffy::Position::Fixed
                     && node
-                        .oof_containing_block
-                        .get()
+                        .oof_containing_block()
                         .is_some_and(|containing_block| containing_block != root_id)
             })
         })
@@ -329,20 +332,16 @@ pub(crate) fn place_top_layer_in_viewport(
             direction,
             ContainingBlockClaims::ALL,
         );
-        if let Some(previous) = state.nodes[id].oof_containing_block.get()
-            && let Some(previous) = state.nodes.get(previous)
+        if let Some(previous) = state.nodes[id].oof_containing_block()
+            && let Some(previous) = state.nodes.get_mut(previous)
+            && let Some(tree) = previous.try_box_tree_mut()
         {
-            previous
-                .hoisted_children
-                .borrow_mut()
-                .retain(|&child| child != id);
+            tree.hoisted_children.retain(|&child| child != id);
         }
-        let root_node = &state.nodes[root_id];
-        let mut hoisted = root_node.hoisted_children.borrow_mut();
+        let hoisted = state.nodes[root_id].hoisted_children_mut();
         if !hoisted.contains(&id) {
             hoisted.push(id);
         }
-        drop(hoisted);
-        state.nodes[id].oof_containing_block.set(Some(root_id));
+        state.nodes[id].set_oof_containing_block(Some(root_id));
     }
 }

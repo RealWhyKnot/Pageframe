@@ -177,6 +177,10 @@ impl ElementCx<'_, '_> {
         if self.draw_border_image(scene) {
             return;
         }
+        let widths = self.frame.border_width;
+        if widths.x0 <= 0.0 && widths.y0 <= 0.0 && widths.x1 <= 0.0 && widths.y1 <= 0.0 {
+            return;
+        }
         let style = &*self.style;
         let border = style.get_border();
 
@@ -198,7 +202,6 @@ impl ElementCx<'_, '_> {
             (&border.border_left_color, border.border_left_style),
         ]
         .map(|(color, line)| self.side_color(color, line));
-        let widths = self.frame.border_width;
         let styles = [
             (border.border_top_style, widths.y0),
             (border.border_right_style, widths.x1),

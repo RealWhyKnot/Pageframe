@@ -36,7 +36,7 @@ fn resolve_layout_children_recursive(doc: &mut BaseDocument, node_id: NodeId) {
         // previous construction round. They live only in the slab, so
         // reconstructing without freeing them would leak a slab entry per
         // anonymous block per reconstruction.
-        let old_anonymous_blocks = std::mem::take(&mut doc.nodes[node_id].anonymous_blocks);
+        let old_anonymous_blocks = doc.nodes[node_id].take_anonymous_blocks();
         for anon_id in old_anonymous_blocks {
             doc.deallocate_anonymous_block(anon_id);
         }
@@ -44,7 +44,7 @@ fn resolve_layout_children_recursive(doc: &mut BaseDocument, node_id: NodeId) {
         let mut collected = LayoutChildren::default();
         collect_layout_children(doc, node_id, &mut collected);
         let layout_children = collected.children;
-        doc.nodes[node_id].anonymous_blocks = collected.anonymous_blocks;
+        doc.nodes[node_id].set_anonymous_blocks(collected.anonymous_blocks);
 
         // Recurse into newly collected layout children
         for child_id in layout_children.iter().copied() {
@@ -59,10 +59,14 @@ fn resolve_layout_children_recursive(doc: &mut BaseDocument, node_id: NodeId) {
             }
         }
 
-        *doc.nodes[node_id].layout_children.borrow_mut() = Some(layout_children);
+        if doc.nodes[node_id].display_constructed_as().is_none() {
+            doc.nodes[node_id].set_layout_children(None);
+        } else {
+            doc.nodes[node_id].set_layout_children(Some(layout_children));
+        }
         damage.remove(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-    } else {
-        let layout_children = doc.nodes[node_id].layout_children.borrow_mut().take();
+    } else if damage.contains(CONSTRUCT_DESCENDENT) || doc.nodes[node_id].is_anonymous() {
+        let layout_children = doc.nodes[node_id].take_layout_children();
         if let Some(layout_children) = layout_children {
             for child_id in layout_children.iter().copied() {
                 // Anonymous blocks and pseudo-elements can be removed from the
@@ -74,8 +78,11 @@ fn resolve_layout_children_recursive(doc: &mut BaseDocument, node_id: NodeId) {
                 doc.nodes[child_id].layout_parent.set(Some(node_id));
             }
 
-            *doc.nodes[node_id].layout_children.borrow_mut() = Some(layout_children);
+            doc.nodes[node_id].set_layout_children(Some(layout_children));
         }
+        damage.remove(CONSTRUCT_DESCENDENT);
+    } else {
+        return;
     }
 
     doc.nodes[node_id].set_damage(damage);
@@ -101,142 +108,59 @@ use crate::{
             ConstructionTaskResultData, LayoutChildren, collect_layout_children,
             refresh_placeholder_styles,
         },
-        damage::{ALL_DAMAGE, CONSTRUCT_BOX, CONSTRUCT_DESCENDENT, CONSTRUCT_FC},
+        damage::{ALL_DAMAGE, CONSTRUCT_BOX, CONSTRUCT_DESCENDENT, CONSTRUCT_FC, ONLY_RELAYOUT},
         inline::build_inline_layout_into,
     },
     node::TextBrush,
 };
 
 impl BaseDocument {
-    /// Restyle the tree and then relayout it
-    pub fn resolve(&mut self, current_time_for_animations: f64) {
-        if TDocument::as_node(&self.root_node())
-            .first_element_child()
-            .is_none()
+    fn is_clean_for_resolve(&self, root_node_id: NodeId) -> bool {
+        if !self.has_resolved_once
+            || !self.incremental_layout
+            || self.resolve_dirty
+            || self.generated_content_dirty
+            || !self.pending_device_changes.is_empty()
+            || self.has_active_animations
+            || !self.animations.sets.read().is_empty()
+            || self.stylist.stylesheets_have_changed()
+            || !self.snapshots.is_empty()
+            || !self.deferred_construction_nodes.is_empty()
+            || !self.pending_style_image_nodes.is_empty()
+            || !self.pending_placeholder_hosts.is_empty()
         {
-            #[cfg(feature = "tracing")]
-            tracing::warn!("No DOM - not resolving");
+            return false;
+        }
+        let doc_node = &self.nodes[self.root_node_id];
+        if doc_node.has_dirty_descendants()
+            || doc_node.has_damaged_descendants()
+            || doc_node.damage().is_some_and(|damage| !damage.is_empty())
+        {
+            return false;
+        }
+        let root_el = &self.nodes[root_node_id];
+        if root_el.has_dirty_descendants()
+            || root_el.has_damaged_descendants()
+            || root_el.damage().is_some_and(|damage| !damage.is_empty())
+        {
+            return false;
+        }
+        root_el
+            .try_stylo_element_data()
+            .and_then(crate::node::StyloData::get)
+            .is_some_and(|data| data.hint.is_empty() && data.styles.get_primary().is_some())
+    }
+
+    fn resolve_subdocuments(&mut self, current_time_for_animations: f64) {
+        if self.sub_document_nodes.is_empty() {
+            self.subdoc_is_animating = false;
             return;
         }
-
-        // Process messages that have been sent to our message channel (e.g. loaded resource)
-        self.handle_messages();
-
-        // While render-blocking resources (e.g. stylesheets linked from the `<head>`) are
-        // still loading, don't resolve styles or layout (matching how browsers block
-        // rendering). Resolving styles before the document's stylesheets have loaded would
-        // give elements computed styles based on an incomplete cascade, and a later restyle
-        // (once the stylesheet loads) would treat those as genuine "before-change styles",
-        // spuriously starting CSS transitions from unstyled values. See issue #689.
-        //
-        // `handle_messages` above must still run so that loaded resources are ingested and
-        // this state can clear.
-        if self.has_pending_critical_resources() {
-            return;
-        }
-
-        self.resolve_scroll_animation();
-
-        // Drop scrollbar-activity entries whose fade-out has finished (also
-        // sheds entries for removed nodes).
-        {
-            use crate::node::scrollbar::{FADE_DELAY, FADE_DURATION};
-            self.scrollbar_activity
-                .retain(|_, last| last.elapsed() < FADE_DELAY + FADE_DURATION);
-        }
-
-        let root_node_id = self.root_element().id;
-        debug_timer!(timer, feature = "log-phase-times");
-
-        // Apply any device changes (viewport resize, zoom, color-scheme, etc)
-        // accumulated since the last resolve as a single device rebuild.
-        self.flush_pending_device_changes();
-
-        // we need to resolve stylist first since it will need to drive our layout bits
-        self.resolve_stylist(current_time_for_animations);
-        refresh_placeholder_styles(self);
-        self.resolve_generated_content();
-        timer.record_time("style");
-
-        // Non-incremental mode is "every node is damaged every frame": mark the
-        // whole tree and let the same damage pipeline reconstruct and relayout
-        // everything.
-        if !self.incremental_layout {
-            self.mark_all_damaged();
-            timer.record_time("mark_all");
-        }
-
-        // Propagate damage flags (from mutation and restyles) up and down the tree
-        self.propagate_damage_flags(root_node_id);
-        timer.record_time("damage");
-
-        // Fix up tree for layout (insert anonymous blocks as necessary, etc)
-        self.resolve_layout_children();
-        #[cfg(debug_assertions)]
-        self.assert_layout_parents_consistent();
-        timer.record_time("construct");
-
-        self.resolve_deferred_tasks();
-        // Flush background/mask images from style to dedicated storage on the
-        // nodes whose style changed (queued by the style traversal and by
-        // pseudo-element box construction), fetching any not-yet-loaded images.
-        self.flush_pending_style_images();
-        self.handle_style_image_messages();
-        timer.record_time("pconstruct");
-
-        // Next we resolve layout with the data resolved by stlist
-        self.resolve_layout();
-        timer.record_time("layout");
-
-        for _ in 0..CONTAINER_QUERY_PASSES {
-            if !self.update_container_sizes() {
-                break;
-            }
-            self.resolve_stylist(current_time_for_animations);
-            refresh_placeholder_styles(self);
-            self.resolve_generated_content();
-            self.propagate_damage_flags(root_node_id);
-            self.resolve_layout_children();
-            self.resolve_deferred_tasks();
-            self.flush_pending_style_images();
-            self.handle_style_image_messages();
-            self.resolve_layout();
-        }
-        timer.record_time("container");
-        self.nodes.bump_geometry_generation();
-        self.refresh_top_layer();
-
-        // Resolve transforms
-        self.resolve_transforms(root_node_id);
-        timer.record_time("transform");
-
-        // Build paint children and stacking contexts for damaged subtrees. This
-        // has to come after transforms, which can create new stacking-context
-        // roots, and before damage is cleared.
-        self.build_paint_tree(root_node_id);
-        timer.record_time("paint_tree");
-
-        // Clear all damage and dirty flags, walking only subtrees which are
-        // marked as (potentially) containing damage.
-        let doc_node_id = self.root_node().id;
-        self.clear_damage_and_dirty_flags(doc_node_id);
-        timer.record_time("c_damage");
-
-        // Re-resolve the hover node from the pointer position against the fresh
-        // layout. This must run *after* the damage/dirty flags are cleared
-        // above, so that the restyle hint and ancestor `dirty_descendants`
-        // flags set by any resulting hover change survive into the next resolve
-        // pass (the clearing loop would otherwise wipe them). Any resulting
-        // restyle is picked up on the next resolve pass; a redraw is requested
-        // if the hovered node actually changes.
-        self.refresh_hover();
-
         let mut subdoc_is_animating = false;
         for &node_id in &self.sub_document_nodes {
             let node = &mut self.nodes[node_id];
             let size = node.final_layout().size;
             if let Some(mut sub_doc) = node.subdoc_mut().map(|doc| doc.inner_mut()) {
-                // Set viewport
                 // viewport_mut handles change detection. So we just unconditionally set the values;
                 let mut sub_viewport = sub_doc.viewport_mut();
                 sub_viewport.hidpi_scale = self.viewport.hidpi_scale;
@@ -256,6 +180,165 @@ impl BaseDocument {
             }
         }
         self.subdoc_is_animating = subdoc_is_animating;
+    }
+
+    fn propagate_root_damage(
+        &mut self,
+        root_node_id: NodeId,
+    ) -> style::selector_parser::RestyleDamage {
+        let root_damage = self.propagate_damage_flags(root_node_id);
+        let doc_node_id = self.root_node().id;
+        let doc_own_damage = self.nodes[doc_node_id].damage().unwrap_or(ALL_DAMAGE);
+        let mut merged = doc_own_damage | root_damage;
+        if !merged.is_empty() {
+            let doc_node = &mut self.nodes[doc_node_id];
+            if merged.intersects(ONLY_RELAYOUT | CONSTRUCT_BOX | CONSTRUCT_FC) {
+                doc_node.invalidate_layout_cache();
+                merged.remove(ONLY_RELAYOUT);
+            }
+            doc_node.set_damage(merged);
+            doc_node.mark_damaged();
+        }
+        root_damage | doc_own_damage
+    }
+
+    fn resolve_container_queries(
+        &mut self,
+        root_node_id: NodeId,
+        current_time_for_animations: f64,
+    ) {
+        for _ in 0..CONTAINER_QUERY_PASSES {
+            if !self.update_container_sizes() {
+                break;
+            }
+            let cq_traversed = self.resolve_stylist_inner(current_time_for_animations);
+            refresh_placeholder_styles(self);
+            if cq_traversed {
+                self.resolve_generated_content();
+            }
+            let _ = self.propagate_root_damage(root_node_id);
+            self.resolve_layout_children();
+            if !self.deferred_construction_nodes.is_empty() {
+                self.resolve_deferred_tasks();
+            }
+            self.flush_pending_style_images();
+            let _ = self.handle_style_image_messages();
+            self.resolve_layout();
+        }
+    }
+
+    /// Restyle the tree and then relayout it
+    pub fn resolve(&mut self, current_time_for_animations: f64) {
+        if TDocument::as_node(&self.root_node())
+            .first_element_child()
+            .is_none()
+        {
+            #[cfg(feature = "tracing")]
+            tracing::warn!("No DOM - not resolving");
+            return;
+        }
+
+        // Process messages that have been sent to our message channel (e.g. loaded resource)
+        self.handle_messages();
+
+        // While render-blocking resources (e.g. stylesheets linked from the `<head>`) are
+        // still loading, don't resolve styles or layout (matching how browsers block
+        // rendering). See issue #689.
+        if self.has_pending_critical_resources() {
+            return;
+        }
+
+        self.resolve_scroll_animation();
+
+        // Drop scrollbar-activity entries whose fade-out has finished.
+        if !self.scrollbar_activity.is_empty() {
+            use crate::node::scrollbar::{FADE_DELAY, FADE_DURATION};
+            self.scrollbar_activity
+                .retain(|_, last| last.elapsed() < FADE_DELAY + FADE_DURATION);
+        }
+
+        self.canvas_dirty = false;
+
+        let root_node_id = self.root_element().id;
+        if self.is_clean_for_resolve(root_node_id) {
+            self.resolve_subdocuments(current_time_for_animations);
+            return;
+        }
+
+        debug_timer!(timer, feature = "log-phase-times");
+
+        let device_changed = !self.pending_device_changes.is_empty();
+        self.flush_pending_device_changes();
+
+        let style_traversed = self.resolve_stylist_inner(current_time_for_animations);
+        refresh_placeholder_styles(self);
+        if style_traversed || self.generated_content_dirty || !self.incremental_layout {
+            self.resolve_generated_content();
+            self.generated_content_dirty = false;
+        }
+        timer.record_time("style");
+
+        if !self.incremental_layout {
+            self.mark_all_damaged();
+            timer.record_time("mark_all");
+        }
+
+        let mut total_damage = self.propagate_root_damage(root_node_id);
+        timer.record_time("damage");
+
+        if !self.has_resolved_once
+            || !self.incremental_layout
+            || total_damage.intersects(CONSTRUCT_DESCENDENT | CONSTRUCT_BOX | CONSTRUCT_FC)
+        {
+            self.resolve_layout_children();
+            #[cfg(debug_assertions)]
+            self.assert_layout_parents_consistent();
+        }
+        timer.record_time("construct");
+
+        let had_deferred = !self.deferred_construction_nodes.is_empty();
+        if had_deferred {
+            self.resolve_deferred_tasks();
+        }
+        self.flush_pending_style_images();
+        if self.handle_style_image_messages() {
+            total_damage |= self.propagate_root_damage(root_node_id);
+        }
+        timer.record_time("pconstruct");
+
+        let needs_layout = !self.has_resolved_once
+            || !self.incremental_layout
+            || had_deferred
+            || device_changed
+            || total_damage
+                .intersects(ONLY_RELAYOUT | CONSTRUCT_BOX | CONSTRUCT_FC | CONSTRUCT_DESCENDENT);
+        if needs_layout {
+            self.resolve_layout();
+            timer.record_time("layout");
+            self.resolve_container_queries(root_node_id, current_time_for_animations);
+            timer.record_time("container");
+            self.nodes.bump_geometry_generation();
+        } else {
+            timer.record_time("layout");
+            timer.record_time("container");
+        }
+        self.refresh_top_layer();
+
+        self.resolve_transforms(root_node_id);
+        timer.record_time("transform");
+
+        self.build_paint_tree(root_node_id);
+        timer.record_time("paint_tree");
+
+        let doc_node_id = self.root_node().id;
+        self.clear_damage_and_dirty_flags(doc_node_id);
+        self.has_resolved_once = true;
+        self.resolve_dirty = false;
+        timer.record_time("c_damage");
+
+        self.refresh_hover();
+
+        self.resolve_subdocuments(current_time_for_animations);
         timer.record_time("subdocs");
 
         timer.print_times(&format!("Resolve({}): ", self.id()));
@@ -263,6 +346,10 @@ impl BaseDocument {
 
     fn resolve_transforms(&mut self, node_id: NodeId) -> Rect {
         if !self.nodes.contains_key(node_id) {
+            return Rect::ZERO;
+        }
+        if self.nodes[node_id].display_constructed_as().is_none() {
+            self.nodes[node_id].clear_transform();
             return Rect::ZERO;
         }
 
@@ -278,7 +365,7 @@ impl BaseDocument {
                 .map(|val| f64::from(val) * scale);
 
             let mut transform = Affine::translate((location.x, location.y));
-            if let Some(node_transform) = node.transform().as_deref() {
+            if let Some(node_transform) = node.transform() {
                 transform *= *node_transform;
             }
 
@@ -292,7 +379,7 @@ impl BaseDocument {
         let height = f64::from(self.nodes[node_id].final_layout().size.height) * scale;
         let mut overflow = Rect::new(0.0, 0.0, width, height);
 
-        let layout_children = std::mem::take(self.nodes[node_id].layout_children.get_mut());
+        let layout_children = self.nodes[node_id].take_layout_children();
 
         if let Some(ref children) = layout_children {
             for &child_id in children {
@@ -306,8 +393,7 @@ impl BaseDocument {
                 overflow = overflow.union(child_rect_in_self);
             }
         }
-        let hoisted_children =
-            std::mem::take(&mut *self.nodes[node_id].hoisted_children.borrow_mut());
+        let hoisted_children = self.nodes[node_id].take_hoisted_children();
         for &child_id in &hoisted_children {
             if !self.nodes.contains_key(child_id) {
                 continue;
@@ -315,7 +401,7 @@ impl BaseDocument {
             let child_rect_in_self = self.resolve_transforms(child_id);
             overflow = overflow.union(child_rect_in_self);
         }
-        *self.nodes[node_id].hoisted_children.borrow_mut() = hoisted_children;
+        self.nodes[node_id].set_hoisted_children(hoisted_children);
         for pseudo in [self.nodes[node_id].before(), self.nodes[node_id].after()] {
             let Some(pseudo) = pseudo else { continue };
             if self.nodes[pseudo].is_out_of_flow() {
@@ -338,7 +424,7 @@ impl BaseDocument {
             let reach = self.nodes[node_id].inline_hit_reach();
             self.nodes[node_id].layout_data_mut().inline_hit_reach = reach;
         }
-        *self.nodes[node_id].layout_children.get_mut() = layout_children;
+        self.nodes[node_id].set_layout_children(layout_children);
 
         let scaled_x = f64::from(self.nodes[node_id].final_layout().location.x) * scale;
         let scaled_y = f64::from(self.nodes[node_id].final_layout().location.y) * scale;
@@ -358,29 +444,45 @@ impl BaseDocument {
     }
 
     fn update_container_sizes(&mut self) -> bool {
-        let changed: Vec<_> = self
-            .nodes
-            .iter()
-            .filter_map(|(id, node)| {
-                let element = node.element_data()?;
-                let is_container = node
-                    .primary_styles()
-                    .is_some_and(|style| !style.get_box().container_type.is_normal());
-                let size = is_container.then(|| {
-                    let layout = node.final_layout();
-                    taffy::Size {
-                        width: (layout.content_box_width() - layout.scrollbar_size.width).max(0.0),
-                        height: (layout.content_box_height() - layout.scrollbar_size.height)
-                            .max(0.0),
-                    }
-                });
-                (element.container_size != size).then_some((id, size))
-            })
-            .collect();
+        if self.container_nodes.is_empty() {
+            return false;
+        }
+        let mut changed = Vec::new();
+        let mut stale = Vec::new();
+        for &id in &self.container_nodes {
+            let Some(node) = self.nodes.get(id) else {
+                stale.push(id);
+                continue;
+            };
+            let Some(element) = node.element_data() else {
+                stale.push(id);
+                continue;
+            };
+            let is_container = node.primary_styles().is_some_and(|style| {
+                let box_style = style.get_box();
+                !box_style.display.is_none() && !box_style.container_type.is_normal()
+            });
+            let size = is_container.then(|| {
+                let layout = node.final_layout();
+                taffy::Size {
+                    width: (layout.content_box_width() - layout.scrollbar_size.width).max(0.0),
+                    height: (layout.content_box_height() - layout.scrollbar_size.height).max(0.0),
+                }
+            });
+            if element.container_size() != size {
+                changed.push((id, size));
+            }
+            if !is_container && size.is_none() {
+                stale.push(id);
+            }
+        }
+        for id in stale {
+            self.container_nodes.remove(&id);
+        }
         for (id, size) in &changed {
             let node = &mut self.nodes[*id];
             if let Some(element) = node.element_data_mut() {
-                element.container_size = *size;
+                element.set_container_size(*size);
             }
             node.set_restyle_hint(RestyleHint::RESTYLE_DESCENDANTS);
         }
@@ -398,10 +500,10 @@ impl BaseDocument {
             if !node.flags.contains(NodeFlags::IS_IN_DOCUMENT) {
                 continue;
             }
-            let Some(children) = node.layout_children.borrow().clone() else {
+            let Some(children) = node.layout_children() else {
                 continue;
             };
-            for child_id in children {
+            for &child_id in children {
                 let Some(child) = self.nodes.get(child_id) else {
                     panic!("layout child {child_id:?} of {parent_id:?} is not in the slab");
                 };

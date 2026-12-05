@@ -300,7 +300,7 @@ fn external_page_timings() {
     let hoisted: usize = doc
         .tree()
         .iter()
-        .filter_map(|(_, node)| node.stacking_context.as_ref().map(|sc| sc.children.len()))
+        .filter_map(|(_, node)| node.stacking_context().map(|sc| sc.children.len()))
         .sum();
     print_line(&format!("nodes: {nodes}, hoisted SC entries: {hoisted}"));
 

@@ -112,7 +112,7 @@ fn disclosure_info(
     decorate: bool,
 ) -> Option<DisclosureInfo> {
     let node = root_node?;
-    let list = node.element_data()?.list_item_data.as_deref()?;
+    let list = node.element_data()?.list_item_data()?;
     let Marker::Char(marker) = list.marker else {
         return None;
     };

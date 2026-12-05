@@ -114,9 +114,7 @@ fn assert_node_eq(
 fn layout_index(doc: &HtmlDocument, parent: NodeId, child: NodeId) -> usize {
     doc.get_node(parent)
         .unwrap()
-        .layout_children
-        .borrow()
-        .as_ref()
+        .layout_children()
         .and_then(|children| children.iter().position(|id| *id == child))
         .unwrap_or_else(|| usize::MAX - inline_index(doc, parent, child))
 }
@@ -176,13 +174,12 @@ type HoistedEntries = Vec<(Vec<usize>, i32)>;
 fn paint_tree_of(doc: &HtmlDocument, node_id: NodeId) -> (Vec<Vec<usize>>, Option<HoistedEntries>) {
     let node = doc.get_node(node_id).unwrap();
     let paint_children = node
-        .paint_children
-        .borrow()
-        .iter()
+        .paint_children()
+        .into_iter()
         .flatten()
         .map(|child| layout_path(doc, node_id, *child))
         .collect();
-    let hoisted = node.stacking_context.as_ref().map(|sc| {
+    let hoisted = node.stacking_context().map(|sc| {
         sc.children
             .iter()
             .map(|child| (layout_path(doc, node_id, child.node_id), child.z_index))
@@ -223,17 +220,13 @@ fn compare_layout_tree_inner(
     let inc_children = inc
         .get_node(inc_id)
         .unwrap()
-        .layout_children
-        .borrow()
-        .clone()
-        .unwrap_or_default();
+        .layout_children()
+        .unwrap_or(&[]);
     let non_children = non
         .get_node(non_id)
         .unwrap()
-        .layout_children
-        .borrow()
-        .clone()
-        .unwrap_or_default();
+        .layout_children()
+        .unwrap_or(&[]);
     assert_eq!(
         inc_children.len(),
         non_children.len(),
@@ -337,7 +330,7 @@ fn assert_no_damage(doc: &HtmlDocument, step: &str) {
         for child in &node.children {
             walk(doc, *child, step);
         }
-        if let Some(children) = node.layout_children.borrow().as_ref() {
+        if let Some(children) = node.layout_children() {
             for child in children {
                 walk(doc, *child, step);
             }

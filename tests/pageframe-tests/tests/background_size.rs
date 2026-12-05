@@ -35,7 +35,7 @@ fn pixel(background: &str, px_x: usize, px_y: usize) -> [u8; 3] {
             .collect();
         let node = doc.get_node_mut(box_id).unwrap();
         let el = node.element_data_mut().unwrap();
-        for layer in el.background_images.iter_mut().flatten() {
+        for layer in el.background_images_mut().iter_mut().flatten() {
             layer.status = pageframe_dom::node::Status::Ok;
             layer.image = ImageData::Raster(RasterImageData::new(200, 100, Arc::new(data.clone())));
         }

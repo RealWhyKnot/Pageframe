@@ -141,6 +141,46 @@ pub(crate) fn to_peniko_gradient(
     (painted, transform)
 }
 
+pub(crate) fn hash_peniko_gradient(
+    gradient: &peniko::Gradient,
+    hasher: &mut impl std::hash::Hasher,
+) {
+    use color::cache_key::BitHash as _;
+    use std::hash::Hash as _;
+    use std::mem::discriminant;
+
+    match gradient.kind {
+        peniko::GradientKind::Linear(pos) => {
+            0_u8.hash(hasher);
+            [pos.start.x, pos.start.y, pos.end.x, pos.end.y]
+                .map(f64::to_bits)
+                .hash(hasher);
+        }
+        peniko::GradientKind::Radial(pos) => {
+            1_u8.hash(hasher);
+            [
+                pos.start_center.x,
+                pos.start_center.y,
+                pos.end_center.x,
+                pos.end_center.y,
+            ]
+            .map(f64::to_bits)
+            .hash(hasher);
+            [pos.start_radius.to_bits(), pos.end_radius.to_bits()].hash(hasher);
+        }
+        peniko::GradientKind::Sweep(pos) => {
+            2_u8.hash(hasher);
+            [pos.center.x, pos.center.y].map(f64::to_bits).hash(hasher);
+            [pos.start_angle.to_bits(), pos.end_angle.to_bits()].hash(hasher);
+        }
+    }
+    discriminant(&gradient.extend).hash(hasher);
+    discriminant(&gradient.interpolation_cs).hash(hasher);
+    discriminant(&gradient.hue_direction).hash(hasher);
+    gradient.interpolation_alpha_space.hash(hasher);
+    gradient.stops.bit_hash(hasher);
+}
+
 fn densify(gradient: &mut peniko::Gradient) {
     if gradient.interpolation_cs == ColorSpaceTag::Srgb {
         return;

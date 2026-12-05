@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use std::mem;
 use std::ops::{Deref, DerefMut, Range};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use crate::layout::damage::ALL_DAMAGE;
 use crate::net::{ImageHandler, ResourceHandler, StylesheetHandler};
@@ -64,6 +65,12 @@ enum SpecialOp {
     UnloadCustomWidget(NodeId),
 }
 
+#[derive(Clone, Copy)]
+enum BulkParseState {
+    Off,
+    Active { dirty: bool },
+}
+
 pub struct DocumentMutator<'doc> {
     /// Document is public as an escape hatch, but users of this API should ideally avoid using it
     /// and prefer exposing additional functionality in `DocumentMutator`.
@@ -86,6 +93,10 @@ pub struct DocumentMutator<'doc> {
 
     /// Whether any mutation that affects rendered output has been performed
     mutations_occurred: bool,
+
+    /// Bulk initial-parse mode: suppresses per-node incremental restyle/invalidation walks
+    /// and marks the document root dirty once when exited or flushed.
+    bulk_parse: BulkParseState,
 
     /// The (latest) node which has been mounted in and had autofocus=true, if any
     #[cfg(feature = "autofocus")]
@@ -162,11 +173,55 @@ impl DocumentMutator<'_> {
             selects_changed: false,
             recompute_is_animating: false,
             mutations_occurred: false,
+            bulk_parse: BulkParseState::Off,
             #[cfg(feature = "autofocus")]
             node_to_autofocus: None,
             #[cfg(feature = "devtools")]
             devtools_records: Vec::new(),
         }
+    }
+
+    /// Enable or disable bulk initial-parse mode.
+    ///
+    /// While enabled, per-node incremental restyle/invalidation and ancestor dirty-marking
+    /// walks are skipped; disabling or flushing marks the document root dirty once cleanly.
+    pub fn set_bulk_parse(&mut self, enabled: bool) {
+        match (self.bulk_parse, enabled) {
+            (BulkParseState::Off, true) => {
+                self.bulk_parse = BulkParseState::Active { dirty: false };
+            }
+            (BulkParseState::Active { dirty }, false) => {
+                self.bulk_parse = BulkParseState::Off;
+                if dirty {
+                    self.finalize_bulk_parse();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[inline]
+    fn is_bulk_parse(&self) -> bool {
+        matches!(self.bulk_parse, BulkParseState::Active { .. })
+    }
+
+    #[inline]
+    fn mark_bulk_parse_dirty(&mut self) {
+        if let BulkParseState::Active { dirty } = &mut self.bulk_parse {
+            *dirty = true;
+        }
+    }
+
+    fn finalize_bulk_parse(&mut self) {
+        let doc_node_id = self.doc.root_node_id;
+        self.doc.nodes[doc_node_id].set_dirty_descendants();
+        self.doc.nodes[doc_node_id].insert_damage(ALL_DAMAGE);
+        if let Some(root_el_id) = self.doc.try_root_element().map(|node| node.id) {
+            self.doc.nodes[root_el_id].set_dirty_descendants();
+            self.doc.nodes[root_el_id].insert_damage(ALL_DAMAGE);
+        }
+        self.doc.generated_content_dirty = true;
+        self.doc.resolve_dirty = true;
     }
 
     // Query methods
@@ -270,7 +325,7 @@ impl DocumentMutator<'_> {
             .get_node_mut(template_id)
             .and_then(|node| node.element_data_mut())
         {
-            element.template_contents = Some(contents_id);
+            element.set_template_contents(Some(contents_id));
         }
         contents_id
     }
@@ -281,7 +336,7 @@ impl DocumentMutator<'_> {
         self.doc
             .get_node(template_id)
             .and_then(|node| node.element_data())
-            .and_then(|element| element.template_contents)
+            .and_then(ElementData::template_contents)
     }
 
     // Node mutation methods
@@ -289,6 +344,7 @@ impl DocumentMutator<'_> {
     /// Set the text of a text or comment node
     pub fn set_node_text(&mut self, node_id: NodeId, value: &str) {
         let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
+        let bulk = self.is_bulk_parse();
         let node = &mut self.doc.nodes[node_id];
 
         let text = match node.data {
@@ -315,27 +371,29 @@ impl DocumentMutator<'_> {
             self.mutations_occurred |= node_is_in_document;
             text.content.clear();
             text.content.push_str(value);
-            node.insert_damage(ALL_DAMAGE);
+            let parent_id = node.parent;
+            if bulk {
+                self.mark_bulk_parse_dirty();
+            } else {
+                node.insert_damage(ALL_DAMAGE);
+                // Mark ancestors dirty so the style traversal visits this subtree.
+                // Without this, the traversal may skip nodes with pending damage.
+                node.mark_ancestors_dirty();
+                // Also insert damage on the parent element, since text content changes
+                // affect the parent's layout (text may wrap differently, change size, etc.)
+                if let Some(parent_id) = parent_id {
+                    self.doc.nodes[parent_id].insert_damage(ALL_DAMAGE);
+                }
+            }
             if node_is_in_document {
                 devtools!(
                     self,
                     MutationRecord::CharacterDataChanged(CharacterDataChanged { node_id })
                 );
             }
-            // Mark ancestors dirty so the style traversal visits this subtree.
-            // Without this, the traversal may skip nodes with pending damage.
-            node.mark_ancestors_dirty();
-            let parent_id = node.parent;
-
-            // Also insert damage on the parent element, since text content changes
-            // affect the parent's layout (text may wrap differently, change size, etc.)
-            if let Some(parent_id) = parent_id {
-                let parent = &mut self.doc.nodes[parent_id];
-                parent.insert_damage(ALL_DAMAGE);
-            }
 
             self.maybe_record_node(parent_id);
-            if node_is_in_document {
+            if node_is_in_document && !self.is_bulk_parse() {
                 self.restyle_auto_direction_ancestors(parent_id);
             }
         }
@@ -347,9 +405,12 @@ impl DocumentMutator<'_> {
         text: &str,
     ) -> Result<(), AppendTextErr> {
         let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
+        let bulk = self.is_bulk_parse();
         let node = &mut self.doc.nodes[node_id];
-        node.insert_damage(ALL_DAMAGE);
-        node.mark_ancestors_dirty();
+        if !bulk {
+            node.insert_damage(ALL_DAMAGE);
+            node.mark_ancestors_dirty();
+        }
         let parent_id = node.parent;
         match node.text_data_mut() {
             Some(data) => {
@@ -361,11 +422,15 @@ impl DocumentMutator<'_> {
                         MutationRecord::CharacterDataChanged(CharacterDataChanged { node_id })
                     );
                 }
-                if let Some(parent_id) = parent_id {
-                    self.doc.nodes[parent_id].insert_damage(ALL_DAMAGE);
-                }
-                if node_is_in_document {
-                    self.restyle_auto_direction_ancestors(parent_id);
+                if bulk {
+                    self.mark_bulk_parse_dirty();
+                } else {
+                    if let Some(parent_id) = parent_id {
+                        self.doc.nodes[parent_id].insert_damage(ALL_DAMAGE);
+                    }
+                    if node_is_in_document {
+                        self.restyle_auto_direction_ancestors(parent_id);
+                    }
                 }
                 Ok(())
             }
@@ -374,8 +439,11 @@ impl DocumentMutator<'_> {
     }
 
     pub fn add_attrs_if_missing(&mut self, node_id: NodeId, attrs: Vec<Attribute>) {
+        let bulk = self.is_bulk_parse();
         let node = &mut self.doc.nodes[node_id];
-        node.insert_damage(ALL_DAMAGE);
+        if !bulk {
+            node.insert_damage(ALL_DAMAGE);
+        }
         let element_data = node.element_data_mut().expect("Not an element");
 
         let existing_names = element_data
@@ -402,13 +470,26 @@ impl DocumentMutator<'_> {
             return;
         };
         let (unchanged, needs_restyle) = attribute_change_status(element, &name, value);
+        let bulk = self.is_bulk_parse();
 
         if node_is_in_document && needs_restyle {
-            self.doc.snapshot_node(node_id, &name.local);
-            self.restyle_for_attribute_change(node_id, &name.local);
-            if !unchanged {
-                self.doc
-                    .restyle_siblings_for_nth_of_attr(node_id, &name.local, Some(value));
+            if bulk {
+                self.mark_bulk_parse_dirty();
+            } else {
+                self.doc.snapshot_node(node_id, &name.local);
+                self.restyle_for_attribute_change(node_id, &name.local);
+                if !unchanged {
+                    self.doc
+                        .restyle_siblings_for_nth_of_attr(node_id, &name.local, Some(value));
+                }
+            }
+            if !unchanged
+                && matches!(
+                    name.local,
+                    local_name!("start") | local_name!("reversed") | local_name!("lang")
+                )
+            {
+                self.doc.generated_content_dirty = true;
             }
         }
 
@@ -469,7 +550,9 @@ impl DocumentMutator<'_> {
         if *attr == local_name!("style") {
             if !unchanged {
                 element.flush_style_attribute(&self.doc.guard, &self.doc.url.url_extra_data());
-                node.set_restyle_hint(RestyleHint::RESTYLE_STYLE_ATTRIBUTE);
+                if !bulk {
+                    node.set_restyle_hint(RestyleHint::RESTYLE_STYLE_ATTRIBUTE);
+                }
             }
             return;
         }
@@ -563,10 +646,20 @@ impl DocumentMutator<'_> {
         }
         let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
         if node_is_in_document {
-            self.doc.snapshot_node(node_id, &name.local);
-            self.restyle_for_attribute_change(node_id, &name.local);
-            self.doc
-                .restyle_siblings_for_nth_of_attr(node_id, &name.local, None);
+            if self.is_bulk_parse() {
+                self.mark_bulk_parse_dirty();
+            } else {
+                self.doc.snapshot_node(node_id, &name.local);
+                self.restyle_for_attribute_change(node_id, &name.local);
+                self.doc
+                    .restyle_siblings_for_nth_of_attr(node_id, &name.local, None);
+            }
+            if matches!(
+                name.local,
+                local_name!("start") | local_name!("reversed") | local_name!("lang")
+            ) {
+                self.doc.generated_content_dirty = true;
+            }
         }
 
         if name.local == local_name!("id")
@@ -645,6 +738,7 @@ impl DocumentMutator<'_> {
         attr: &LocalName,
         node_is_in_document: bool,
     ) {
+        let bulk = self.is_bulk_parse();
         let node = &mut self.doc.nodes[node_id];
         let Some(element) = node.element_data_mut() else {
             return;
@@ -658,7 +752,9 @@ impl DocumentMutator<'_> {
 
         if *attr == local_name!("style") {
             element.flush_style_attribute(&self.doc.guard, &self.doc.url.url_extra_data());
-            node.set_restyle_hint(RestyleHint::RESTYLE_STYLE_ATTRIBUTE);
+            if !bulk {
+                node.set_restyle_hint(RestyleHint::RESTYLE_STYLE_ATTRIBUTE);
+            }
         } else if (tag, attr) == tag_and_attr!("input", "checked") {
             element.set_checkbox_input_checked(false);
         } else if (tag, attr) == tag_and_attr!("select", "multiple")
@@ -674,6 +770,9 @@ impl DocumentMutator<'_> {
             node.clear_layout_cache();
             node.insert_damage(ALL_DAMAGE);
         } else if (tag, attr) == tag_and_attr!("canvas", "src") {
+            if matches!(element.special_data, SpecialElementData::Canvas(_)) {
+                element.special_data = SpecialElementData::None;
+            }
             self.recompute_is_animating = true;
         } else if (tag, attr) == tag_and_attr!("link", "href") {
             self.unload_stylesheet(node_id);
@@ -723,32 +822,57 @@ impl DocumentMutator<'_> {
 
     /// Remove the node from it's parent but don't drop it
     pub fn remove_node(&mut self, node_id: NodeId) {
+        let bulk = self.is_bulk_parse();
         let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
-        self.doc
-            .invalidate_relative_selectors_for_mutation(node_id, DomMutationOperation::Remove);
+        if !bulk {
+            self.doc
+                .invalidate_relative_selectors_for_mutation(node_id, DomMutationOperation::Remove);
+        }
         // Process the subtree *before* severing the parent link so that
         // interaction state referencing removed nodes can retarget to the
         // nearest surviving ancestor.
         self.process_removed_subtree(node_id);
 
-        let node = &mut self.doc.nodes[node_id];
+        let parent_id = self.doc.nodes[node_id].parent;
 
         // Update child_idx values
-        if let Some(parent_id) = node.parent.take() {
+        if let Some(parent_id) = parent_id {
+            let index = self.doc.nodes[parent_id].index_of_child(node_id);
+            let node = &mut self.doc.nodes[node_id];
+            node.parent = None;
+            node.sibling_index.store(u32::MAX, Ordering::Relaxed);
             self.queue_disabled_refresh(node_id, parent_id);
             self.mutations_occurred |= node_is_in_document;
-            let parent = &mut self.doc.nodes[parent_id];
-            parent.insert_damage(ALL_DAMAGE);
-            let index = parent.index_of_child(node_id).unwrap_or(0);
-            parent.children.retain(|id| *id != node_id);
             if node_is_in_document {
+                self.doc.generated_content_dirty = true;
+            }
+            let parent = &mut self.doc.nodes[parent_id];
+            if !bulk {
+                parent.insert_damage(ALL_DAMAGE);
+            }
+            let index = index.unwrap_or(0);
+            if parent.children.get(index) == Some(&node_id) {
+                parent.children.remove(index);
+            } else {
+                parent.children.retain(|id| *id != node_id);
+            }
+            self.doc.nodes.sync_sibling_indices(parent_id, index);
+            if bulk {
+                self.mark_bulk_parse_dirty();
+            } else if node_is_in_document {
                 self.restyle_for_child_list_change(parent_id, index..index);
+            }
+            if node_is_in_document {
                 devtools!(
                     self,
                     MutationRecord::NodeRemoved(NodeRemoved { parent_id, node_id })
                 );
             }
             self.maybe_record_node(parent_id);
+        } else {
+            self.doc.nodes[node_id]
+                .sibling_index
+                .store(u32::MAX, Ordering::Relaxed);
         }
     }
 
@@ -763,9 +887,12 @@ impl DocumentMutator<'_> {
         node_id: NodeId,
         on_drop: &mut dyn FnMut(NodeId),
     ) -> Option<Node> {
+        let bulk = self.is_bulk_parse();
         let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
-        self.doc
-            .invalidate_relative_selectors_for_mutation(node_id, DomMutationOperation::Remove);
+        if !bulk {
+            self.doc
+                .invalidate_relative_selectors_for_mutation(node_id, DomMutationOperation::Remove);
+        }
         self.process_removed_subtree(node_id);
 
         let node = self.doc.drop_node_ignoring_parent_with(node_id, on_drop);
@@ -785,13 +912,33 @@ impl DocumentMutator<'_> {
                 self.disabled_roots.push(parent_id);
             }
             let parent = &mut self.doc.nodes[parent_id];
-            parent.insert_damage(ALL_DAMAGE);
+            if !bulk {
+                parent.insert_damage(ALL_DAMAGE);
+            }
             let parent_is_in_doc = parent.flags.is_in_document();
-            let index = parent.index_of_child(node_id).unwrap_or(0);
-            parent.children.retain(|id| *id != node_id);
+            let cached_index = node
+                .as_ref()
+                .map(|dropped| dropped.sibling_index.load(Ordering::Relaxed))
+                .filter(|&idx| idx != u32::MAX)
+                .and_then(|idx| usize::try_from(idx).ok())
+                .filter(|&idx| parent.children.get(idx) == Some(&node_id));
+            let index = cached_index
+                .or_else(|| parent.index_of_child(node_id))
+                .unwrap_or(0);
+            if parent.children.get(index) == Some(&node_id) {
+                parent.children.remove(index);
+            } else {
+                parent.children.retain(|id| *id != node_id);
+            }
+            self.doc.nodes.sync_sibling_indices(parent_id, index);
 
-            if parent_is_in_doc {
+            if bulk {
+                self.mark_bulk_parse_dirty();
+            } else if parent_is_in_doc {
                 self.restyle_for_child_list_change(parent_id, index..index);
+            }
+            if parent_is_in_doc {
+                self.doc.generated_content_dirty = true;
                 devtools!(
                     self,
                     MutationRecord::NodeRemoved(NodeRemoved { parent_id, node_id })
@@ -805,17 +952,30 @@ impl DocumentMutator<'_> {
     }
 
     pub fn remove_and_drop_all_children(&mut self, node_id: NodeId) {
-        for child_id in self.doc.nodes[node_id].children.clone() {
-            self.doc
-                .invalidate_relative_selectors_for_mutation(child_id, DomMutationOperation::Remove);
+        let bulk = self.is_bulk_parse();
+        if !bulk {
+            for child_id in self.doc.nodes[node_id].children.clone() {
+                self.doc.invalidate_relative_selectors_for_mutation(
+                    child_id,
+                    DomMutationOperation::Remove,
+                );
+            }
         }
         let parent = &mut self.doc.nodes[node_id];
         let parent_is_in_doc = parent.flags.is_in_document();
         let children = mem::take(&mut parent.children);
+        if !bulk && !children.is_empty() {
+            parent.insert_damage(ALL_DAMAGE);
+        }
         self.mutations_occurred |= parent_is_in_doc && !children.is_empty();
 
-        if parent_is_in_doc {
+        if bulk {
+            self.mark_bulk_parse_dirty();
+        } else if parent_is_in_doc {
             self.restyle_for_child_list_change(node_id, 0..0);
+        }
+        if parent_is_in_doc && !children.is_empty() {
+            self.doc.generated_content_dirty = true;
         }
 
         for child_id in children {
@@ -1036,49 +1196,55 @@ impl DocumentMutator<'_> {
         });
     }
 
-    fn add_children_to_parent(
+    fn detach_children_before_insert(
         &mut self,
-        parent_id: NodeId,
         child_ids: &[NodeId],
-        insert_children_fn: &dyn Fn(&mut Node, &[NodeId]) -> usize,
-    ) {
-        let new_parent_is_in_document = self.doc.nodes[parent_id].flags.is_in_document();
-        self.mutations_occurred |= new_parent_is_in_document && !child_ids.is_empty();
-
-        // If one of the moved subtrees contains the focused node, the ancestors it is
-        // detached from stop matching :focus-within. Record them while the parent links
-        // are still intact; the state is transferred after the children are reattached.
+        bulk: bool,
+    ) -> Option<Vec<NodeId>> {
         let mut focus_within_old_chain: Option<Vec<NodeId>> = None;
-
-        // Detach the children from their old parents *before* inserting them into
-        // the new parent (matching DOM `insertBefore` semantics). If a child is
-        // being moved within the same parent then detaching it after insertion
-        // would remove both the old and the newly-inserted entries from the
-        // parent's child list, and anchor indices would be computed against a
-        // child list that still contains the moved nodes.
         for child_id in child_ids.iter().copied() {
             let child = &self.doc.nodes[child_id];
             if child.contains_focus() {
                 focus_within_old_chain = Some(self.doc.maybe_node_element_ancestors(child.parent));
             }
-
-            self.doc
-                .invalidate_relative_selectors_for_mutation(child_id, DomMutationOperation::Remove);
-            let child = &mut self.doc.nodes[child_id];
+            if !bulk {
+                self.doc.invalidate_relative_selectors_for_mutation(
+                    child_id,
+                    DomMutationOperation::Remove,
+                );
+            }
+            let child = &self.doc.nodes[child_id];
             let child_was_in_doc = child.flags.is_in_document();
+            let old_parent_id = child.parent;
             self.mutations_occurred |= child_was_in_doc;
-            let Some(old_parent_id) = child.parent.take() else {
+            let Some(old_parent_id) = old_parent_id else {
+                self.doc.nodes[child_id]
+                    .sibling_index
+                    .store(u32::MAX, Ordering::Relaxed);
                 continue;
             };
+            let index = self.doc.nodes[old_parent_id].index_of_child(child_id);
+            let child = &mut self.doc.nodes[child_id];
+            child.parent = None;
+            child.sibling_index.store(u32::MAX, Ordering::Relaxed);
             self.queue_disabled_refresh(child_id, old_parent_id);
 
             let old_parent = &mut self.doc.nodes[old_parent_id];
-            old_parent.insert_damage(ALL_DAMAGE);
-            let index = old_parent.index_of_child(child_id).unwrap_or(0);
-            old_parent.children.retain(|id| *id != child_id);
+            if !bulk {
+                old_parent.insert_damage(ALL_DAMAGE);
+            }
+            let index = index.unwrap_or(0);
+            if old_parent.children.get(index) == Some(&child_id) {
+                old_parent.children.remove(index);
+            } else {
+                old_parent.children.retain(|id| *id != child_id);
+            }
+            self.doc.nodes.sync_sibling_indices(old_parent_id, index);
 
             if child_was_in_doc {
-                self.restyle_for_child_list_change(old_parent_id, index..index);
+                if !bulk {
+                    self.restyle_for_child_list_change(old_parent_id, index..index);
+                }
                 devtools!(
                     self,
                     MutationRecord::NodeRemoved(NodeRemoved {
@@ -1090,12 +1256,34 @@ impl DocumentMutator<'_> {
 
             self.maybe_record_node(old_parent_id);
         }
+        focus_within_old_chain
+    }
+
+    fn add_children_to_parent(
+        &mut self,
+        parent_id: NodeId,
+        child_ids: &[NodeId],
+        insert_children_fn: &dyn Fn(&mut Node, &[NodeId]) -> usize,
+    ) {
+        let bulk = self.is_bulk_parse();
+        let new_parent_is_in_document = self.doc.nodes[parent_id].flags.is_in_document();
+        self.mutations_occurred |= new_parent_is_in_document && !child_ids.is_empty();
+        if new_parent_is_in_document && !child_ids.is_empty() {
+            self.doc.generated_content_dirty = true;
+        }
+
+        let focus_within_old_chain = self.detach_children_before_insert(child_ids, bulk);
 
         let new_parent = &mut self.doc.nodes[parent_id];
-        new_parent.insert_damage(ALL_DAMAGE);
+        if !bulk {
+            new_parent.insert_damage(ALL_DAMAGE);
+        }
         let index = insert_children_fn(new_parent, child_ids);
+        self.doc.nodes.sync_sibling_indices(parent_id, index);
 
-        if new_parent_is_in_document {
+        if bulk {
+            self.mark_bulk_parse_dirty();
+        } else if new_parent_is_in_document {
             self.restyle_for_child_list_change(parent_id, index..index + child_ids.len());
         }
 
@@ -1104,7 +1292,7 @@ impl DocumentMutator<'_> {
             let child_was_in_doc = child.flags.is_in_document();
             child.parent = Some(parent_id);
             // A moved or re-attached subtree keeps its styles, but everything above it changed.
-            if new_parent_is_in_document && child.primary_styles().is_some() {
+            if !bulk && new_parent_is_in_document && child.primary_styles().is_some() {
                 child.set_restyle_hint(RestyleHint::restyle_subtree());
             }
             self.queue_disabled_refresh(child_id, parent_id);
@@ -1125,7 +1313,7 @@ impl DocumentMutator<'_> {
             } else if !new_parent_is_in_document && child_was_in_doc {
                 self.process_removed_subtree(child_id);
             }
-            if new_parent_is_in_document {
+            if !bulk && new_parent_is_in_document {
                 self.doc.invalidate_relative_selectors_for_mutation(
                     child_id,
                     DomMutationOperation::Insert,
@@ -1318,6 +1506,15 @@ impl DocumentMutator<'_> {
 
 impl DocumentMutator<'_> {
     pub fn flush(&mut self) {
+        if let BulkParseState::Active { dirty } = &mut self.bulk_parse
+            && *dirty
+        {
+            *dirty = false;
+            self.finalize_bulk_parse();
+        }
+        if self.mutations_occurred {
+            self.doc.resolve_dirty = true;
+        }
         for root in mem::take(&mut self.disabled_roots) {
             if self.doc.get_node(root).is_some() {
                 self.doc.refresh_disabled(root);
@@ -1412,10 +1609,13 @@ impl DocumentMutator<'_> {
     }
 
     fn process_added_subtree(&mut self, node_id: NodeId) {
+        let bulk = self.is_bulk_parse();
         self.doc.iter_subtree_mut(node_id, |node_id, doc| {
             let node = &mut doc.nodes[node_id];
             node.flags.set(NodeFlags::IS_IN_DOCUMENT, true);
-            node.insert_damage(ALL_DAMAGE);
+            if !bulk {
+                node.insert_damage(ALL_DAMAGE);
+            }
 
             // If the node has an "id" attribute, store it in the ID map.
             if let Some(id_attr) = node.attr(local_name!("id")).map(ToString::to_string) {
@@ -1787,16 +1987,20 @@ impl DocumentMutator<'_> {
 
     fn load_custom_paint_src(&mut self, target_id: NodeId) {
         let node = &mut self.doc.nodes[target_id];
-        if let Some(raw_src) = node.attr(local_name!("src"))
-            && let Ok(custom_paint_source_id) = raw_src.parse::<u64>()
-        {
+        let custom_paint_source_id = node
+            .attr(local_name!("src"))
+            .and_then(|raw_src| raw_src.parse::<u64>().ok());
+        let element = node
+            .element_data_mut()
+            .expect("canvas node must be an element");
+        if let Some(custom_paint_source_id) = custom_paint_source_id {
             self.recompute_is_animating = true;
-            let canvas_data = SpecialElementData::Canvas(CanvasData {
+            element.special_data = SpecialElementData::Canvas(CanvasData {
                 custom_paint_source_id,
             });
-            node.element_data_mut()
-                .expect("canvas node must be an element")
-                .special_data = canvas_data;
+        } else if matches!(element.special_data, SpecialElementData::Canvas(_)) {
+            self.recompute_is_animating = true;
+            element.special_data = SpecialElementData::None;
         }
     }
 

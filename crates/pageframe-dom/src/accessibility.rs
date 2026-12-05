@@ -8,6 +8,8 @@ use stylo_taffy::CopyStyleGetters;
 
 impl BaseDocument {
     pub fn build_accessibility_tree(&self) -> TreeUpdate {
+        self.accessibility_dirty
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         let mut nodes = std::collections::HashMap::new();
         let mut window = AccessKitNode::new(Role::Window);
         let mut hidden_nodes = std::collections::HashSet::new();

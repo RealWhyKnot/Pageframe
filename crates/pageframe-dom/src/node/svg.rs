@@ -1,6 +1,9 @@
 //! SVG image data and CSS intrinsic sizing for SVG.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_SVG_ID: AtomicU64 = AtomicU64::new(1);
 
 use num_traits::ToPrimitive;
 use usvg::roxmltree;
@@ -84,6 +87,8 @@ impl SvgIntrinsicDimensions {
 /// attributes, which are captured at parse time.
 #[derive(Debug, Clone)]
 pub struct SvgImageData {
+    /// Monotonic identifier distinguishing distinct parsed SVG trees across allocations.
+    pub id: u64,
     /// The parsed SVG tree.
     pub tree: Arc<usvg::Tree>,
     /// The dimensions declared on the root `<svg>` element.
@@ -116,6 +121,7 @@ impl SvgImageData {
             .map_err(usvg::Error::ParsingFailed)?;
         let tree = usvg::Tree::from_xmltree(&doc, options)?;
         Ok(Self {
+            id: NEXT_SVG_ID.fetch_add(1, Ordering::Relaxed),
             tree: Arc::new(tree),
             intrinsic_dimensions: SvgIntrinsicDimensions::from_xmltree(&doc),
         })

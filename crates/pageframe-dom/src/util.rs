@@ -44,39 +44,37 @@ pub fn decode_font_bytes(bytes: &[u8]) -> Cow<'_, [u8]> {
 
 use parley::fontique::GenericFamily;
 #[cfg(feature = "svg")]
-use std::sync::Arc;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 #[cfg(feature = "svg")]
 use usvg::fontdb;
 
-static GENERIC_FAMILY_NAMES: LazyLock<Vec<(GenericFamily, String)>> = LazyLock::new(|| {
-    use parley::fontique::{Collection, CollectionOptions};
-
-    let mut collection = Collection::new(CollectionOptions {
-        shared: false,
-        system_fonts: cfg!(all(feature = "system-fonts", not(target_arch = "wasm32"))),
-    });
-    [
-        GenericFamily::Serif,
-        GenericFamily::SansSerif,
-        GenericFamily::Monospace,
-        GenericFamily::Cursive,
-        GenericFamily::Fantasy,
-        GenericFamily::SystemUi,
-    ]
-    .into_iter()
-    .filter_map(|generic| {
-        let first = collection.generic_families(generic).next()?;
-        Some((generic, collection.family_name(first)?.to_owned()))
-    })
-    .collect()
-});
-
 pub(crate) fn generic_family_name(generic: GenericFamily) -> Option<&'static str> {
-    GENERIC_FAMILY_NAMES
+    crate::document::shared_generic_family_names()
         .iter()
         .find(|(candidate, _)| *candidate == generic)
         .map(|(_, name)| name.as_str())
+}
+
+#[cfg(feature = "svg")]
+static EMPTY_FONT_DB: LazyLock<Arc<fontdb::Database>> =
+    LazyLock::new(|| Arc::new(fontdb::Database::new()));
+
+#[cfg(feature = "svg")]
+fn contains_ascii_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle))
+}
+
+#[cfg(feature = "svg")]
+fn svg_may_contain_text(source: &[u8]) -> bool {
+    source.starts_with(&[0x1f, 0x8b])
+        || source.starts_with(&[0xff, 0xfe])
+        || source.starts_with(&[0xfe, 0xff])
+        || contains_ascii_ignore_case(source, b"<text")
+        || contains_ascii_ignore_case(source, b":text")
+        || contains_ascii_ignore_case(source, b"textpath")
+        || contains_ascii_ignore_case(source, b"data:image/svg")
 }
 
 #[cfg(feature = "svg")]
@@ -224,8 +222,13 @@ fn write_tree(out: &mut impl std::io::Write, indent: usize, node: &Node) {
 /// Parse an SVG image.
 #[cfg(feature = "svg")]
 pub(crate) fn parse_svg_image(source: &[u8]) -> Result<crate::node::SvgImageData, usvg::Error> {
+    let fontdb = if svg_may_contain_text(source) {
+        Arc::clone(&*FONT_DB)
+    } else {
+        Arc::clone(&*EMPTY_FONT_DB)
+    };
     let options = usvg::Options {
-        fontdb: Arc::clone(&*FONT_DB),
+        fontdb,
         ..Default::default()
     };
     crate::node::SvgImageData::from_data(source, &options)
@@ -307,6 +310,31 @@ mod svg_tests {
         let svg = parse_svg_image(src).unwrap();
         assert_eq!(svg.intrinsic_width(), None);
         assert_eq!(svg.intrinsic_height(), None);
+    }
+
+    #[test]
+    fn svg_text_detection_skips_plain_vector_icons() {
+        assert!(!super::svg_may_contain_text(
+            br#"<svg viewBox="0 0 24 24"><path d="M0 0h24v24H0z"/></svg>"#
+        ));
+        assert!(super::svg_may_contain_text(
+            br#"<svg><text x="0" y="10">hi</text></svg>"#
+        ));
+        assert!(super::svg_may_contain_text(
+            br#"<SVG><TEXT x="0" y="10">hi</TEXT></SVG>"#
+        ));
+        assert!(super::svg_may_contain_text(
+            br##"<svg><textPath href="#p">hi</textPath></svg>"##
+        ));
+        assert!(super::svg_may_contain_text(
+            br#"<svg xmlns:s="http://www.w3.org/2000/svg"><s:text>hi</s:text></svg>"#
+        ));
+        assert!(super::svg_may_contain_text(&[0x1f, 0x8b, 0x08, 0x00]));
+        assert!(super::svg_may_contain_text(&[0xff, 0xfe, b'<', 0x00]));
+        assert!(super::svg_may_contain_text(&[0xfe, 0xff, 0x00, b'<']));
+        assert!(super::svg_may_contain_text(
+            br#"<svg><image href="DATA:IMAGE/SVG+XML;base64,PHN2Zz48L3N2Zz4="/></svg>"#
+        ));
     }
 }
 

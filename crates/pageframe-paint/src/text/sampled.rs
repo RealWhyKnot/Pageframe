@@ -94,6 +94,10 @@ impl SampledFrame {
 }
 
 impl SampledCache {
+    pub(super) fn len(&self) -> usize {
+        self.paths.len()
+    }
+
     pub(super) fn outlines(
         &mut self,
         frame: SampledFrame,

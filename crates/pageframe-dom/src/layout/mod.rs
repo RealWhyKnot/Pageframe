@@ -9,7 +9,6 @@ use crate::node::{
 };
 use crate::{document::BaseDocument, dom_node_id, node::Node, taffy_node_id};
 use markup5ever::{LocalName, local_name};
-use std::cell::Ref;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 use style::Atom;
@@ -267,7 +266,7 @@ impl LayoutPassState<'_> {
         if let Some(inline_layout) = element.inline_layout_data.as_mut() {
             inline_layout.content_box_subpixel_offset = offset;
         }
-        if let Some(list_item) = element.list_item_data.as_mut() {
+        if let Some(list_item) = element.list_item_data_mut() {
             list_item.content_box_subpixel_offset = offset;
         }
         if let Some(text_input) = element.text_input_data_mut() {
@@ -343,9 +342,7 @@ impl LayoutPassState<'_> {
         }
         let node = &self.nodes[dom_node_id(node_id)];
         let has_children = node
-            .layout_children
-            .borrow()
-            .as_ref()
+            .layout_children()
             .is_some_and(|children| !children.is_empty());
         if has_children || node.flags.is_inline_root() {
             return None;
@@ -358,7 +355,7 @@ impl LayoutPassState<'_> {
         if !is_unconstrained {
             return None;
         }
-        let list_item = node.element_data()?.list_item_data.as_deref()?;
+        let list_item = node.element_data()?.list_item_data()?;
         let ListItemLayoutPosition::Outside(layout) = &list_item.position else {
             return None;
         };
@@ -1115,33 +1112,24 @@ fn layout_replaced_element(
 
 impl TraversePartialTree for LayoutPassState<'_> {
     type ChildIter<'a>
-        = RefCellChildIter<'a>
+        = SliceChildIter<'a>
     where
         Self: 'a;
 
     fn child_ids(&self, node_id: NodeId) -> Self::ChildIter<'_> {
-        let layout_children = self.node_from_id(node_id).layout_children.borrow();
-        RefCellChildIter::new(Ref::map(layout_children, |children| {
-            children
-                .as_ref()
-                .map_or(&[][..], thin_vec::ThinVec::as_slice)
-        }))
+        SliceChildIter::new(self.node_from_id(node_id).layout_children().unwrap_or(&[]))
     }
 
     fn child_count(&self, node_id: NodeId) -> usize {
         self.node_from_id(node_id)
-            .layout_children
-            .borrow()
-            .as_ref()
-            .map_or(0, thin_vec::ThinVec::len)
+            .layout_children()
+            .map_or(0, <[crate::NodeId]>::len)
     }
 
     fn get_child_id(&self, node_id: NodeId, index: usize) -> NodeId {
         taffy_node_id(
             self.node_from_id(node_id)
-                .layout_children
-                .borrow()
-                .as_ref()
+                .layout_children()
                 .expect("get_child_id called on node without layout_children")[index],
         )
     }
@@ -1182,7 +1170,11 @@ impl LayoutPartialTree for LayoutPassState<'_> {
     }
 
     fn set_unrounded_layout(&mut self, node_id: NodeId, layout: &Layout) {
-        *self.node_from_id_mut(node_id).unrounded_layout_mut() = *layout;
+        let node = self.node_from_id_mut(node_id);
+        if node.display_constructed_as().is_none() && node.try_layout_data_mut().is_none() {
+            return;
+        }
+        *node.unrounded_layout_mut() = *layout;
     }
 
     fn resolve_calc_value(&self, calc_ptr: *const (), parent_size: f32) -> f32 {
@@ -1213,38 +1205,37 @@ impl LayoutContainingBlock for LayoutPassState<'_> {
 
     fn clear_hoisted_children(&mut self, node_id: NodeId) {
         let containing_block = dom_node_id(node_id);
-        let mut hoisted = self.node_from_id(node_id).hoisted_children.borrow_mut();
-        for &hoisted_id in hoisted.iter() {
+        let hoisted = self.node_from_id_mut(node_id).take_hoisted_children();
+        for hoisted_id in hoisted {
             // A box which has since been claimed by another containing block
             // must keep pointing at that one.
-            if let Some(node) = self.nodes.get(hoisted_id)
-                && node.oof_containing_block.get() == Some(containing_block)
+            if let Some(node) = self.nodes.get_mut(hoisted_id)
+                && node.oof_containing_block() == Some(containing_block)
             {
-                node.oof_containing_block.set(None);
+                node.set_oof_containing_block(None);
             }
         }
-        hoisted.clear();
     }
 
     fn add_hoisted_children(&mut self, node_id: NodeId, hoisted: &[NodeId]) {
+        if hoisted.is_empty() {
+            return;
+        }
         let containing_block = dom_node_id(node_id);
-        let node = self.node_from_id(node_id);
-        node.hoisted_children
-            .borrow_mut()
+        self.node_from_id_mut(node_id)
+            .hoisted_children_mut()
             .extend(hoisted.iter().copied().map(dom_node_id));
         for &hoisted_id in hoisted {
-            self.node_from_id(hoisted_id)
-                .oof_containing_block
-                .set(Some(containing_block));
+            self.node_from_id_mut(hoisted_id)
+                .set_oof_containing_block(Some(containing_block));
         }
     }
 
     fn get_detailed_layout_info(&self, node_id: NodeId) -> &DetailedLayoutInfo<Atom> {
-        self.node_from_id(node_id)
-            .element_data()
-            .map_or(&DetailedLayoutInfo::None, |element| {
-                &element.detailed_layout_info
-            })
+        self.node_from_id(node_id).element_data().map_or(
+            &DetailedLayoutInfo::None,
+            crate::ElementData::detailed_layout_info,
+        )
     }
 }
 
@@ -1357,7 +1348,8 @@ impl taffy::LayoutGridContainer for LayoutPassState<'_> {
     ) {
         let node = self.node_from_id_mut(node_id);
         if let Some(element) = node.element_data_mut() {
-            element.detailed_layout_info = DetailedLayoutInfo::Grid(Box::new(detailed_grid_info));
+            element
+                .set_detailed_layout_info(DetailedLayoutInfo::Grid(Box::new(detailed_grid_info)));
         }
     }
 }
@@ -1368,7 +1360,11 @@ impl RoundTree for LayoutPassState<'_> {
     }
 
     fn set_final_layout(&mut self, node_id: NodeId, layout: &Layout) {
-        *self.node_from_id_mut(node_id).final_layout_mut() = *layout;
+        let node = self.node_from_id_mut(node_id);
+        if node.display_constructed_as().is_none() && node.try_layout_data_mut().is_none() {
+            return;
+        }
+        *node.final_layout_mut() = *layout;
     }
 
     fn is_out_of_flow(&self, node_id: NodeId) -> bool {
@@ -1378,11 +1374,11 @@ impl RoundTree for LayoutPassState<'_> {
     }
 
     fn hoisted_child_count(&self, node_id: NodeId) -> usize {
-        self.node_from_id(node_id).hoisted_children.borrow().len()
+        self.node_from_id(node_id).hoisted_children().len()
     }
 
     fn get_hoisted_child_id(&self, node_id: NodeId, index: usize) -> NodeId {
-        taffy_node_id(self.node_from_id(node_id).hoisted_children.borrow()[index])
+        taffy_node_id(self.node_from_id(node_id).hoisted_children()[index])
     }
 }
 
@@ -1396,33 +1392,24 @@ impl TaffyDebugTree<'_> {
 
 impl TraversePartialTree for TaffyDebugTree<'_> {
     type ChildIter<'a>
-        = RefCellChildIter<'a>
+        = SliceChildIter<'a>
     where
         Self: 'a;
 
     fn child_ids(&self, node_id: NodeId) -> Self::ChildIter<'_> {
-        let layout_children = self.node_from_id(node_id).layout_children.borrow();
-        RefCellChildIter::new(Ref::map(layout_children, |children| {
-            children
-                .as_ref()
-                .map_or(&[][..], thin_vec::ThinVec::as_slice)
-        }))
+        SliceChildIter::new(self.node_from_id(node_id).layout_children().unwrap_or(&[]))
     }
 
     fn child_count(&self, node_id: NodeId) -> usize {
         self.node_from_id(node_id)
-            .layout_children
-            .borrow()
-            .as_ref()
-            .map_or(0, thin_vec::ThinVec::len)
+            .layout_children()
+            .map_or(0, <[crate::NodeId]>::len)
     }
 
     fn get_child_id(&self, node_id: NodeId, index: usize) -> NodeId {
         taffy_node_id(
             self.node_from_id(node_id)
-                .layout_children
-                .borrow()
-                .as_ref()
+                .layout_children()
                 .expect("get_child_id called on node without layout_children")[index],
         )
     }
@@ -1470,17 +1457,17 @@ impl PrintTree for TaffyDebugTree<'_> {
 //     }
 // }
 
-pub(crate) struct RefCellChildIter<'a> {
-    items: Ref<'a, [crate::NodeId]>,
+pub(crate) struct SliceChildIter<'a> {
+    items: &'a [crate::NodeId],
     idx: usize,
 }
-impl<'a> RefCellChildIter<'a> {
-    fn new(items: Ref<'a, [crate::NodeId]>) -> RefCellChildIter<'a> {
-        RefCellChildIter { items, idx: 0 }
+impl<'a> SliceChildIter<'a> {
+    fn new(items: &'a [crate::NodeId]) -> Self {
+        Self { items, idx: 0 }
     }
 }
 
-impl Iterator for RefCellChildIter<'_> {
+impl Iterator for SliceChildIter<'_> {
     type Item = NodeId;
     fn next(&mut self) -> Option<Self::Item> {
         self.items.get(self.idx).map(|id| {

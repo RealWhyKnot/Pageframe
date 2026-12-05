@@ -94,7 +94,12 @@ fn anonymous_blocks_are_freed_when_owner_is_removed_from_dom() {
         .expect("#outer not found");
 
     // The anonymous blocks owned by #outer.
-    let anon_ids = doc.tree().get(outer_id).unwrap().anonymous_blocks.clone();
+    let anon_ids = doc
+        .tree()
+        .get(outer_id)
+        .unwrap()
+        .anonymous_blocks()
+        .to_vec();
     assert!(
         !anon_ids.is_empty(),
         "expected #outer to own at least one anonymous block"

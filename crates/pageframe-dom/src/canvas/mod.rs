@@ -32,6 +32,21 @@ pub const MAX_AREA: u64 = 268_435_456;
 pub const MAX_SIDE: u32 = 32_767;
 const MAX_SAVES: usize = 4096;
 
+/// Precomputed fixed-point reciprocals for exact `u8` unpremultiplication:
+/// `((ch * RECIP[a] + (1 << 23)) >> 24).min(255) == ((ch * 255 + a / 2) / a).min(255)`
+/// for every `ch in 0..=255` and `a in 1..=254`.
+const UNPREMUL_RECIP: [u64; 256] = {
+    let mut table = [0u64; 256];
+    let mut index: usize = 1;
+    let mut alpha: u64 = 1;
+    while index < 255 {
+        table[index] = (255u64 << 24).div_ceil(alpha);
+        index += 1;
+        alpha += 1;
+    }
+    table
+};
+
 #[derive(Clone, Debug, Default)]
 pub(crate) enum ClipState {
     #[default]
@@ -241,18 +256,16 @@ impl Canvas2D {
     #[must_use]
     pub fn to_straight_rgba(&self) -> Vec<u8> {
         let mut out = self.pixels.clone();
-        if self.known_opaque {
+        if self.known_opaque || self.all_transparent {
             return out;
         }
         for px in out.as_chunks_mut::<4>().0 {
             let alpha = px[3];
             if alpha != 0 && alpha != 255 {
+                let recip = UNPREMUL_RECIP[usize::from(alpha)];
                 for channel in &mut px[..3] {
-                    *channel = u8::try_from(
-                        ((u32::from(*channel) * 255 + u32::from(alpha) / 2) / u32::from(alpha))
-                            .min(255),
-                    )
-                    .unwrap_or(255);
+                    let value = ((u64::from(*channel) * recip + (1 << 23)) >> 24).min(255);
+                    *channel = u8::try_from(value).unwrap_or(255);
                 }
             }
         }
@@ -301,14 +314,20 @@ pub fn present(doc: &mut BaseDocument, node_id: NodeId, canvas: &Canvas2D) {
         SpecialElementData::None
     } else {
         let data = Arc::new(canvas.to_straight_rgba());
-        SpecialElementData::Image(Box::new(ImageData::Raster(RasterImageData::new(
-            width, height, data,
+        SpecialElementData::Image(Box::new(ImageData::Raster(RasterImageData::with_format(
+            width,
+            height,
+            data,
+            crate::node::PixelFormat::Rgba8,
+            canvas.is_known_opaque(),
         ))))
     };
     if !same_size {
         node.clear_layout_cache();
         node.insert_damage(ALL_DAMAGE);
     }
+    doc.canvas_dirty = true;
+    doc.shell_provider.request_redraw();
 }
 
 #[cfg(test)]
@@ -397,5 +416,25 @@ mod tests {
             let _ = dst.to_straight_rgba();
         }
         assert!(start.elapsed().as_secs_f64() < 5.0);
+    }
+
+    #[test]
+    fn unpremul_recip_matches_exact_integer_division() {
+        for alpha in 1u8..=254 {
+            let recip = UNPREMUL_RECIP[usize::from(alpha)];
+            for channel in 0u8..=255 {
+                let expected = u8::try_from(
+                    ((u32::from(channel) * 255 + u32::from(alpha) / 2) / u32::from(alpha)).min(255),
+                )
+                .unwrap_or(255);
+                let actual =
+                    u8::try_from(((u64::from(channel) * recip + (1 << 23)) >> 24).min(255))
+                        .unwrap_or(255);
+                assert_eq!(actual, expected, "alpha={alpha}, channel={channel}");
+            }
+        }
+        let empty = Canvas2D::new(8, 8);
+        assert!(empty.all_transparent);
+        assert_eq!(empty.to_straight_rgba(), vec![0u8; 8 * 8 * 4]);
     }
 }

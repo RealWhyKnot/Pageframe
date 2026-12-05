@@ -1,6 +1,7 @@
 use super::{ALMOST_OPAQUE, ElementCx, to_image_quality, to_peniko_image};
 use crate::color::{Color, ToColorColor};
-use crate::gradient::to_peniko_gradient;
+use crate::gradient::{hash_peniko_gradient, to_peniko_gradient};
+use crate::image_cache::ImageCache;
 use crate::text::is_invisible;
 use anyrender::PaintScene;
 use kurbo::{self, Affine, BezPath, Point, Rect, Shape as _, Size, Vec2};
@@ -12,6 +13,8 @@ use pageframe_dom::node::{ImageData, ImageResourceData, RasterImageData, Special
 use pageframe_dom::{BaseDocument, Node, NodeId, local_name};
 use peniko::{self, BlendMode, Compose, Fill, Mix};
 use raster::{AxisSpan, RasterAxis, RasterAxisInput, raster_axis};
+use std::cell::RefCell;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 use style::values::generics::color::GenericColor;
 use style::{
@@ -42,6 +45,11 @@ mod resample;
 
 const MAX_TILES: u64 = 500;
 const MAX_TILE_SIDE: u32 = 4096;
+const TILE_CACHE_BYTES: usize = 32 << 20;
+
+thread_local! {
+    static TILE_CACHE: RefCell<ImageCache> = RefCell::new(ImageCache::new(TILE_CACHE_BYTES));
+}
 
 /// A box from the CSS box model. Abstracts over the (structurally identical)
 /// computed value types of the `background-clip`/`background-origin` and
@@ -157,22 +165,42 @@ impl ElementCx<'_, '_> {
         }
         self.draw_lifted_cell_tracks(scene);
         let bg_styles = &self.style.get_background();
-        let image_data = &self.element.background_images;
+        let image_data = self.element.background_images();
         let layer_count = bg_styles.background_image.0.len();
 
         // The background color is clipped by the clip of the last layer in the list
         let last_clip = *get_cyclic(&bg_styles.background_clip.0, layer_count - 1);
-        let background_clip_path = self.background_path(
-            self.clip_box(last_clip.into()),
-            outer_clipped && last_clip != StyloBackgroundClip::Text,
-        );
+        let has_radius = self.frame.has_border_radius();
 
         // Draw background color (if any)
         let mut text_run = last_clip == StyloBackgroundClip::Text;
         if text_run {
             self.begin_text_clip_group(scene);
         }
-        self.draw_solid_bg(scene, &background_clip_path);
+        let current_color = self.style.clone_color();
+        let bg_color = bg_styles
+            .background_color
+            .resolve_to_absolute(&current_color)
+            .as_srgb_color();
+        if bg_color != Color::TRANSPARENT {
+            let clip_box = self.clip_box(last_clip.into());
+            if has_radius {
+                let background_clip_path = self.background_path(
+                    clip_box,
+                    outer_clipped && last_clip != StyloBackgroundClip::Text,
+                );
+                scene.fill(
+                    Fill::NonZero,
+                    self.transform,
+                    bg_color,
+                    None,
+                    &background_clip_path,
+                );
+            } else {
+                let clip_rect = self.box_rect(clip_box);
+                scene.fill(Fill::NonZero, self.transform, bg_color, None, &clip_rect);
+            }
+        }
 
         for idx in (0..layer_count).rev() {
             let layer = ImageLayerStyles::from_background(bg_styles, image_data, idx);
@@ -187,22 +215,35 @@ impl ElementCx<'_, '_> {
             if layer_paints_nothing(&layer) {
                 continue;
             }
-            let background_clip_path =
-                self.background_path(self.clip_box(layer.clip), outer_clipped && !layer.text_clip);
-
-            self.context.layer_manager.maybe_with_layer(
-                scene,
-                true,
-                peniko::BlendMode::default(),
-                1.0,
-                self.transform,
-                &background_clip_path,
-                None,
-                None,
-                |scene| {
-                    self.draw_image_layer(scene, &layer, self.box_rect(layer.clip));
-                },
-            );
+            let clip_box = self.clip_box(layer.clip);
+            let pushed = if has_radius {
+                let background_clip_path =
+                    self.background_path(clip_box, outer_clipped && !layer.text_clip);
+                self.context.layer_manager.maybe_push_layer(
+                    scene,
+                    true,
+                    peniko::BlendMode::default(),
+                    1.0,
+                    self.transform,
+                    &background_clip_path,
+                    None,
+                    None,
+                )
+            } else {
+                let clip_rect = self.box_rect(clip_box);
+                self.context.layer_manager.maybe_push_layer(
+                    scene,
+                    true,
+                    peniko::BlendMode::default(),
+                    1.0,
+                    self.transform,
+                    &clip_rect,
+                    None,
+                    None,
+                )
+            };
+            self.draw_image_layer(scene, &layer, self.box_rect(layer.clip));
+            self.context.layer_manager.maybe_pop_layer(scene, pushed);
         }
         if text_run {
             self.end_text_clip_group(scene);
@@ -231,8 +272,7 @@ impl ElementCx<'_, '_> {
 
     fn draw_canvas_layers(&self, scene: &mut impl PaintScene, canvas: Rect) {
         let bg_styles = &self.style.get_background();
-        let image_data = &self.element.background_images;
-        let clip = canvas.to_path(0.1);
+        let image_data = self.element.background_images();
         for idx in (0..bg_styles.background_image.0.len()).rev() {
             let layer = ImageLayerStyles::from_background(bg_styles, image_data, idx);
             if layer_paints_nothing(&layer) {
@@ -244,7 +284,7 @@ impl ElementCx<'_, '_> {
                 peniko::BlendMode::default(),
                 1.0,
                 self.transform,
-                &clip,
+                &canvas,
                 None,
                 None,
                 |scene| self.draw_image_layer(scene, &layer, canvas),
@@ -533,19 +573,6 @@ impl ElementCx<'_, '_> {
             for color in colors {
                 scene.fill(Fill::NonZero, self.transform, *color, None, &shape);
             }
-        }
-    }
-
-    fn draw_solid_bg(&self, scene: &mut impl PaintScene, shape: &BezPath) {
-        let current_color = self.style.clone_color();
-        let background_color = &self.style.get_background().background_color;
-        let bg_color = background_color
-            .resolve_to_absolute(&current_color)
-            .as_srgb_color();
-
-        if bg_color != Color::TRANSPARENT {
-            // Fill the color
-            scene.fill(Fill::NonZero, self.transform, bg_color, None, shape);
         }
     }
 
@@ -1280,6 +1307,18 @@ fn gradient_tile_image(
     size: Size,
 ) -> Option<peniko::ImageData> {
     let (width, height) = (tile_side(size.width)?, tile_side(size.height)?);
+    let mut hasher = DefaultHasher::new();
+    0_u8.hash(&mut hasher);
+    (width, height).hash(&mut hasher);
+    [size.width.to_bits(), size.height.to_bits()].hash(&mut hasher);
+    gradient_transform
+        .map(|affine| affine.as_coeffs().map(f64::to_bits))
+        .hash(&mut hasher);
+    hash_peniko_gradient(gradient, &mut hasher);
+    let key = hasher.finish();
+    if let Some(cached) = TILE_CACHE.with_borrow_mut(|cache| cache.get(key)) {
+        return Some(cached);
+    }
     let fit = Affine::scale_non_uniform(
         f64::from(width) / size.width,
         f64::from(height) / size.height,
@@ -1297,7 +1336,9 @@ fn gradient_tile_image(
         width,
         height,
     );
-    Some(tile_image(pixels, width, height))
+    let image = tile_image(pixels, width, height);
+    TILE_CACHE.with_borrow_mut(|cache| cache.insert(key, image.clone()));
+    Some(image)
 }
 
 #[cfg(feature = "svg")]
@@ -1305,12 +1346,26 @@ fn svg_tile_image(svg: &SvgImageData, size: Size) -> Option<peniko::ImageData> {
     let (width, height) = (tile_side(size.width)?, tile_side(size.height)?);
     let viewport =
         super::svg_viewport_affine(svg, f64::from(width).to_f32()?, f64::from(height).to_f32()?);
+    let tree_size = svg.tree.size();
+    let mut hasher = DefaultHasher::new();
+    1_u8.hash(&mut hasher);
+    svg.id.hash(&mut hasher);
+    (width, height).hash(&mut hasher);
+    viewport.as_coeffs().map(f64::to_bits).hash(&mut hasher);
+    [tree_size.width().to_bits(), tree_size.height().to_bits()].hash(&mut hasher);
+    svg.tree.root().children().len().hash(&mut hasher);
+    let key = hasher.finish();
+    if let Some(cached) = TILE_CACHE.with_borrow_mut(|cache| cache.get(key)) {
+        return Some(cached);
+    }
     let pixels = anyrender::render_to_buffer::<anyrender_vello_cpu::VelloCpuImageRenderer, _>(
         |tile| anyrender_svg::render_svg_tree(tile, &svg.tree, viewport),
         width,
         height,
     );
-    Some(tile_image(pixels, width, height))
+    let image = tile_image(pixels, width, height);
+    TILE_CACHE.with_borrow_mut(|cache| cache.insert(key, image.clone()));
+    Some(image)
 }
 
 fn compute_space_count_and_stride(bg_size: f64, size: f64) -> (u32, f64) {
@@ -1375,5 +1430,46 @@ fn extend(offset: f64, length: f64) -> f64 {
         length - extend_length
     } else {
         -extend_length
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gradient_tile_cache_reuses_blob_and_invalidates_on_change() {
+        let gradient = peniko::Gradient::new_linear((0.0, 0.0), (16.0, 0.0))
+            .with_stops([Color::from_rgb8(255, 0, 0), Color::from_rgb8(0, 0, 255)]);
+        let first = gradient_tile_image(&gradient, None, Size::new(16.0, 16.0))
+            .expect("valid gradient tile");
+        let second = gradient_tile_image(&gradient, None, Size::new(16.0, 16.0))
+            .expect("cached gradient tile");
+        assert_eq!(first.data.id(), second.data.id());
+
+        let resized = gradient_tile_image(&gradient, None, Size::new(24.0, 16.0))
+            .expect("resized gradient tile");
+        assert_ne!(first.data.id(), resized.data.id());
+
+        let changed = peniko::Gradient::new_linear((0.0, 0.0), (16.0, 0.0))
+            .with_stops([Color::from_rgb8(0, 255, 0), Color::from_rgb8(0, 0, 255)]);
+        let updated = gradient_tile_image(&changed, None, Size::new(16.0, 16.0))
+            .expect("updated gradient tile");
+        assert_ne!(first.data.id(), updated.data.id());
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn svg_tile_cache_reuses_blob_and_invalidates_on_size_change() {
+        let svg_bytes =
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>"#;
+        let svg =
+            SvgImageData::from_data(svg_bytes, &usvg::Options::default()).expect("valid test svg");
+        let first = svg_tile_image(&svg, Size::new(16.0, 16.0)).expect("valid svg tile");
+        let second = svg_tile_image(&svg, Size::new(16.0, 16.0)).expect("cached svg tile");
+        assert_eq!(first.data.id(), second.data.id());
+
+        let resized = svg_tile_image(&svg, Size::new(32.0, 16.0)).expect("resized svg tile");
+        assert_ne!(first.data.id(), resized.data.id());
     }
 }

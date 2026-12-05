@@ -1,3 +1,4 @@
+use crate::image_cache::ImageCache;
 use anyrender::PaintScene;
 use kurbo::{Affine, Rect};
 use num_traits::ToPrimitive as _;
@@ -5,9 +6,16 @@ use pageframe_dom::node::{PixelFormat, RasterImageData};
 use peniko::{
     Blob, Extend, Fill, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality,
 };
+use std::cell::RefCell;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 
 const MAX_PIXELS: f64 = 4_194_304.0;
+const RESAMPLE_CACHE_BYTES: usize = 32 << 20;
+
+thread_local! {
+    static RESAMPLE_CACHE: RefCell<ImageCache> = RefCell::new(ImageCache::new(RESAMPLE_CACHE_BYTES));
+}
 const MAX_COORD: f64 = 16_777_216.0;
 const FIXED_ONE: i32 = 1 << 16;
 const FIXED_ONE_F32: f32 = 65_536.0;
@@ -143,16 +151,10 @@ fn pixel_aligned(scale_x: f64, scale_y: f64, offset_x: f64, offset_y: f64) -> bo
 fn render_filtered_pixels(
     source: &[[u8; 4]],
     stride: usize,
-    shape: Rect,
-    area: Rect,
+    (left, top, interior, right_edge): (i32, i32, i32, Option<i32>),
     (width, height): (u32, u32),
     (axis_x, axis_y): (&Axis, &Axis),
-) -> Option<Vec<u8>> {
-    let (left, top) = (area.x0.to_i32()?, area.y0.to_i32()?);
-    let interior = shape.x0.ceil().to_i32()?;
-    let right_edge = (shape.x1.fract() != 0.0)
-        .then(|| shape.x1.floor().to_i32())
-        .flatten();
+) -> Vec<u8> {
     let columns: Vec<_> = (left..left + width.cast_signed())
         .map(|pixel| {
             let lone = pixel < interior || Some(pixel) == right_edge;
@@ -190,7 +192,32 @@ fn render_filtered_pixels(
             pixels.extend((0..4).map(blend));
         }
     }
-    Some(pixels)
+    pixels
+}
+
+fn resample_cache_key(
+    image: &RasterImageData,
+    repeat: bool,
+    size: (u32, u32),
+    bounds: (i32, i32, i32, Option<i32>),
+    transform: [f64; 4],
+) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (
+        image.data.id(),
+        image.width,
+        image.height,
+        repeat,
+        size.0,
+        size.1,
+        bounds.0,
+        bounds.1,
+        bounds.2,
+        bounds.3,
+        transform.map(f64::to_bits),
+    )
+        .hash(&mut hasher);
+    hasher.finish()
 }
 
 pub(super) fn draw_filtered(
@@ -234,36 +261,55 @@ pub(super) fn draw_filtered(
     let (Some(width), Some(height)) = (area.width().to_u32(), area.height().to_u32()) else {
         return false;
     };
-    let axis_x = Axis::new(scale_x, translate_x, image.width, repeat);
-    let axis_y = Axis::new(scale_y, translate_y, image.height, repeat);
-    let Ok(stride) = usize::try_from(image.width) else {
+    let (Some(left), Some(top), Some(interior)) =
+        (area.x0.to_i32(), area.y0.to_i32(), shape.x0.ceil().to_i32())
+    else {
         return false;
     };
-    let Ok(image_height) = usize::try_from(image.height) else {
-        return false;
-    };
-    let source = image.data.data().as_chunks::<4>().0;
-    if source.len() < stride * image_height {
-        return false;
-    }
-    let Some(pixels) = render_filtered_pixels(
-        source,
-        stride,
-        shape,
-        area,
+    let right_edge = (shape.x1.fract() != 0.0)
+        .then(|| shape.x1.floor().to_i32())
+        .flatten();
+    let key = resample_cache_key(
+        image,
+        repeat,
         (width, height),
-        (&axis_x, &axis_y),
-    ) else {
-        return false;
+        (left, top, interior, right_edge),
+        [scale_x, scale_y, translate_x, translate_y],
+    );
+
+    let image_data = if let Some(cached) = RESAMPLE_CACHE.with_borrow_mut(|cache| cache.get(key)) {
+        cached
+    } else {
+        let axis_x = Axis::new(scale_x, translate_x, image.width, repeat);
+        let axis_y = Axis::new(scale_y, translate_y, image.height, repeat);
+        let Ok(stride) = usize::try_from(image.width) else {
+            return false;
+        };
+        let Ok(image_height) = usize::try_from(image.height) else {
+            return false;
+        };
+        let source = image.data.data().as_chunks::<4>().0;
+        if source.len() < stride * image_height {
+            return false;
+        }
+        let pixels = render_filtered_pixels(
+            source,
+            stride,
+            (left, top, interior, right_edge),
+            (width, height),
+            (&axis_x, &axis_y),
+        );
+        let rendered = ImageData {
+            data: Blob::new(Arc::new(pixels)),
+            format: ImageFormat::Rgba8,
+            alpha_type: ImageAlphaType::AlphaPremultiplied,
+            width,
+            height,
+        };
+        RESAMPLE_CACHE.with_borrow_mut(|cache| cache.insert(key, rendered.clone()));
+        rendered
     };
-    let brush = ImageBrush::new(ImageData {
-        data: Blob::new(Arc::new(pixels)),
-        format: ImageFormat::Rgba8,
-        alpha_type: ImageAlphaType::AlphaPremultiplied,
-        width,
-        height,
-    })
-    .with_quality(ImageQuality::Low);
+    let brush = ImageBrush::new(image_data).with_quality(ImageQuality::Low);
     scene.fill(
         Fill::NonZero,
         Affine::IDENTITY,
@@ -307,5 +353,70 @@ mod tests {
                 extend
             ));
         }
+    }
+
+    fn emitted_blob_id(scene: &Scene) -> Option<u64> {
+        scene.commands.iter().find_map(|command| match command {
+            anyrender::recording::RenderCommand::Fill(fill) => match &fill.brush {
+                anyrender::Paint::Image(brush) => Some(brush.image.data.id()),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn resampled_tile_hits_cache_and_invalidates_on_change() {
+        let image = RasterImageData::new(4, 4, Arc::new(vec![200; 64]));
+        let tile = Rect::new(0.0, 0.0, 4.0, 4.0);
+        let dest = Rect::new(0.0, 0.0, 40.0, 40.0);
+
+        let mut first_scene = Scene::new();
+        assert!(draw_filtered(
+            &mut first_scene,
+            &image,
+            Affine::scale(2.0),
+            tile,
+            dest,
+            Extend::Pad,
+        ));
+        let first_id = emitted_blob_id(&first_scene).expect("emitted resampled image");
+
+        let mut second_scene = Scene::new();
+        assert!(draw_filtered(
+            &mut second_scene,
+            &image,
+            Affine::scale(2.0),
+            tile,
+            dest,
+            Extend::Pad,
+        ));
+        let second_id = emitted_blob_id(&second_scene).expect("cached resampled image");
+        assert_eq!(first_id, second_id);
+
+        let mut scaled_scene = Scene::new();
+        assert!(draw_filtered(
+            &mut scaled_scene,
+            &image,
+            Affine::scale(3.0),
+            tile,
+            dest,
+            Extend::Pad,
+        ));
+        let scaled_id = emitted_blob_id(&scaled_scene).expect("re-scaled image");
+        assert_ne!(first_id, scaled_id);
+
+        let other_image = RasterImageData::new(4, 4, Arc::new(vec![100; 64]));
+        let mut other_scene = Scene::new();
+        assert!(draw_filtered(
+            &mut other_scene,
+            &other_image,
+            Affine::scale(2.0),
+            tile,
+            dest,
+            Extend::Pad,
+        ));
+        let other_id = emitted_blob_id(&other_scene).expect("other source image");
+        assert_ne!(first_id, other_id);
     }
 }

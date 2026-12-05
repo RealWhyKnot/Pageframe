@@ -755,7 +755,7 @@ fn resolved_grid_style_value(
 ) -> Option<String> {
     let info = node
         .element_data()
-        .and_then(|data| match &data.detailed_layout_info {
+        .and_then(|data| match data.detailed_layout_info() {
             taffy::DetailedLayoutInfo::Grid(info) => Some(info),
             taffy::DetailedLayoutInfo::None => None,
         })?;

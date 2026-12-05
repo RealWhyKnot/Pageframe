@@ -167,9 +167,7 @@ impl crate::BaseDocument {
                 key.push(index * 2 + 1);
             } else {
                 let position = parent_node
-                    .layout_children
-                    .borrow()
-                    .as_ref()
+                    .layout_children()
                     .and_then(|children| children.iter().position(|&id| id == child))
                     .or_else(|| parent_node.children.iter().position(|&id| id == child))
                     .unwrap_or(0);
@@ -238,8 +236,7 @@ impl crate::BaseDocument {
         let Some(node) = self.get_node(id) else {
             return Vec::new();
         };
-        let children = node.layout_children.borrow();
-        let Some(children) = children.as_ref() else {
+        let Some(children) = node.layout_children() else {
             return Vec::new();
         };
         let from = first

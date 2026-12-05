@@ -377,7 +377,7 @@ impl ElementCx<'_, '_> {
         match &self.style.get_border().border_image_source {
             Image::Gradient(gradient) => Some(Source::Gradient(gradient)),
             Image::Url(_) => {
-                let loaded = self.element.border_images.first()?.as_ref()?;
+                let loaded = self.element.border_images().first()?.as_ref()?;
                 if loaded.status != Status::Ok {
                     return None;
                 }
@@ -387,7 +387,7 @@ impl ElementCx<'_, '_> {
                     }
                     #[cfg(feature = "svg")]
                     ImageData::Svg(svg) if !svg.intrinsic_dimensions.degenerate_view_box => {
-                        Some(Source::Svg(svg))
+                        Some(Source::Svg(svg.as_ref()))
                     }
                     _ => None,
                 }

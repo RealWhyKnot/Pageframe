@@ -503,7 +503,7 @@ impl LayoutPassState<'_> {
         if let Some(line) = inline_layout.layout.get(0)
             && let Some(item) = self.nodes[node_id]
                 .element_data()
-                .and_then(|element| element.list_item_data.as_deref())
+                .and_then(crate::ElementData::list_item_data)
                 .filter(|item| item.marker.is_disclosure())
         {
             let metrics = line.metrics();

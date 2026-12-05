@@ -533,8 +533,9 @@ fn try_construct_special_element(doc: &mut BaseDocument, container_node_id: Node
         match crate::util::parse_svg_image(outer_html.as_bytes()) {
             Ok(svg) => {
                 if let Some(element) = doc.nodes[container_node_id].element_data_mut() {
-                    element.special_data =
-                        SpecialElementData::Image(Box::new(crate::node::ImageData::Svg(svg)));
+                    element.special_data = SpecialElementData::Image(Box::new(
+                        crate::node::ImageData::Svg(Box::new(svg)),
+                    ));
                 }
             }
             Err(err) => {
@@ -624,6 +625,65 @@ fn collect_flow_layout_children(
     collect_complex_layout_children(doc, container_node_id, out, false, block_item_needs_wrap);
 }
 
+/// Evict retained layout, inline-layout, transform, and paint-tree state from
+/// a `display: none` node and its DOM subtree so hidden subtrees do not retain
+/// per-box allocations indefinitely.
+fn evict_display_none_subtree(doc: &mut BaseDocument, root_id: NodeId) {
+    let mut stack = vec![root_id];
+    while let Some(node_id) = stack.pop() {
+        if !doc.nodes.contains_key(node_id) {
+            continue;
+        }
+
+        let anonymous_blocks = doc.nodes[node_id].take_anonymous_blocks();
+        for anon_id in anonymous_blocks {
+            doc.deallocate_anonymous_block(anon_id);
+        }
+
+        for idx in [1, 0] {
+            if let Some(pe_id) = doc.nodes[node_id].pe_by_index(idx) {
+                doc.remove_and_drop_pe(pe_id);
+                doc.nodes[node_id].set_pe_by_index(idx, None);
+            }
+        }
+
+        let hoisted = doc.nodes[node_id].take_hoisted_children();
+        for child_id in hoisted {
+            if let Some(child) = doc.nodes.get_mut(child_id)
+                && child.oof_containing_block() == Some(node_id)
+            {
+                child.set_oof_containing_block(None);
+            }
+        }
+        if let Some(cb_id) = doc.nodes[node_id].take_oof_containing_block()
+            && let Some(cb) = doc.nodes.get_mut(cb_id)
+            && let Some(tree) = cb.try_box_tree_mut()
+        {
+            tree.hoisted_children.retain(|&child| child != node_id);
+        }
+
+        let node = &mut doc.nodes[node_id];
+        node.flags.reset_construction_flags();
+        match &mut node.data {
+            NodeData::Element(data) | NodeData::AnonymousBlock(data) => {
+                data.layout_data = None;
+                data.inline_layout_data = None;
+                data.box_tree = None;
+                data.set_transform(None);
+                data.set_container_size(None);
+            }
+            NodeData::Document(data) => {
+                data.layout_data = None;
+                data.box_tree = None;
+                data.transform = None;
+            }
+            _ => {}
+        }
+
+        stack.extend(node.children.iter().copied());
+    }
+}
+
 fn collect_layout_children_with_wrap(
     doc: &mut BaseDocument,
     container_node_id: NodeId,
@@ -644,6 +704,17 @@ fn collect_layout_children_with_wrap(
         element_data.take_inline_layout();
     }
 
+    let container_display = doc.nodes[container_node_id].display_style().unwrap_or(
+        match doc.nodes[container_node_id].data.kind() {
+            NodeKind::AnonymousBlock => Display::Block,
+            _ => Display::Inline,
+        },
+    );
+    if container_display.inside() == DisplayInside::None {
+        evict_display_none_subtree(doc, container_node_id);
+        return;
+    }
+
     flush_pseudo_elements(doc, container_node_id);
     if try_construct_special_element(doc, container_node_id) {
         return;
@@ -656,13 +727,6 @@ fn collect_layout_children_with_wrap(
             return;
         }
     }
-
-    let container_display = doc.nodes[container_node_id].display_style().unwrap_or(
-        match doc.nodes[container_node_id].data.kind() {
-            NodeKind::AnonymousBlock => Display::Block,
-            _ => Display::Inline,
-        },
-    );
 
     match container_display.inside() {
         DisplayInside::None => {}
@@ -846,6 +910,7 @@ fn create_pseudo_element(
         let text_node_id = doc.create_text_node(&text);
         doc.nodes[text_node_id].parent = Some(new_node_id);
         doc.nodes[new_node_id].children.push(text_node_id);
+        doc.nodes.sync_sibling_indices(new_node_id, 0);
     }
 
     doc.nodes[new_node_id].record_out_of_flow(pe_style);
@@ -897,6 +962,7 @@ fn update_pseudo_element(
             let text_node_id = doc.create_text_node(&new_text);
             doc.nodes[text_node_id].parent = Some(pe_node_id);
             doc.nodes[pe_node_id].children.push(text_node_id);
+            doc.nodes.sync_sibling_indices(pe_node_id, 0);
             doc.nodes[node_id].insert_damage(ALL_DAMAGE);
         }
         (Some(text_node_id), None) => {
@@ -1070,7 +1136,7 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
         let mut text_input_data = TextInputData::new(is_multiline);
         let editor = &mut text_input_data.editor;
         editor.set_text(&initial_text);
-        element.special_data = SpecialElementData::TextInput(text_input_data);
+        element.special_data = SpecialElementData::TextInput(Box::new(text_input_data));
 
         // An input focused before its editor existed (e.g. focused before the first layout)
         // could not enable IME when it was focused, so enable it now.
@@ -1255,7 +1321,7 @@ pub(crate) fn find_inline_layout_embedded_boxes(
 
     iter_children_and_pseudos!(doc.nodes[inline_context_root_node_id], |child_id| {
         find_inline_layout_embedded_boxes_recursive(
-            &mut doc.nodes,
+            doc,
             inline_context_root_node_id,
             child_id,
             layout_children,
@@ -1281,17 +1347,15 @@ fn flush_inline_pseudos_recursive(doc: &mut BaseDocument, node_id: NodeId) {
 }
 
 fn find_inline_layout_embedded_boxes_recursive(
-    nodes: &mut crate::NodeTree,
+    doc: &mut BaseDocument,
     parent_id: NodeId,
     node_id: NodeId,
     layout_children: &mut ThinVec<NodeId>,
 ) {
-    let node = &mut nodes[node_id];
-
     // Set layout_parent for node.
-    node.layout_parent.set(Some(parent_id));
+    doc.nodes[node_id].layout_parent.set(Some(parent_id));
 
-    match &node.data {
+    let tag_name = match &doc.nodes[node_id].data {
         NodeData::Element(element_data) | NodeData::AnonymousBlock(element_data) => {
             // if the input type is hidden, hide it
             if *element_data.name.local == *"input"
@@ -1299,55 +1363,64 @@ fn find_inline_layout_embedded_boxes_recursive(
             {
                 return;
             }
-
-            let display = node.display_style().unwrap_or(Display::inline());
-
-            match (display.outside(), display.inside()) {
-                (DisplayOutside::None, DisplayInside::None) => {
-                    node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-                }
-                (DisplayOutside::None, DisplayInside::Contents) => {
-                    node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-                    *node.layout_children.get_mut() = None;
-                    iter_children!(nodes[node_id], |child_id| {
-                        find_inline_layout_embedded_boxes_recursive(
-                            nodes,
-                            parent_id,
-                            child_id,
-                            layout_children,
-                        );
-                    });
-                }
-                (DisplayOutside::Inline, DisplayInside::Flow) => {
-                    let tag_name = &element_data.name.local;
-
-                    if is_inline_box_element(tag_name) || node.is_ruby_box() {
-                        layout_children.push(node_id);
-                    } else if *tag_name == local_name!("br") {
-                        node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-                    } else {
-                        node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
-                        *node.layout_children.get_mut() = None;
-                        node.flags.reset_construction_flags();
-                        iter_children_and_pseudos!(nodes[node_id], |child_id| {
-                            find_inline_layout_embedded_boxes_recursive(
-                                nodes,
-                                node_id,
-                                child_id,
-                                layout_children,
-                            );
-                        });
-                    }
-                }
-                // Inline box
-                (_, _) => {
-                    layout_children.push(node_id);
-                }
-            }
+            element_data.name.local.clone()
         }
         NodeData::Comment { .. } | NodeData::Text(_) => {
-            node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+            doc.nodes[node_id].remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+            return;
         }
         NodeData::Document(_) => unreachable!(),
+    };
+
+    let display = doc.nodes[node_id]
+        .display_style()
+        .unwrap_or(Display::inline());
+    let is_ruby_box = doc.nodes[node_id].is_ruby_box();
+
+    match (display.outside(), display.inside()) {
+        (DisplayOutside::None, DisplayInside::None) => {
+            let node = &mut doc.nodes[node_id];
+            *node.display_constructed_as_mut() = display;
+            node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+            evict_display_none_subtree(doc, node_id);
+        }
+        (DisplayOutside::None, DisplayInside::Contents) => {
+            let node = &mut doc.nodes[node_id];
+            node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+            node.set_layout_children(None);
+            iter_children!(doc.nodes[node_id], |child_id| {
+                find_inline_layout_embedded_boxes_recursive(
+                    doc,
+                    parent_id,
+                    child_id,
+                    layout_children,
+                );
+            });
+        }
+        (DisplayOutside::Inline, DisplayInside::Flow) => {
+            if is_inline_box_element(&tag_name) || is_ruby_box {
+                layout_children.push(node_id);
+            } else if tag_name == local_name!("br") {
+                doc.nodes[node_id]
+                    .remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+            } else {
+                let node = &mut doc.nodes[node_id];
+                node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+                node.set_layout_children(None);
+                node.flags.reset_construction_flags();
+                iter_children_and_pseudos!(doc.nodes[node_id], |child_id| {
+                    find_inline_layout_embedded_boxes_recursive(
+                        doc,
+                        node_id,
+                        child_id,
+                        layout_children,
+                    );
+                });
+            }
+        }
+        // Inline box
+        (_, _) => {
+            layout_children.push(node_id);
+        }
     }
 }

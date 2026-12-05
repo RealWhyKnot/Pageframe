@@ -362,6 +362,7 @@ impl BaseDocument {
                 let scroll_height = node.scroll_height();
                 let layout = *node.final_layout();
                 self.nodes.bump_geometry_generation();
+                self.resolve_dirty = true;
                 let event = PageframeScrollEvent {
                     scroll_top: offset.y,
                     scroll_left: offset.x,
@@ -882,6 +883,9 @@ impl BaseDocument {
     }
 
     pub fn resolve_scroll_animation(&mut self) {
+        if self.scroll_animation != ScrollAnimationState::None {
+            self.resolve_dirty = true;
+        }
         match &mut self.scroll_animation {
             ScrollAnimationState::Fling(fling_state) => {
                 let time_ms = now_millis_f64();

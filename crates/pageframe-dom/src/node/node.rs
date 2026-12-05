@@ -13,11 +13,11 @@ use pageframe_traits::node_id::NodeId;
 use pageframe_traits::shell::ShellProvider;
 use parley::{BreakReason, Cluster, ClusterSide};
 use selectors::matching::ElementSelectorFlags;
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::fmt::Write;
 use std::ops::Deref;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use style::computed_values::flex_direction::T as FlexDirection;
 use style::computed_values::isolation::T as Isolation;
 use style::computed_values::white_space_collapse::T as WhiteSpaceCollapse;
@@ -43,7 +43,7 @@ use taffy::{Cache, prelude::Layout};
 use thin_vec::ThinVec;
 
 use super::stylo_data::{ComputedStyleRef, StyloData};
-use super::{Attribute, DocumentData, ElementData, LayoutData};
+use super::{Attribute, DocumentData, ElementData, LayoutData, NodeBoxTree};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DisplayOuter {
@@ -54,7 +54,7 @@ pub enum DisplayOuter {
 
 bitflags! {
     #[derive(Clone, Copy, PartialEq)]
-    pub struct NodeFlags: u32 {
+    pub struct NodeFlags: u16 {
         /// Whether the node is the root node of an Inline Formatting Context
         const IS_INLINE_ROOT = 0b0000_0001;
         /// Whether the node is the root node of an Table formatting context
@@ -119,30 +119,6 @@ pub struct Node {
     pub children: ThinVec<NodeId>,
     /// Our parent in the layout hierachy: a separate list that includes anonymous collections of inline elements
     pub layout_parent: Cell<Option<NodeId>>,
-    /// A separate child list that includes anonymous collections of inline elements
-    pub layout_children: RefCell<Option<ThinVec<NodeId>>>,
-    /// Out-of-flow (absolutely/fixed positioned) boxes for which this node is the
-    /// containing block. Recorded by Taffy's out-of-flow positioning pass. The
-    /// `Layout.location` of these boxes is relative to this node's border box.
-    pub hoisted_children: RefCell<ThinVec<NodeId>>,
-    /// For an out-of-flow box that was hoisted by Taffy's out-of-flow positioning
-    /// pass, the node whose `hoisted_children` list contains it (its containing
-    /// block). The box's `Layout.location` is relative to this node rather than
-    /// to its `layout_parent`. `None` for in-flow boxes.
-    pub oof_containing_block: Cell<Option<NodeId>>,
-    /// Anonymous block boxes created for this node during layout construction.
-    ///
-    /// Anonymous blocks live only in the slab (they are not part of the DOM
-    /// `children` list), so we track the ones we own here to be able to
-    /// deallocate them when this node is reconstructed.
-    pub anonymous_blocks: ThinVec<NodeId>,
-    /// The same as `layout_children`, but sorted by z-index
-    pub paint_children: RefCell<Option<ThinVec<NodeId>>>,
-    pub stacking_context: Option<Box<StackingContext>>,
-    /// The hoisted entries this node's subtree pushed into the enclosing
-    /// stacking context on its last (non-skipped) paint-tree build. Replayed
-    /// when the subtree is skipped as clean. Empty for stacking-context roots.
-    pub sc_contribution_cache: RefCell<ThinVec<HoistedPaintChild>>,
 
     // Flags
     pub flags: NodeFlags,
@@ -150,6 +126,10 @@ pub struct Node {
     /// Written by the style traversal from the node's new primary style, so that layout
     /// passes can test it without reading styles.
     pub out_of_flow: AtomicBool,
+    /// Cached index of this node within `parent.children` (`u32::MAX` when uncached/detached).
+    /// Checked against `parent.children.get(idx) == Some(&self.id)` before use, so stale values
+    /// fall back cleanly to a linear scan and refresh the cache.
+    pub(crate) sibling_index: AtomicU32,
 
     /// Node type (Element, `TextNode`, etc) specific data.
     ///
@@ -199,7 +179,6 @@ macro_rules! universal_accessors {
 
 universal_accessors! {
     stylo_element_data / stylo_element_data_mut: StyloData,
-    transform / transform_mut: Option<Box<Affine>>,
     display_constructed_as / display_constructed_as_mut: StyloDisplay,
     // The document node is styled/snapshotted like an element, so it also
     // carries these:
@@ -385,16 +364,10 @@ impl Node {
         }
     }
 
-    /// The document's shared style lock. Only available on element and
-    /// document nodes.
+    /// The document's shared style lock.
     #[inline]
     pub fn guard(&self) -> &SharedRwLock {
-        let guard = match &self.data {
-            NodeData::Element(data) | NodeData::AnonymousBlock(data) => data.guard.as_ref(),
-            NodeData::Document(data) => data.guard.as_ref(),
-            _ => None,
-        };
-        guard.expect("`guard` is not available on this node kind")
+        self.tree().guard()
     }
 
     #[inline]
@@ -417,32 +390,253 @@ impl Node {
 
     #[inline]
     pub fn before(&self) -> Option<NodeId> {
-        self.element_data().and_then(|data| data.before)
+        self.element_data().and_then(ElementData::before)
     }
 
     #[inline]
     pub fn after(&self) -> Option<NodeId> {
-        self.element_data().and_then(|data| data.after)
+        self.element_data().and_then(ElementData::after)
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn transform(&self) -> Option<&Affine> {
+        match &self.data {
+            NodeData::Element(data) | NodeData::AnonymousBlock(data) => data.transform(),
+            NodeData::Document(data) => data.transform.as_ref(),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn clear_transform(&mut self) {
+        match &mut self.data {
+            NodeData::Element(data) | NodeData::AnonymousBlock(data) => data.set_transform(None),
+            NodeData::Document(data) => data.transform = None,
+            _ => {}
+        }
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn box_tree(&self) -> Option<&NodeBoxTree> {
+        match &self.data {
+            NodeData::Element(data) | NodeData::AnonymousBlock(data) => data.box_tree.as_deref(),
+            NodeData::Document(data) => data.box_tree.as_deref(),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub fn try_box_tree_mut(&mut self) -> Option<&mut NodeBoxTree> {
+        match &mut self.data {
+            NodeData::Element(data) | NodeData::AnonymousBlock(data) => {
+                data.box_tree.as_deref_mut()
+            }
+            NodeData::Document(data) => data.box_tree.as_deref_mut(),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub fn box_tree_mut(&mut self) -> &mut NodeBoxTree {
+        match &mut self.data {
+            NodeData::Element(data) | NodeData::AnonymousBlock(data) => {
+                data.box_tree.get_or_insert_default()
+            }
+            NodeData::Document(data) => data.box_tree.get_or_insert_default(),
+            _ => panic!("`box_tree` is not available on this node kind"),
+        }
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn layout_children(&self) -> Option<&[NodeId]> {
+        self.box_tree()
+            .and_then(|tree| tree.layout_children.as_deref())
+    }
+
+    #[inline]
+    pub fn set_layout_children(&mut self, children: Option<ThinVec<NodeId>>) {
+        match children {
+            Some(children) => self.box_tree_mut().layout_children = Some(children),
+            None => {
+                if let Some(tree) = self.try_box_tree_mut() {
+                    tree.layout_children = None;
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub fn take_layout_children(&mut self) -> Option<ThinVec<NodeId>> {
+        self.try_box_tree_mut()
+            .and_then(|tree| tree.layout_children.take())
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn hoisted_children(&self) -> &[NodeId] {
+        self.box_tree()
+            .map_or(&[], |tree| tree.hoisted_children.as_slice())
+    }
+
+    #[inline]
+    pub fn hoisted_children_mut(&mut self) -> &mut ThinVec<NodeId> {
+        &mut self.box_tree_mut().hoisted_children
+    }
+
+    #[inline]
+    pub fn take_hoisted_children(&mut self) -> ThinVec<NodeId> {
+        self.try_box_tree_mut()
+            .map_or_default(|tree| std::mem::take(&mut tree.hoisted_children))
+    }
+
+    #[inline]
+    pub fn set_hoisted_children(&mut self, children: ThinVec<NodeId>) {
+        if children.is_empty() {
+            if let Some(tree) = self.try_box_tree_mut() {
+                tree.hoisted_children.clear();
+            }
+        } else {
+            self.box_tree_mut().hoisted_children = children;
+        }
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn oof_containing_block(&self) -> Option<NodeId> {
+        self.box_tree().and_then(|tree| tree.oof_containing_block)
+    }
+
+    #[inline]
+    pub fn set_oof_containing_block(&mut self, block: Option<NodeId>) {
+        match block {
+            Some(block) => self.box_tree_mut().oof_containing_block = Some(block),
+            None => {
+                if let Some(tree) = self.try_box_tree_mut() {
+                    tree.oof_containing_block = None;
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub fn take_oof_containing_block(&mut self) -> Option<NodeId> {
+        self.try_box_tree_mut()
+            .and_then(|tree| tree.oof_containing_block.take())
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn anonymous_blocks(&self) -> &[NodeId] {
+        self.box_tree()
+            .map_or(&[], |tree| tree.anonymous_blocks.as_slice())
+    }
+
+    #[inline]
+    pub fn set_anonymous_blocks(&mut self, blocks: ThinVec<NodeId>) {
+        if blocks.is_empty() {
+            if let Some(tree) = self.try_box_tree_mut() {
+                tree.anonymous_blocks.clear();
+            }
+        } else {
+            self.box_tree_mut().anonymous_blocks = blocks;
+        }
+    }
+
+    #[inline]
+    pub fn take_anonymous_blocks(&mut self) -> ThinVec<NodeId> {
+        self.try_box_tree_mut()
+            .map_or_default(|tree| std::mem::take(&mut tree.anonymous_blocks))
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn paint_children(&self) -> Option<&[NodeId]> {
+        self.box_tree()
+            .and_then(|tree| tree.paint_children.as_deref())
+    }
+
+    #[inline]
+    pub fn set_paint_children(&mut self, children: Option<ThinVec<NodeId>>) {
+        match children {
+            Some(children) => self.box_tree_mut().paint_children = Some(children),
+            None => {
+                if let Some(tree) = self.try_box_tree_mut() {
+                    tree.paint_children = None;
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub fn take_paint_children(&mut self) -> Option<ThinVec<NodeId>> {
+        self.try_box_tree_mut()
+            .and_then(|tree| tree.paint_children.take())
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn stacking_context(&self) -> Option<&StackingContext> {
+        self.box_tree()
+            .and_then(|tree| tree.stacking_context.as_deref())
+    }
+
+    #[inline]
+    pub fn set_stacking_context(&mut self, stacking_context: Option<Box<StackingContext>>) {
+        match stacking_context {
+            Some(stacking_context) => self.box_tree_mut().stacking_context = Some(stacking_context),
+            None => {
+                if let Some(tree) = self.try_box_tree_mut() {
+                    tree.stacking_context = None;
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub fn take_stacking_context(&mut self) -> Option<Box<StackingContext>> {
+        self.try_box_tree_mut()
+            .and_then(|tree| tree.stacking_context.take())
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn sc_contribution_cache(&self) -> &[HoistedPaintChild] {
+        self.box_tree()
+            .map_or(&[], |tree| tree.sc_contribution_cache.as_slice())
+    }
+
+    #[inline]
+    pub fn set_sc_contribution_cache(&mut self, entries: ThinVec<HoistedPaintChild>) {
+        if entries.is_empty() {
+            if let Some(tree) = self.try_box_tree_mut() {
+                tree.sc_contribution_cache.clear();
+            }
+        } else {
+            self.box_tree_mut().sc_contribution_cache = entries;
+        }
+    }
+
+    #[inline]
+    pub fn take_sc_contribution_cache(&mut self) -> ThinVec<HoistedPaintChild> {
+        self.try_box_tree_mut()
+            .map_or_default(|tree| std::mem::take(&mut tree.sc_contribution_cache))
+    }
+
+    #[inline]
+    pub(crate) fn clear_paint_state(&mut self) {
+        if let Some(tree) = self.try_box_tree_mut() {
+            tree.paint_children = None;
+            tree.stacking_context = None;
+            tree.sc_contribution_cache.clear();
+        }
     }
 }
 
 impl Node {
-    pub(crate) fn new(
-        tree: *mut crate::NodeTree,
-        id: NodeId,
-        guard: SharedRwLock,
-        mut data: NodeData,
-    ) -> Self {
-        // Store a handle to the document's shared style lock on the node data.
-        // Both element and document nodes are styled by stylo and so need it.
-        match &mut data {
-            NodeData::Element(data) | NodeData::AnonymousBlock(data) => {
-                data.guard = Some(guard);
-            }
-            NodeData::Document(data) => data.guard = Some(guard),
-            _ => {}
-        }
-
+    pub(crate) fn new(tree: *mut crate::NodeTree, id: NodeId, data: NodeData) -> Self {
         Self {
             tree,
 
@@ -450,16 +644,10 @@ impl Node {
             parent: None,
             children: ThinVec::new(),
             layout_parent: Cell::new(None),
-            oof_containing_block: Cell::new(None),
-            layout_children: RefCell::new(None),
-            hoisted_children: RefCell::new(ThinVec::new()),
-            anonymous_blocks: ThinVec::new(),
-            paint_children: RefCell::new(None),
-            stacking_context: None,
-            sc_contribution_cache: RefCell::new(ThinVec::new()),
 
             flags: NodeFlags::empty(),
             out_of_flow: AtomicBool::new(false),
+            sibling_index: AtomicU32::new(u32::MAX),
             data,
         }
     }
@@ -487,11 +675,12 @@ impl Node {
             })
         });
 
-        let slot = self.transform_mut();
-        match (slot.as_deref_mut(), transform) {
-            (Some(existing), Some(new)) => *existing = new,
-            (None, Some(new)) => *slot = Some(Box::new(new)),
-            (_, None) => *slot = None,
+        match &mut self.data {
+            NodeData::Element(data) | NodeData::AnonymousBlock(data) => {
+                data.set_transform(transform);
+            }
+            NodeData::Document(data) => data.transform = transform,
+            _ => {}
         }
         transform
     }
@@ -509,8 +698,8 @@ impl Node {
             return;
         };
         match index {
-            0 => data.after = value,
-            1 => data.before = value,
+            0 => data.set_after(value),
+            1 => data.set_before(value),
             _ => panic!("Invalid pseudo element index"),
         }
     }
@@ -1068,37 +1257,62 @@ impl Node {
         }
     }
 
-    // Get the index of the current node in the parents child list
+    // Get the index of a child node in this node's child list
     pub fn index_of_child(&self, child_id: NodeId) -> Option<usize> {
-        self.children.iter().position(|id| *id == child_id)
+        if let Some(child) = self.tree().get(child_id)
+            && child.parent == Some(self.id)
+        {
+            let cached = child.sibling_index.load(Ordering::Relaxed);
+            if cached != u32::MAX
+                && let Ok(cached_idx) = usize::try_from(cached)
+                && self.children.get(cached_idx) == Some(&child_id)
+            {
+                return Some(cached_idx);
+            }
+        }
+        let idx = self.children.iter().position(|id| *id == child_id)?;
+        if let Ok(idx_u32) = u32::try_from(idx)
+            && let Some(child) = self.tree().get(child_id)
+            && child.parent == Some(self.id)
+        {
+            child.sibling_index.store(idx_u32, Ordering::Relaxed);
+        }
+        Some(idx)
     }
 
-    // Get the index of the current node in the parents child list
+    // Get the index of the current node in the parent's child list
     pub fn child_index(&self) -> Option<usize> {
-        self.tree()[self.parent?]
-            .children
-            .iter()
-            .position(|id| *id == self.id)
+        let parent = &self.tree()[self.parent?];
+        let cached = self.sibling_index.load(Ordering::Relaxed);
+        if cached != u32::MAX
+            && let Ok(cached_idx) = usize::try_from(cached)
+            && parent.children.get(cached_idx) == Some(&self.id)
+        {
+            return Some(cached_idx);
+        }
+        let idx = parent.children.iter().position(|id| *id == self.id)?;
+        if let Ok(idx_u32) = u32::try_from(idx) {
+            self.sibling_index.store(idx_u32, Ordering::Relaxed);
+        }
+        Some(idx)
     }
 
-    // Get the nth node in the parents child list
+    // Get the nth node in the parent's child list
     pub fn forward(&self, steps: usize) -> Option<&Node> {
-        let child_idx = self.child_index().unwrap_or(0);
-        self.tree()[self.parent?]
+        let parent = &self.tree()[self.parent?];
+        let child_idx = self.child_index()?;
+        parent
             .children
-            .get(child_idx + steps)
+            .get(child_idx.checked_add(steps)?)
             .map(|id| self.with(*id))
     }
 
     pub fn backward(&self, steps: usize) -> Option<&Node> {
-        let child_idx = self.child_index().unwrap_or(0);
-        if child_idx < steps {
-            return None;
-        }
-
-        self.tree()[self.parent?]
+        let parent = &self.tree()[self.parent?];
+        let child_idx = self.child_index()?;
+        parent
             .children
-            .get(child_idx - steps)
+            .get(child_idx.checked_sub(steps)?)
             .map(|id| self.with(*id))
     }
 
@@ -1253,7 +1467,7 @@ impl Node {
             flags |= stylo_taffy::StyleFlags::OVERFLOW_TO_VIEWPORT;
         }
 
-        let collapsed_border = self.element_data().and_then(|el| el.collapsed_border);
+        let collapsed_border = self.element_data().and_then(ElementData::collapsed_border);
         #[cfg(feature = "writing-mode")]
         let mut style = {
             // Own-layout_wm by default: the node's own algorithm reads its style in its own axes
@@ -1378,9 +1592,8 @@ impl Node {
     }
 
     pub fn flush_style_attribute(&mut self, url_extra_data: &UrlExtraData) {
-        if let NodeData::Element(ref mut elem_data) = self.data
-            && let Some(guard) = elem_data.guard.clone()
-        {
+        let guard = self.tree().guard().clone();
+        if let NodeData::Element(ref mut elem_data) = self.data {
             elem_data.flush_style_attribute(&guard, url_extra_data);
         }
     }
@@ -1616,7 +1829,7 @@ impl Node {
 
         let scale = probe.scale;
         let mut probe = probe;
-        if let Some(transform) = self.transform().as_deref() {
+        if let Some(transform) = self.transform() {
             (local_x, local_y, probe) = probe.through(transform.inverse(), local_x, local_y);
         }
 
@@ -1753,7 +1966,7 @@ impl Node {
         // Positive z_index hoisted children
         if matches_hoisted_content
             && reaches_layers
-            && let Some(hoisted) = &self.stacking_context
+            && let Some(hoisted) = self.stacking_context()
             && let Some(hit) = self.hit_hoisted_children(
                 hoisted.pos_z_hoisted_children().rev(),
                 pos,
@@ -1771,7 +1984,7 @@ impl Node {
         // Negative z_index hoisted children
         if matches_hoisted_content
             && reaches_layers
-            && let Some(hoisted) = &self.stacking_context
+            && let Some(hoisted) = self.stacking_context()
             && let Some(hit) = self.hit_hoisted_children(
                 hoisted.neg_z_hoisted_children().rev(),
                 pos,
@@ -1840,7 +2053,7 @@ impl Node {
             || span.bottom < overflow_rect.top() + client_y
             || span.top > overflow_rect.bottom() + client_y);
 
-        let matches_hoisted_content = match &self.stacking_context {
+        let matches_hoisted_content = match self.stacking_context() {
             Some(sc) => {
                 // Both the point (after the scroll adjustment above) and the
                 // bbox are in this node's unscrolled content coordinates.
@@ -1906,7 +2119,7 @@ impl Node {
     ) -> Option<(HitResult, HitPhase)> {
         let is_inline_root = self.flags.is_inline_root();
         let mut deferred: Option<(HitPhase, HitResult)> = None;
-        for child_id in self.paint_children.borrow().iter().flatten().rev() {
+        for child_id in self.paint_children().into_iter().flatten().rev() {
             let Some(child) = self.tree().get(*child_id) else {
                 continue;
             };
@@ -1996,7 +2209,7 @@ impl Node {
                 return Some((hit, phase));
             }
         }
-        for child_id in self.paint_children.borrow().iter().flatten().rev() {
+        for child_id in self.paint_children().into_iter().flatten().rev() {
             let Some(child) = self.tree().get(*child_id) else {
                 continue;
             };
@@ -2384,8 +2597,7 @@ impl Node {
     /// `oof_containing_block` for a hoisted out-of-flow box, otherwise the
     /// `layout_parent`.
     pub fn containing_block(&self) -> Option<NodeId> {
-        self.oof_containing_block
-            .get()
+        self.oof_containing_block()
             .or_else(|| self.layout_parent.get())
             .or_else(|| self.table_part_root())
     }
@@ -2887,7 +3099,7 @@ impl std::fmt::Debug for Node {
             .field("id", &self.id)
             .field("is_inline_root", &self.flags.is_inline_root())
             .field("children", &self.children)
-            .field("layout_children", &self.layout_children.borrow())
+            .field("layout_children", &self.layout_children())
             // .field("style", &self.style)
             .field("node", &self.data)
             .field("stylo_element_data", &self.try_stylo_element_data())
@@ -2991,5 +3203,128 @@ mod test {
             node.element_state().contains(ElementState::ENABLED),
             "Button should be enabled by default"
         );
+    }
+
+    #[test]
+    fn compacted_dom_struct_sizes() {
+        assert!(
+            std::mem::size_of::<crate::Node>() <= 96,
+            "Node grew to {} bytes",
+            std::mem::size_of::<crate::Node>(),
+        );
+        assert!(
+            std::mem::size_of::<ElementData>() <= 176,
+            "ElementData grew to {} bytes",
+            std::mem::size_of::<ElementData>(),
+        );
+        assert!(
+            std::mem::size_of::<crate::node::SpecialElementData>() <= 24,
+            "SpecialElementData grew to {} bytes",
+            std::mem::size_of::<crate::node::SpecialElementData>(),
+        );
+    }
+
+    #[test]
+    fn sibling_index_tracks_insert_remove_reorder_and_recovers_from_direct_mutation() {
+        use selectors::Element as _;
+        use std::sync::atomic::Ordering;
+
+        let mut doc = BaseDocument::new(DocumentConfig::default());
+        let root_id = doc.root_node().id;
+        let mut mutator = doc.mutate();
+        let html = mutator.create_element(qual_name!("html"), vec![]);
+        let body = mutator.create_element(qual_name!("body"), vec![]);
+        let first = mutator.create_element(qual_name!("div"), vec![]);
+        let text_mid = mutator.create_text_node("spacer");
+        let second = mutator.create_element(qual_name!("span"), vec![]);
+        let third = mutator.create_element(qual_name!("p"), vec![]);
+        mutator.append_children(root_id, &[html]);
+        mutator.append_children(html, &[body]);
+        mutator.append_children(body, &[first, text_mid, second, third]);
+        drop(mutator);
+
+        for (expected_idx, child_id) in [first, text_mid, second, third].into_iter().enumerate() {
+            let child = doc.get_node(child_id).expect("child exists");
+            assert_eq!(
+                usize::try_from(child.sibling_index.load(Ordering::Relaxed)).ok(),
+                Some(expected_idx)
+            );
+            assert_eq!(child.child_index(), Some(expected_idx));
+        }
+
+        // Verify direct slice-scanning element sibling traversal skips text nodes.
+        let first_node = doc.get_node(first).expect("first exists");
+        let second_node = doc.get_node(second).expect("second exists");
+        assert_eq!(
+            first_node.next_sibling_element().map(|node| node.id),
+            Some(second)
+        );
+        assert_eq!(
+            second_node.prev_sibling_element().map(|node| node.id),
+            Some(first)
+        );
+        assert_eq!(first_node.prev_sibling_element().map(|node| node.id), None);
+
+        // Insert before middle child and verify indices shift cleanly.
+        let inserted = {
+            let mut mutator = doc.mutate();
+            let node_id = mutator.create_element(qual_name!("em"), vec![]);
+            mutator.insert_nodes_before(second, &[node_id]);
+            node_id
+        };
+        for (expected_idx, child_id) in [first, text_mid, inserted, second, third]
+            .into_iter()
+            .enumerate()
+        {
+            let child = doc.get_node(child_id).expect("child exists");
+            assert_eq!(
+                usize::try_from(child.sibling_index.load(Ordering::Relaxed)).ok(),
+                Some(expected_idx)
+            );
+            assert_eq!(child.child_index(), Some(expected_idx));
+        }
+
+        // Reorder by moving `third` before `first`.
+        doc.mutate().insert_nodes_before(first, &[third]);
+        for (expected_idx, child_id) in [third, first, text_mid, inserted, second]
+            .into_iter()
+            .enumerate()
+        {
+            let child = doc.get_node(child_id).expect("child exists");
+            assert_eq!(
+                usize::try_from(child.sibling_index.load(Ordering::Relaxed)).ok(),
+                Some(expected_idx)
+            );
+            assert_eq!(child.child_index(), Some(expected_idx));
+        }
+
+        // Remove `inserted` and verify detached sentinel + remaining compaction.
+        doc.mutate().remove_node(inserted);
+        assert_eq!(
+            doc.get_node(inserted)
+                .expect("detached node exists")
+                .sibling_index
+                .load(Ordering::Relaxed),
+            u32::MAX
+        );
+        for (expected_idx, child_id) in [third, first, text_mid, second].into_iter().enumerate() {
+            let child = doc.get_node(child_id).expect("child exists");
+            assert_eq!(
+                usize::try_from(child.sibling_index.load(Ordering::Relaxed)).ok(),
+                Some(expected_idx)
+            );
+            assert_eq!(child.child_index(), Some(expected_idx));
+        }
+
+        // Simulate external direct mutation of `pub children` and confirm self-healing fallback.
+        doc.nodes[body].children.reverse();
+        for (expected_idx, child_id) in [second, text_mid, first, third].into_iter().enumerate() {
+            let child = doc.get_node(child_id).expect("child exists");
+            assert_eq!(child.child_index(), Some(expected_idx));
+            assert_eq!(
+                usize::try_from(child.sibling_index.load(Ordering::Relaxed)).ok(),
+                Some(expected_idx)
+            );
+        }
     }
 }

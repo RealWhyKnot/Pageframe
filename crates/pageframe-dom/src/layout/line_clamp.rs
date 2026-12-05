@@ -133,7 +133,10 @@ impl BaseDocument {
     }
 
     fn count_clamped_lines(&mut self, walk: &mut ClampWalk, node_id: NodeId, top: f32) {
-        let Some(children) = self.nodes[node_id].layout_children.borrow().clone() else {
+        let Some(children) = self.nodes[node_id]
+            .layout_children()
+            .map(<[NodeId]>::to_vec)
+        else {
             return;
         };
         let mut shift = 0.0;

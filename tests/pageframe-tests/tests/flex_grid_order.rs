@@ -50,9 +50,7 @@ fn pos_y(doc: &HtmlDocument, selector: &str) -> f32 {
 fn layout_children(doc: &HtmlDocument, selector: &str) -> Vec<NodeId> {
     doc.get_node(id(doc, selector))
         .unwrap()
-        .layout_children
-        .borrow()
-        .as_ref()
+        .layout_children()
         .expect("container should have layout children")
         .to_vec()
 }

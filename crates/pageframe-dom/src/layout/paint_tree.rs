@@ -267,7 +267,7 @@ impl StackingContext {
             let position = child.position(tree, sc_root_id);
             let location = node.final_layout().location;
             let mut overflow = *node.scrollable_overflow();
-            if let Some(transform) = node.transform().as_deref() {
+            if let Some(transform) = node.transform() {
                 overflow = transform.transform_rect_bbox(overflow);
             }
             let left = position.x + location.x;
@@ -361,7 +361,7 @@ impl BaseDocument {
             // parent (z-indexed flex/grid items), which does not damage the
             // node itself, so the role the caller resolved must match the one
             // this node was last built with.
-            let role_unchanged = node.stacking_context.is_some() == stacking_context.is_none();
+            let role_unchanged = node.stacking_context().is_some() == stacking_context.is_none();
             let clean = role_unchanged
                 && !node
                     .damage()
@@ -370,7 +370,7 @@ impl BaseDocument {
                 && !node.is_anonymous();
             if clean {
                 if let Some(stacking_context) = stacking_context {
-                    stacking_context.extend(node.sc_contribution_cache.borrow().iter().cloned());
+                    stacking_context.extend(node.sc_contribution_cache().iter().cloned());
                 }
                 return;
             }
@@ -382,6 +382,10 @@ impl BaseDocument {
         let Some(display) = self.nodes[node_id].display_style() else {
             return;
         };
+        if display.is_none() {
+            self.nodes[node_id].clear_paint_state();
+            return;
+        }
 
         // Entries hoisted out of this subtree are collected directly into the
         // storage that will hold them afterwards: the node's own stacking
@@ -391,16 +395,15 @@ impl BaseDocument {
             let node = &mut self.nodes[node_id];
             let mut entries = match stacking_context {
                 None => node
-                    .stacking_context
-                    .take()
+                    .take_stacking_context()
                     .map_or_default(|sc| sc.children),
-                Some(_) => std::mem::take(&mut *node.sc_contribution_cache.borrow_mut()),
+                Some(_) => node.take_sc_contribution_cache(),
             };
             entries.clear();
             entries
         };
 
-        let children = self.nodes[node_id].layout_children.borrow_mut().take();
+        let children = self.nodes[node_id].take_layout_children();
         if let Some(children) = children {
             self.collect_paint_children(
                 node_id,
@@ -409,17 +412,17 @@ impl BaseDocument {
                 stacking_context.is_none(),
                 &mut entries,
             );
-            *self.nodes[node_id].layout_children.borrow_mut() = Some(children);
+            self.nodes[node_id].set_layout_children(Some(children));
         }
 
         let node = &mut self.nodes[node_id];
         if let Some(stacking_context) = stacking_context {
-            node.stacking_context = None;
+            node.set_stacking_context(None);
             stacking_context.extend(entries.iter().cloned());
-            *node.sc_contribution_cache.borrow_mut() = entries;
+            node.set_sc_contribution_cache(entries);
         } else {
-            node.sc_contribution_cache.borrow_mut().clear();
-            node.stacking_context = Some(Box::new(StackingContext::from_children(entries)));
+            node.set_sc_contribution_cache(ThinVec::new());
+            node.set_stacking_context(Some(Box::new(StackingContext::from_children(entries))));
         }
     }
 
@@ -438,8 +441,7 @@ impl BaseDocument {
         // Appendix E). Boxes whose layout-parent chain does not lead through
         // a layout child of this node come after all of them.
         let mut hoisted_past_parent: Vec<(usize, NodeId)> = self.nodes[node_id]
-            .hoisted_children
-            .borrow()
+            .hoisted_children()
             .iter()
             .copied()
             .filter(|&id| {
@@ -489,8 +491,7 @@ impl BaseDocument {
             // block is not its layout parent is owned by the containing block;
             // its layout parent neither visits nor lists it.
             let owned_here = self.nodes[child_id]
-                .oof_containing_block
-                .get()
+                .oof_containing_block()
                 .is_none_or(|cb| cb == node_id)
                 || self.nodes[child_id].stays_in_ancestor_group();
             if owned_here {
@@ -522,9 +523,7 @@ impl BaseDocument {
         self.scratch.keyed_children[keyed_base..].sort_by_key(|&(paint_order, _)| paint_order);
 
         let mut paint_children = self.nodes[node_id]
-            .paint_children
-            .borrow_mut()
-            .take()
+            .take_paint_children()
             .unwrap_or_default();
         paint_children.clear();
         paint_children.extend(
@@ -533,7 +532,7 @@ impl BaseDocument {
                 .drain(keyed_base..)
                 .map(|(_, id)| id),
         );
-        *self.nodes[node_id].paint_children.borrow_mut() = Some(paint_children);
+        self.nodes[node_id].set_paint_children(Some(paint_children));
     }
 
     fn visit_owned_paint_child(
@@ -868,7 +867,7 @@ impl Node {
         if self.flags.is_in_top_layer() {
             return AncestorGroup::Left(1.0);
         }
-        let Some(containing_block) = self.oof_containing_block.get() else {
+        let Some(containing_block) = self.oof_containing_block() else {
             return AncestorGroup::Left(1.0);
         };
         let mut is_in_context = false;
@@ -989,8 +988,7 @@ impl Node {
     pub fn inline_ancestor_opacity(&self) -> f32 {
         let layout_parent = self.layout_parent.get();
         let escaped_block = self
-            .oof_containing_block
-            .get()
+            .oof_containing_block()
             .filter(|block| Some(*block) != layout_parent && !self.stays_in_ancestor_group());
         let stop = escaped_block.or(layout_parent);
         let next_ancestor =
@@ -1029,7 +1027,7 @@ impl Node {
         let mut outer_block = if self.stays_in_ancestor_group() {
             None
         } else {
-            self.oof_containing_block.get()
+            self.oof_containing_block()
         };
         let mut opacity = 1.0;
         let mut part = self.parent.map(|id| self.with(id));

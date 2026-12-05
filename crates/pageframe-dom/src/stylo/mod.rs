@@ -174,6 +174,10 @@ impl crate::document::BaseDocument {
     }
 
     pub fn resolve_stylist(&mut self, now: f64) {
+        let _ = self.resolve_stylist_inner(now);
+    }
+
+    pub(crate) fn resolve_stylist_inner(&mut self, now: f64) -> bool {
         style::thread_state::enter(ThreadState::LAYOUT);
 
         let Some(root_id) = TDocument::as_node(&&self.nodes[self.root_node_id])
@@ -182,13 +186,13 @@ impl crate::document::BaseDocument {
             .map(|el| el.id)
         else {
             style::thread_state::exit(ThreadState::LAYOUT);
-            return;
+            return false;
         };
 
         // Mark actively animating nodes as dirty
         self.advance_animations_before_restyle(now);
 
-        let (nodes_needing_style_image_flush, placeholder_hosts) = {
+        let (traversed, nodes_needing_style_image_flush, placeholder_hosts, container_nodes) = {
             let guard = self.guard.read();
             let guards = StylesheetGuards {
                 author: &guard,
@@ -218,11 +222,13 @@ impl crate::document::BaseDocument {
             let root = self.root_element();
             let token = RecalcStyle::pre_traverse(root, &context);
 
+            let traversed = token.should_traverse();
             let mut nodes_needing_style_image_flush = Vec::new();
             let mut placeholder_hosts = Vec::new();
-            if token.should_traverse() {
+            let mut container_nodes = Vec::new();
+            if traversed {
                 // Style the elements, resolving their data
-                let mut traverser = RecalcStyle::new(context);
+                let mut style_traverser = RecalcStyle::new(context);
                 // `Sequential` bypasses Stylo's global pool. See `StyleThreading`.
                 let parallel = matches!(self.style_threading, StyleThreading::Parallel);
                 {
@@ -233,29 +239,41 @@ impl crate::document::BaseDocument {
                     });
                     let pool_guard = parallel.then(|| STYLE_THREAD_POOL.pool());
                     style::driver::traverse_dom(
-                        &traverser,
+                        &style_traverser,
                         token,
                         pool_guard.as_ref().and_then(|guard| guard.as_ref()),
                     );
                 }
                 nodes_needing_style_image_flush = std::mem::take(
-                    traverser
+                    style_traverser
                         .nodes_needing_style_image_flush
                         .get_mut()
                         .unwrap_or_else(PoisonError::into_inner),
                 );
                 placeholder_hosts = std::mem::take(
-                    traverser
+                    style_traverser
                         .placeholder_hosts
                         .get_mut()
                         .unwrap_or_else(PoisonError::into_inner),
                 );
+                container_nodes = std::mem::take(
+                    style_traverser
+                        .container_nodes
+                        .get_mut()
+                        .unwrap_or_else(PoisonError::into_inner),
+                );
             }
-            (nodes_needing_style_image_flush, placeholder_hosts)
+            (
+                traversed,
+                nodes_needing_style_image_flush,
+                placeholder_hosts,
+                container_nodes,
+            )
         };
         self.pending_placeholder_hosts.extend(placeholder_hosts);
         self.pending_style_image_nodes
             .extend(nodes_needing_style_image_flush);
+        self.container_nodes.extend(container_nodes);
 
         for opaque in self.snapshots.keys() {
             let id = opaque_node_id(*opaque);
@@ -271,6 +289,7 @@ impl crate::document::BaseDocument {
         self.stylist.rule_tree().maybe_gc();
 
         style::thread_state::exit(ThreadState::LAYOUT);
+        traversed
     }
 
     /// Compute the style of an element which the regular style traversal
@@ -485,30 +504,25 @@ impl selectors::Element for PageframeNode<'_> {
         matches!(self.data, NodeData::AnonymousBlock(_))
     }
 
-    // These methods are implemented naively since we only threaded real nodes and not fake nodes
-    // we should try and use `find` instead of this foward/backward stuff since its ugly and slow
     fn prev_sibling_element(&self) -> Option<Self> {
-        let mut offset = 1;
-        while let Some(node) = self.backward(offset) {
-            if node.is_element() {
-                return Some(node);
-            }
-            offset += 1;
-        }
-
-        None
+        let parent = &self.tree()[self.parent?];
+        let idx = self.child_index()?;
+        parent.children[..idx]
+            .iter()
+            .rev()
+            .map(|&id| self.with(id))
+            .find(NodeInfo::is_element)
     }
 
     fn next_sibling_element(&self) -> Option<Self> {
-        let mut offset = 1;
-        while let Some(node) = self.forward(offset) {
-            if node.is_element() {
-                return Some(node);
-            }
-            offset += 1;
-        }
-
-        None
+        let parent = &self.tree()[self.parent?];
+        let idx = self.child_index()?;
+        parent
+            .children
+            .get(idx + 1..)?
+            .iter()
+            .map(|&id| self.with(id))
+            .find(NodeInfo::is_element)
     }
 
     fn first_element_child(&self) -> Option<Self> {
@@ -1507,7 +1521,7 @@ impl<'a> TElement for PageframeNode<'a> {
             return euclid::default::Size2D::default();
         }
         self.element_data()
-            .and_then(|element| element.container_size)
+            .and_then(crate::ElementData::container_size)
             .map_or_else(euclid::default::Size2D::default, |size| {
                 euclid::default::Size2D::new(
                     Some(app_units::Au::from_f32_px(size.width)),
@@ -1585,6 +1599,7 @@ pub(crate) struct RecalcStyle<'a> {
     /// because their style changed during this traversal.
     nodes_needing_style_image_flush: Mutex<Vec<NodeId>>,
     placeholder_hosts: Mutex<Vec<NodeId>>,
+    container_nodes: Mutex<Vec<NodeId>>,
 }
 
 impl<'a> RecalcStyle<'a> {
@@ -1593,6 +1608,7 @@ impl<'a> RecalcStyle<'a> {
             context,
             nodes_needing_style_image_flush: Mutex::new(Vec::new()),
             placeholder_hosts: Mutex::new(Vec::new()),
+            container_nodes: Mutex::new(Vec::new()),
         }
     }
 }
@@ -1622,6 +1638,16 @@ impl<'dom> DomTraversal<PageframeNode<'dom>> for RecalcStyle<'_> {
             }
             if let Some(style) = data.styles.get_primary() {
                 el.record_out_of_flow(style);
+                if !style.get_box().container_type.is_normal()
+                    || el
+                        .element_data()
+                        .is_some_and(|element| element.container_size().is_some())
+                {
+                    self.container_nodes
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(el.id);
+                }
             }
 
             if !data.damage.is_empty() {
@@ -1769,11 +1795,11 @@ fn needs_style_image_flush(node: &Node, style: &ComputedValues) -> bool {
     node.data.downcast_element().is_some_and(|el| {
         out_of_sync(
             &style.get_background().background_image.0,
-            &el.background_images,
-        ) || out_of_sync(&style.get_svg().mask_image.0, &el.mask_images)
+            el.background_images(),
+        ) || out_of_sync(&style.get_svg().mask_image.0, el.mask_images())
             || out_of_sync(
                 std::slice::from_ref(&style.get_border().border_image_source),
-                &el.border_images,
+                el.border_images(),
             )
     })
 }

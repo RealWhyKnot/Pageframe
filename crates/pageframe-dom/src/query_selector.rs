@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+
 use pageframe_traits::node_id::NodeId;
 use selectors::SelectorList;
 use smallvec::SmallVec;
@@ -9,6 +11,66 @@ use style::selector_parser::{SelectorImpl, SelectorParser};
 use style_traits::ParseError;
 
 use crate::{BaseDocument, Node};
+
+const SELECTOR_CACHE_CAPACITY: usize = 64;
+const SELECTOR_CACHE_MAX_LEN: usize = 2048;
+
+struct SelectorCache {
+    entries: Vec<(String, SelectorList<SelectorImpl>)>,
+}
+
+impl SelectorCache {
+    const fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    fn get(&mut self, input: &str) -> Option<SelectorList<SelectorImpl>> {
+        let pos = self
+            .entries
+            .iter()
+            .rposition(|(key, _)| key.as_str() == input)?;
+        let last = self.entries.len() - 1;
+        if pos != last {
+            let entry = self.entries.remove(pos);
+            self.entries.push(entry);
+        }
+        self.entries.last().map(|(_, list)| list.clone())
+    }
+
+    fn insert(&mut self, input: &str, list: SelectorList<SelectorImpl>) {
+        if let Some(pos) = self
+            .entries
+            .iter()
+            .rposition(|(key, _)| key.as_str() == input)
+        {
+            self.entries.remove(pos);
+        } else if self.entries.len() >= SELECTOR_CACHE_CAPACITY {
+            self.entries.remove(0);
+        }
+        self.entries.push((input.to_string(), list));
+    }
+
+    #[cfg(test)]
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    #[cfg(test)]
+    fn contains(&self, input: &str) -> bool {
+        self.entries.iter().any(|(key, _)| key.as_str() == input)
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+thread_local! {
+    static SELECTOR_CACHE: RefCell<SelectorCache> = const { RefCell::new(SelectorCache::new()) };
+}
 
 impl BaseDocument {
     /// Find the node with the specified id attribute (if one exists).
@@ -206,7 +268,18 @@ impl BaseDocument {
         input: &str,
     ) -> Result<SelectorList<SelectorImpl>, ParseError> {
         let url_extra_data = self.url.url_extra_data();
-        SelectorParser::parse_author_origin_no_namespace(input, &url_extra_data)
+        let cacheable =
+            !url_extra_data.chrome_rules_enabled() && input.len() <= SELECTOR_CACHE_MAX_LEN;
+        if cacheable
+            && let Some(cached) = SELECTOR_CACHE.with(|cache| cache.borrow_mut().get(input))
+        {
+            return Ok(cached);
+        }
+        let parsed = SelectorParser::parse_author_origin_no_namespace(input, &url_extra_data)?;
+        if cacheable {
+            SELECTOR_CACHE.with(|cache| cache.borrow_mut().insert(input, parsed.clone()));
+        }
+        Ok(parsed)
     }
 }
 
@@ -271,5 +344,58 @@ impl Node {
         }
 
         element_closest(self, selector_list, self.owner_doc().quirks_mode()).map(|node| node.id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SELECTOR_CACHE, SELECTOR_CACHE_CAPACITY};
+    use crate::{BaseDocument, DocumentConfig};
+
+    #[test]
+    fn selector_parse_cache_hits_evicts_lru_and_skips_invalid() {
+        SELECTOR_CACHE.with(|cache| cache.borrow_mut().clear());
+        let doc = BaseDocument::new(DocumentConfig::default());
+
+        assert!(SELECTOR_CACHE.with(|cache| !cache.borrow().contains("div.card > span")));
+        let first = doc
+            .try_parse_selector_list("div.card > span")
+            .expect("valid selector parses");
+        assert!(SELECTOR_CACHE.with(|cache| cache.borrow().contains("div.card > span")));
+
+        let second = doc
+            .try_parse_selector_list("div.card > span")
+            .expect("cached selector returns");
+        assert_eq!(first, second);
+
+        assert!(doc.try_parse_selector_list("div[broken==").is_err());
+        assert!(SELECTOR_CACHE.with(|cache| !cache.borrow().contains("div[broken==")));
+
+        for index in 0..SELECTOR_CACHE_CAPACITY {
+            let selector = format!(".item-{index}");
+            let _ = doc
+                .try_parse_selector_list(&selector)
+                .expect("valid class selector parses");
+        }
+        assert_eq!(
+            SELECTOR_CACHE.with(|cache| cache.borrow().len()),
+            SELECTOR_CACHE_CAPACITY
+        );
+        assert!(
+            SELECTOR_CACHE.with(|cache| !cache.borrow().contains("div.card > span")),
+            "least-recently-used entry should be evicted once capacity is exceeded"
+        );
+        assert!(SELECTOR_CACHE.with(|cache| cache.borrow().contains(".item-0")));
+
+        // Re-touch `.item-0` so it becomes MRU, then insert one more selector to evict `.item-1`.
+        let _ = doc
+            .try_parse_selector_list(".item-0")
+            .expect("cached selector returns");
+        let _ = doc
+            .try_parse_selector_list(".item-newest")
+            .expect("new selector parses");
+        assert!(SELECTOR_CACHE.with(|cache| cache.borrow().contains(".item-0")));
+        assert!(SELECTOR_CACHE.with(|cache| !cache.borrow().contains(".item-1")));
+        assert!(SELECTOR_CACHE.with(|cache| cache.borrow().contains(".item-newest")));
     }
 }

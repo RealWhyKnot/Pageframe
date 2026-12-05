@@ -32,6 +32,7 @@ use super::stylo_data::StyloData;
 use super::svg::SvgImageData;
 use super::{Attribute, Attributes};
 use crate::Document;
+use crate::layout::paint_tree::{HoistedPaintChild, StackingContext};
 use crate::layout::table::TableContext;
 use crate::node::{TextBrush, TextInputData, TextLayout};
 
@@ -46,6 +47,79 @@ macro_rules! local_names {
 
 pub(crate) fn parse_classes(value: &str) -> ThinVec<Atom> {
     value.split_ascii_whitespace().map(Atom::from).collect()
+}
+
+/// Layout and paint box-tree topology for elements and the document root.
+///
+/// Stored lazily behind `Option<Box<NodeBoxTree>>` on [`ElementData`] and
+/// [`DocumentData`] so text, comment, hidden, and non-box elements pay no
+/// per-node storage cost.
+#[derive(Debug, Default)]
+pub struct NodeBoxTree {
+    /// A separate child list that includes anonymous collections of inline elements.
+    pub layout_children: Option<ThinVec<NodeId>>,
+    /// Out-of-flow (absolutely/fixed positioned) boxes for which this node is the
+    /// containing block. Recorded by Taffy's out-of-flow positioning pass. The
+    /// `Layout.location` of these boxes is relative to this node's border box.
+    pub hoisted_children: ThinVec<NodeId>,
+    /// For an out-of-flow box that was hoisted by Taffy's out-of-flow positioning
+    /// pass, the node whose `hoisted_children` list contains it (its containing
+    /// block). `None` for in-flow boxes.
+    pub oof_containing_block: Option<NodeId>,
+    /// Anonymous block boxes created for this node during layout construction.
+    ///
+    /// Anonymous blocks live only in the slab (they are not part of the DOM
+    /// `children` list), so we track the ones we own here to be able to
+    /// deallocate them when this node is reconstructed.
+    pub anonymous_blocks: ThinVec<NodeId>,
+    /// The same as `layout_children`, but sorted by z-index.
+    pub paint_children: Option<ThinVec<NodeId>>,
+    pub stacking_context: Option<Box<StackingContext>>,
+    /// The hoisted entries this node's subtree pushed into the enclosing
+    /// stacking context on its last (non-skipped) paint-tree build. Replayed
+    /// when the subtree is skipped as clean. Empty for stacking-context roots.
+    pub sc_contribution_cache: ThinVec<HoistedPaintChild>,
+}
+
+/// Cold/rare per-element fields stored lazily behind `Option<Box<ElementRareData>>`.
+#[derive(Debug, Clone)]
+pub struct ElementRareData {
+    // Pseudo element nodes
+    pub before: Option<NodeId>,
+    pub after: Option<NodeId>,
+    /// The element's template contents (\<template\> elements only)
+    pub template_contents: Option<NodeId>,
+    pub(crate) container_size: Option<taffy::Size<f32>>,
+    pub(crate) collapsed_border: Option<taffy::Rect<f32>>,
+    pub background_images: ThinVec<Option<ImageResourceData>>,
+    pub mask_images: ThinVec<Option<ImageResourceData>>,
+    pub border_images: ThinVec<Option<ImageResourceData>>,
+    /// Detailed layout information from the most recent layout (currently
+    /// grid track sizing information for grid containers only). Used by
+    /// devtools grid inspection and out-of-flow grid-area positioning.
+    pub detailed_layout_info: taffy::DetailedLayoutInfo<Atom>,
+    /// Data associated with display: list-item. Note that this display mode
+    /// does not exclude `inline_layout_data`
+    pub list_item_data: Option<ListItemLayout>,
+    pub transform: Option<Affine>,
+}
+
+impl Default for ElementRareData {
+    fn default() -> Self {
+        Self {
+            before: None,
+            after: None,
+            template_contents: None,
+            container_size: None,
+            collapsed_border: None,
+            background_images: ThinVec::new(),
+            mask_images: ThinVec::new(),
+            border_images: ThinVec::new(),
+            detailed_layout_info: taffy::DetailedLayoutInfo::None,
+            list_item_data: None,
+            transform: None,
+        }
+    }
 }
 
 #[expect(
@@ -81,26 +155,8 @@ pub struct ElementData {
     ///   - The text editor for input/textarea elements
     pub special_data: SpecialElementData,
 
-    pub background_images: ThinVec<Option<ImageResourceData>>,
-
-    pub mask_images: ThinVec<Option<ImageResourceData>>,
-    pub border_images: ThinVec<Option<ImageResourceData>>,
-
     /// Parley text layout (elements with inline inner display mode only)
     pub inline_layout_data: Option<Box<TextLayout>>,
-
-    /// Data associated with display: list-item. Note that this display mode
-    /// does not exclude `inline_layout_data`
-    pub list_item_data: Option<Box<ListItemLayout>>,
-
-    pub(crate) container_size: Option<taffy::Size<f32>>,
-
-    pub(crate) collapsed_border: Option<taffy::Rect<f32>>,
-
-    /// The element's template contents (\<template\> elements only)
-    pub template_contents: Option<NodeId>,
-    // /// Whether the node is a [HTML integration point] (https://html.spec.whatwg.org/multipage/#html-integration-point)
-    // pub mathml_annotation_xml_integration_point: bool,
 
     // ---------------------------------------------------------------------
     // Fields moved from `Node`. These live on the element data so that the
@@ -109,9 +165,6 @@ pub struct ElementData {
     /// Style data from stylo, plus a lock guard that allows access to it.
     pub stylo_element_data: StyloData,
     pub selector_flags: Cell<ElementSelectorFlags>,
-    /// A clone of the document's shared style lock. Set when the owning
-    /// [`Node`](super::Node) is constructed.
-    pub guard: Option<SharedRwLock>,
     pub element_state: ElementState,
     pub has_snapshot: bool,
     pub snapshot_handled: AtomicBool,
@@ -126,20 +179,14 @@ pub struct ElementData {
     /// for elements that have never animated.
     pub may_have_animations: AtomicBool,
 
-    // Pseudo element nodes
-    pub before: Option<NodeId>,
-    pub after: Option<NodeId>,
-
-    /// Detailed layout information from the most recent layout (currently
-    /// grid track sizing information for grid containers only). Used by
-    /// devtools grid inspection and out-of-flow grid-area positioning.
-    pub detailed_layout_info: taffy::DetailedLayoutInfo<Atom>,
-
     // Taffy layout data:
     pub display_constructed_as: StyloDisplay,
     /// Layout output state (`None` until layout first writes to this node).
     pub layout_data: Option<Box<LayoutData>>,
-    pub transform: Option<Box<Affine>>,
+    /// Layout and paint box-tree state (`None` until construction/paint writes to this node).
+    pub box_tree: Option<Box<NodeBoxTree>>,
+    /// Cold/rare element fields (`None` until first written).
+    pub rare: Option<Box<ElementRareData>>,
 }
 
 /// Taffy layout output state (cache, layouts, scroll offset and overflow).
@@ -242,6 +289,206 @@ impl ElementData {
     pub fn layout_data_mut(&mut self) -> &mut LayoutData {
         self.layout_data.get_or_insert_default()
     }
+
+    #[must_use]
+    #[inline]
+    pub fn rare(&self) -> Option<&ElementRareData> {
+        self.rare.as_deref()
+    }
+
+    #[inline]
+    pub fn rare_mut(&mut self) -> &mut ElementRareData {
+        self.rare.get_or_insert_default()
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn before(&self) -> Option<NodeId> {
+        self.rare.as_deref().and_then(|rare| rare.before)
+    }
+
+    #[inline]
+    pub fn set_before(&mut self, value: Option<NodeId>) {
+        if value.is_none() && self.rare.is_none() {
+            return;
+        }
+        self.rare_mut().before = value;
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn after(&self) -> Option<NodeId> {
+        self.rare.as_deref().and_then(|rare| rare.after)
+    }
+
+    #[inline]
+    pub fn set_after(&mut self, value: Option<NodeId>) {
+        if value.is_none() && self.rare.is_none() {
+            return;
+        }
+        self.rare_mut().after = value;
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn template_contents(&self) -> Option<NodeId> {
+        self.rare.as_deref().and_then(|rare| rare.template_contents)
+    }
+
+    #[inline]
+    pub fn set_template_contents(&mut self, value: Option<NodeId>) {
+        if value.is_none() && self.rare.is_none() {
+            return;
+        }
+        self.rare_mut().template_contents = value;
+    }
+
+    #[must_use]
+    #[inline]
+    pub(crate) fn container_size(&self) -> Option<taffy::Size<f32>> {
+        self.rare.as_deref().and_then(|rare| rare.container_size)
+    }
+
+    #[inline]
+    pub(crate) fn set_container_size(&mut self, value: Option<taffy::Size<f32>>) {
+        if value.is_none() && self.rare.is_none() {
+            return;
+        }
+        self.rare_mut().container_size = value;
+    }
+
+    #[must_use]
+    #[inline]
+    pub(crate) fn collapsed_border(&self) -> Option<taffy::Rect<f32>> {
+        self.rare.as_deref().and_then(|rare| rare.collapsed_border)
+    }
+
+    #[inline]
+    pub(crate) fn set_collapsed_border(&mut self, value: Option<taffy::Rect<f32>>) {
+        if value.is_none() && self.rare.is_none() {
+            return;
+        }
+        self.rare_mut().collapsed_border = value;
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn background_images(&self) -> &[Option<ImageResourceData>] {
+        self.rare
+            .as_deref()
+            .map_or(&[], |rare| rare.background_images.as_slice())
+    }
+
+    #[inline]
+    pub fn background_images_mut(&mut self) -> &mut ThinVec<Option<ImageResourceData>> {
+        &mut self.rare_mut().background_images
+    }
+
+    #[inline]
+    pub(crate) fn try_background_images_mut(
+        &mut self,
+    ) -> Option<&mut ThinVec<Option<ImageResourceData>>> {
+        self.rare
+            .as_deref_mut()
+            .map(|rare| &mut rare.background_images)
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn mask_images(&self) -> &[Option<ImageResourceData>] {
+        self.rare
+            .as_deref()
+            .map_or(&[], |rare| rare.mask_images.as_slice())
+    }
+
+    #[inline]
+    pub fn mask_images_mut(&mut self) -> &mut ThinVec<Option<ImageResourceData>> {
+        &mut self.rare_mut().mask_images
+    }
+
+    #[inline]
+    pub(crate) fn try_mask_images_mut(
+        &mut self,
+    ) -> Option<&mut ThinVec<Option<ImageResourceData>>> {
+        self.rare.as_deref_mut().map(|rare| &mut rare.mask_images)
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn border_images(&self) -> &[Option<ImageResourceData>] {
+        self.rare
+            .as_deref()
+            .map_or(&[], |rare| rare.border_images.as_slice())
+    }
+
+    #[inline]
+    pub fn border_images_mut(&mut self) -> &mut ThinVec<Option<ImageResourceData>> {
+        &mut self.rare_mut().border_images
+    }
+
+    #[inline]
+    pub(crate) fn try_border_images_mut(
+        &mut self,
+    ) -> Option<&mut ThinVec<Option<ImageResourceData>>> {
+        self.rare.as_deref_mut().map(|rare| &mut rare.border_images)
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn detailed_layout_info(&self) -> &taffy::DetailedLayoutInfo<Atom> {
+        self.rare
+            .as_deref()
+            .map_or(&taffy::DetailedLayoutInfo::None, |rare| {
+                &rare.detailed_layout_info
+            })
+    }
+
+    #[inline]
+    pub fn set_detailed_layout_info(&mut self, info: taffy::DetailedLayoutInfo<Atom>) {
+        if matches!(info, taffy::DetailedLayoutInfo::None) && self.rare.is_none() {
+            return;
+        }
+        self.rare_mut().detailed_layout_info = info;
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn list_item_data(&self) -> Option<&ListItemLayout> {
+        self.rare
+            .as_deref()
+            .and_then(|rare| rare.list_item_data.as_ref())
+    }
+
+    #[inline]
+    pub fn list_item_data_mut(&mut self) -> Option<&mut ListItemLayout> {
+        self.rare
+            .as_deref_mut()
+            .and_then(|rare| rare.list_item_data.as_mut())
+    }
+
+    #[inline]
+    pub fn set_list_item_data(&mut self, value: Option<ListItemLayout>) {
+        if value.is_none() && self.rare.is_none() {
+            return;
+        }
+        self.rare_mut().list_item_data = value;
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn transform(&self) -> Option<&Affine> {
+        self.rare
+            .as_deref()
+            .and_then(|rare| rare.transform.as_ref())
+    }
+
+    #[inline]
+    pub fn set_transform(&mut self, value: Option<Affine>) {
+        if value.is_none() && self.rare.is_none() {
+            return;
+        }
+        self.rare_mut().transform = value;
+    }
 }
 
 impl DocumentData {
@@ -271,9 +518,6 @@ pub struct DocumentData {
     /// `for_parent()` flag is applied while matching the root `<html>` element,
     /// whose parent node is the document.
     pub selector_flags: Cell<ElementSelectorFlags>,
-    /// A clone of the document's shared style lock. Set when the owning
-    /// [`Node`](super::Node) is constructed.
-    pub guard: Option<SharedRwLock>,
     pub dirty_descendants: AtomicBool,
     pub damaged_descendants: AtomicBool,
     pub element_state: ElementState,
@@ -282,7 +526,9 @@ pub struct DocumentData {
     pub display_constructed_as: StyloDisplay,
     /// Layout output state (`None` until layout first writes to this node).
     pub layout_data: Option<Box<LayoutData>>,
-    pub transform: Option<Box<Affine>>,
+    /// Layout and paint box-tree state (`None` until construction/paint writes to this node).
+    pub box_tree: Option<Box<NodeBoxTree>>,
+    pub transform: Option<Affine>,
 }
 
 // Hand-written like `ElementData`'s, because `ElementSelectorFlags` does not
@@ -291,7 +537,6 @@ impl std::fmt::Debug for DocumentData {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DocumentData")
             .field("stylo_element_data", &self.stylo_element_data)
-            .field("guard", &self.guard)
             .field("dirty_descendants", &self.dirty_descendants)
             .field("damaged_descendants", &self.damaged_descendants)
             .field("element_state", &self.element_state)
@@ -310,7 +555,6 @@ impl DocumentData {
         Self {
             stylo_element_data: StyloData::default(),
             selector_flags: Cell::new(ElementSelectorFlags::empty()),
-            guard: None,
             dirty_descendants: AtomicBool::new(true),
             damaged_descendants: AtomicBool::new(true),
             element_state: ElementState::empty(),
@@ -318,6 +562,7 @@ impl DocumentData {
             snapshot_handled: AtomicBool::new(false),
             display_constructed_as: StyloDisplay::Block,
             layout_data: None,
+            box_tree: None,
             transform: None,
         }
     }
@@ -333,10 +578,7 @@ impl Clone for DocumentData {
     fn clone(&self) -> Self {
         // Runtime style/layout state is reset (the document node is not
         // meaningfully cloneable), matching `ElementData`'s clone semantics.
-        Self {
-            guard: self.guard.clone(),
-            ..Self::new()
-        }
+        Self::new()
     }
 }
 
@@ -349,14 +591,10 @@ impl std::fmt::Debug for ElementData {
             .field("is_focussable", &self.is_focussable)
             .field("style_attribute", &self.style_attribute)
             .field("special_data", &self.special_data)
-            .field("background_images", &self.background_images)
-            .field("mask_images", &self.mask_images)
-            .field("border_images", &self.border_images)
             .field("inline_layout_data", &self.inline_layout_data)
-            .field("list_item_data", &self.list_item_data)
-            .field("template_contents", &self.template_contents)
             .field("element_state", &self.element_state)
             .field("display_constructed_as", &self.display_constructed_as)
+            .field("rare", &self.rare)
             .finish_non_exhaustive()
     }
 }
@@ -368,6 +606,29 @@ impl Clone for ElementData {
     /// the clone behaves like a freshly-created element that has not yet been
     /// styled or laid out.
     fn clone(&self) -> Self {
+        let rare = self.rare.as_deref().and_then(|rare| {
+            let has_cloned_content = !rare.background_images.is_empty()
+                || !rare.mask_images.is_empty()
+                || !rare.border_images.is_empty()
+                || rare.list_item_data.is_some()
+                || rare.collapsed_border.is_some()
+                || rare.template_contents.is_some();
+            has_cloned_content.then(|| {
+                Box::new(ElementRareData {
+                    before: None,
+                    after: None,
+                    template_contents: rare.template_contents,
+                    container_size: None,
+                    collapsed_border: rare.collapsed_border,
+                    background_images: rare.background_images.clone(),
+                    mask_images: rare.mask_images.clone(),
+                    border_images: rare.border_images.clone(),
+                    detailed_layout_info: taffy::DetailedLayoutInfo::None,
+                    list_item_data: rare.list_item_data.clone(),
+                    transform: None,
+                })
+            })
+        });
         Self {
             name: self.name.clone(),
             id: self.id.clone(),
@@ -376,31 +637,21 @@ impl Clone for ElementData {
             is_focussable: self.is_focussable,
             style_attribute: self.style_attribute.clone(),
             special_data: self.special_data.clone(),
-            background_images: self.background_images.clone(),
-            mask_images: self.mask_images.clone(),
-            border_images: self.border_images.clone(),
             inline_layout_data: self.inline_layout_data.clone(),
-            list_item_data: self.list_item_data.clone(),
-            collapsed_border: self.collapsed_border,
-            template_contents: self.template_contents,
 
             // Runtime state: reset to defaults.
-            container_size: None,
             stylo_element_data: StyloData::default(),
             selector_flags: Cell::new(ElementSelectorFlags::empty()),
-            guard: self.guard.clone(),
             element_state: self.element_state,
             has_snapshot: false,
             snapshot_handled: AtomicBool::new(false),
             dirty_descendants: AtomicBool::new(true),
             damaged_descendants: AtomicBool::new(true),
             may_have_animations: AtomicBool::new(false),
-            before: None,
-            after: None,
-            detailed_layout_info: taffy::DetailedLayoutInfo::None,
             display_constructed_as: StyloDisplay::Block,
             layout_data: None,
-            transform: None,
+            box_tree: None,
+            rare,
         }
     }
 }
@@ -424,10 +675,10 @@ pub enum SpecialElementType {
 #[derive(Default)]
 pub enum SpecialElementData {
     /// A sub-document such an \<iframe\> or \<web-view\> element
-    SubDocument(Box<dyn Document>),
+    SubDocument(Box<Box<dyn Document>>),
     /// A custom widget
     #[cfg(feature = "custom-widget")]
-    CustomWidget(CustomWidgetData),
+    CustomWidget(Box<CustomWidgetData>),
     /// A stylesheet
     Stylesheet(DocumentStyleSheet),
     /// An \<img\> element's image data
@@ -439,13 +690,13 @@ pub enum SpecialElementData {
     /// Pre-computed table layout data
     TableRoot(Arc<TableContext>),
     /// Parley text editor (text inputs)
-    TextInput(TextInputData),
+    TextInput(Box<TextInputData>),
     /// Checkbox checked state
     CheckboxInput(bool),
     RangeInput(f64),
     /// Selected files
     #[cfg(feature = "file-input")]
-    FileInput(FileData),
+    FileInput(Box<FileData>),
     /// No data (for nodes that don't need any node-specific data)
     #[default]
     None,
@@ -501,30 +752,20 @@ impl ElementData {
             is_focussable: false,
             style_attribute: None,
             inline_layout_data: None,
-            list_item_data: None,
-            container_size: None,
-            collapsed_border: None,
             special_data: SpecialElementData::None,
-            template_contents: None,
-            background_images: ThinVec::new(),
-            mask_images: ThinVec::new(),
-            border_images: ThinVec::new(),
 
             stylo_element_data: StyloData::default(),
             selector_flags: Cell::new(ElementSelectorFlags::empty()),
-            guard: None,
             element_state: ElementState::empty(),
             has_snapshot: false,
             snapshot_handled: AtomicBool::new(false),
             dirty_descendants: AtomicBool::new(true),
             damaged_descendants: AtomicBool::new(true),
             may_have_animations: AtomicBool::new(false),
-            before: None,
-            after: None,
-            detailed_layout_info: taffy::DetailedLayoutInfo::None,
             display_constructed_as: StyloDisplay::Block,
             layout_data: None,
-            transform: None,
+            box_tree: None,
+            rare: None,
         };
         data.flush_link_state();
 
@@ -597,7 +838,7 @@ impl ElementData {
     }
 
     pub fn has_collapsed_border(&self) -> bool {
-        self.collapsed_border.is_some()
+        self.collapsed_border().is_some()
     }
 
     /// Whether this element is a link (an `<a>` or `<area>` element with an `href` attribute)
@@ -668,14 +909,14 @@ impl ElementData {
 
     pub fn sub_doc_data(&self) -> Option<&dyn Document> {
         match &self.special_data {
-            SpecialElementData::SubDocument(data) => Some(data.as_ref()),
+            SpecialElementData::SubDocument(data) => Some(data.as_ref().as_ref()),
             _ => None,
         }
     }
 
     pub fn sub_doc_data_mut(&mut self) -> Option<&mut dyn Document> {
         match &mut self.special_data {
-            SpecialElementData::SubDocument(data) => Some(data.as_mut()),
+            SpecialElementData::SubDocument(data) => Some(data.as_mut().as_mut()),
             _ => None,
         }
     }
@@ -920,7 +1161,7 @@ impl ElementData {
     }
 
     pub fn set_sub_document(&mut self, sub_document: Box<dyn Document>) {
-        self.special_data = SpecialElementData::SubDocument(sub_document);
+        self.special_data = SpecialElementData::SubDocument(Box::new(sub_document));
     }
 
     pub fn remove_sub_document(&mut self) {
@@ -933,7 +1174,8 @@ impl ElementData {
         for attr in self.attrs.iter() {
             widget.attribute_changed(&attr.name.local, None, Some(&attr.value));
         }
-        self.special_data = SpecialElementData::CustomWidget(CustomWidgetData::new(widget));
+        self.special_data =
+            SpecialElementData::CustomWidget(Box::new(CustomWidgetData::new(widget)));
     }
 
     #[cfg(feature = "custom-widget")]
@@ -1137,7 +1379,7 @@ pub struct DateIndicator {
 pub enum ImageData {
     Raster(RasterImageData),
     #[cfg(feature = "svg")]
-    Svg(SvgImageData),
+    Svg(Box<SvgImageData>),
     None,
 }
 

@@ -158,7 +158,7 @@ impl InnerTextCollector {
             for &child_id in &node.children {
                 self.visit_child(node.with(child_id), filter);
             }
-        } else if let Some(children) = node.layout_children.borrow().as_ref() {
+        } else if let Some(children) = node.layout_children() {
             for &child_id in children {
                 self.visit_child(node.with(child_id), filter);
             }
@@ -272,7 +272,7 @@ fn is_last_table_cell(cell: &Node) -> bool {
 fn inside_marker_len(root: &Node, text: &str) -> usize {
     let Some(list_item) = root
         .element_data()
-        .and_then(|el| el.list_item_data.as_deref())
+        .and_then(pageframe_dom::ElementData::list_item_data)
     else {
         return 0;
     };

@@ -55,7 +55,7 @@ pub(super) fn number_list_items(doc: &mut BaseDocument, node_id: NodeId) {
     };
     for item in items {
         if let Some(element_data) = doc.nodes[item].element_data_mut() {
-            element_data.list_item_data = None;
+            element_data.set_list_item_data(None);
         }
     }
     if !renumber_from_wrapper(doc, owner, node_id) {
@@ -78,7 +78,7 @@ fn renumber_from_wrapper(doc: &mut BaseDocument, owner: NodeId, wrapper: NodeId)
         Some(item) => {
             let stored = doc.nodes[item]
                 .element_data()
-                .and_then(|element_data| element_data.list_item_data.as_ref())
+                .and_then(crate::ElementData::list_item_data)
                 .map(|data| data.ordinal);
             match stored {
                 Some(stored) => stored,
@@ -226,7 +226,7 @@ fn number_node(
 ) -> bool {
     if !is_list_item(doc, child) {
         if let Some(element_data) = doc.nodes[child].element_data_mut() {
-            element_data.list_item_data = None;
+            element_data.set_list_item_data(None);
         }
         return !(pass.goes_through_wrappers() && is_wrapper(doc, child))
             || collect_list_item_children(doc, ordinal, step, child, pass);
@@ -239,15 +239,15 @@ fn number_node(
     let is_current = matches!(pass, Pass::Refresh | Pass::Tail)
         && doc.nodes[child]
             .element_data()
-            .and_then(|element_data| element_data.list_item_data.as_ref())
+            .and_then(crate::ElementData::list_item_data)
             .is_some_and(|data| data.ordinal == *ordinal);
     if is_current && pass == Pass::Tail {
         return false;
     }
     if !is_current {
-        let layout = list_item_layout(doc, child, *ordinal).map(Box::new);
+        let layout = list_item_layout(doc, child, *ordinal);
         if let Some(element_data) = doc.nodes[child].element_data_mut() {
-            element_data.list_item_data = layout;
+            element_data.set_list_item_data(layout);
         }
     }
     collect_list_item_children(doc, ordinal, step, child, pass)

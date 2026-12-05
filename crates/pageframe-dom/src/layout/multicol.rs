@@ -612,8 +612,7 @@ impl BaseDocument {
             );
             return;
         }
-        let children = node.layout_children.borrow();
-        for &child_id in children.iter().flatten() {
+        for &child_id in node.layout_children().into_iter().flatten() {
             let child = &self.nodes[child_id];
             if child.is_out_of_flow() {
                 continue;

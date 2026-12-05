@@ -194,9 +194,8 @@ fn range_endpoints(doc: &BaseDocument) -> Option<[Range; 2]> {
         // Anonymous inline roots are rebuilt, so compare their stable location.
         let (id, index) = if node.is_anonymous() {
             let parent = doc.get_node(node.parent?)?;
-            let children = parent.layout_children.borrow();
+            let children = parent.layout_children()?;
             let index = children
-                .as_ref()?
                 .iter()
                 .take_while(|&&child| child != node.id)
                 .filter(|&&child| doc.get_node(child).is_some_and(Node::is_anonymous))

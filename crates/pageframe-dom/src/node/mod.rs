@@ -25,10 +25,10 @@ pub use custom_widget::{
     ComputedStyles, CustomWidgetData, CustomWidgetStatus, ProxyRenderContext, Widget,
 };
 pub use element::{
-    CanvasData, DateField, DateIndicator, DocumentData, ElementData, GaugeRegion, ImageData,
-    ImageFallback, ImageResourceData, LayoutData, ListItemLayout, ListItemLayoutPosition, Marker,
-    MarkerShape, MarkerSymbol, PixelFormat, RasterImageData, SpecialElementData,
-    SpecialElementType, Status, UnsnappedBox,
+    CanvasData, DateField, DateIndicator, DocumentData, ElementData, ElementRareData, GaugeRegion,
+    ImageData, ImageFallback, ImageResourceData, LayoutData, ListItemLayout,
+    ListItemLayoutPosition, Marker, MarkerShape, MarkerSymbol, NodeBoxTree, PixelFormat,
+    RasterImageData, SpecialElementData, SpecialElementType, Status, UnsnappedBox,
 };
 pub(crate) use element::{parse_classes, parse_html_float};
 pub use node::*;

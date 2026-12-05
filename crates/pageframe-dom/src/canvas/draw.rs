@@ -8,10 +8,88 @@ use super::paint::{Clip, CompositeOp, Paint, Source, Target};
 use super::raster::{self, FillRule, Mask, rasterize};
 use super::shadow::shadow_mask;
 use super::text;
-use super::{Canvas2D, ClipState};
+use super::{Canvas2D, ClipState, DrawState};
 
 const STROKE_TOLERANCE: f64 = 0.05;
 const MAX_DASHES: f64 = 1_000_000.0;
+
+struct SurfaceMut<'a> {
+    pixels: &'a mut [u8],
+    width: usize,
+    height: usize,
+    all_transparent: &'a mut bool,
+    known_opaque: &'a mut bool,
+    dirty: &'a mut bool,
+}
+
+fn state_shadow_active(state: &DrawState) -> bool {
+    state.shadow_color.a > 0.0
+        && (state.shadow_blur > 0.0 || state.shadow_offset_x != 0.0 || state.shadow_offset_y != 0.0)
+}
+
+fn target_for<'a>(pixels: &'a mut [u8], width: usize, clip: &'a ClipState) -> Target<'a> {
+    let clip = match clip {
+        ClipState::None => Clip::None,
+        ClipState::Rect { x0, y0, x1, y1 } => Clip::Rect {
+            x0: *x0,
+            y0: *y0,
+            x1: *x1,
+            y1: *y1,
+        },
+        ClipState::Mask(mask) => Clip::Mask(mask.as_slice()),
+    };
+    Target {
+        pixels,
+        width,
+        clip,
+    }
+}
+
+fn draw_mask_with(
+    surface: &mut SurfaceMut<'_>,
+    state: &DrawState,
+    mask: &Mask,
+    source: &Source<'_>,
+) {
+    let alpha = state.global_alpha.to_f32().unwrap_or(0.0);
+    let op = state.composite;
+    if state_shadow_active(state) {
+        let offset = (state.shadow_offset_x, state.shadow_offset_y);
+        if let Some(shadow) = shadow_mask(
+            mask,
+            state.shadow_blur,
+            offset,
+            surface.width,
+            surface.height,
+        ) {
+            let color = Source::Solid(state.shadow_color.premultiplied(source.alpha_hint()));
+            target_for(surface.pixels, surface.width, &state.clip)
+                .composite(&shadow, &color, alpha, op);
+        }
+    }
+    target_for(surface.pixels, surface.width, &state.clip).composite(mask, source, alpha, op);
+    *surface.all_transparent = false;
+    if matches!(op, CompositeOp::DestinationOut | CompositeOp::Xor) {
+        *surface.known_opaque = false;
+    }
+    *surface.dirty = true;
+}
+
+fn paint_path_with(
+    surface: &mut SurfaceMut<'_>,
+    state: &DrawState,
+    device: &BezPath,
+    rule: FillRule,
+    paint: &Paint,
+) {
+    let Some(mask) = rasterize(device, rule, surface.width, surface.height) else {
+        return;
+    };
+    let Some(source) = Source::from_paint(paint, state.transform) else {
+        return;
+    };
+    draw_mask_with(surface, state, &mask, &source);
+}
 
 fn clamp_coord_to_usize(value: f64, limit: u32) -> usize {
     value.clamp(0.0, f64::from(limit)).to_usize().unwrap_or(0)
@@ -30,60 +108,25 @@ impl Canvas2D {
     }
 
     pub(crate) fn target(&mut self) -> Target<'_> {
-        let clip = match &self.state.clip {
-            ClipState::None => Clip::None,
-            ClipState::Rect { x0, y0, x1, y1 } => Clip::Rect {
-                x0: *x0,
-                y0: *y0,
-                x1: *x1,
-                y1: *y1,
-            },
-            ClipState::Mask(mask) => Clip::Mask(mask.as_slice()),
-        };
-        Target {
-            pixels: &mut self.pixels,
-            width: usize::try_from(self.width).unwrap_or(0),
-            clip,
-        }
+        let width = usize::try_from(self.width).unwrap_or(0);
+        target_for(&mut self.pixels, width, &self.state.clip)
     }
 
     pub(super) fn shadow_active(&self) -> bool {
-        let state = &self.state;
-        state.shadow_color.a > 0.0
-            && (state.shadow_blur > 0.0
-                || state.shadow_offset_x != 0.0
-                || state.shadow_offset_y != 0.0)
+        state_shadow_active(&self.state)
     }
 
     pub(crate) fn draw_mask(&mut self, mask: &Mask, source: &Source<'_>) {
-        let alpha = self.state.global_alpha.to_f32().unwrap_or(0.0);
-        let op = self.state.composite;
-        if self.shadow_active() {
-            let (width, height) = self.size();
-            let offset = (self.state.shadow_offset_x, self.state.shadow_offset_y);
-            if let Some(shadow) = shadow_mask(mask, self.state.shadow_blur, offset, width, height) {
-                let color =
-                    Source::Solid(self.state.shadow_color.premultiplied(source.alpha_hint()));
-                self.target().composite(&shadow, &color, alpha, op);
-            }
-        }
-        self.target().composite(mask, source, alpha, op);
-        self.all_transparent = false;
-        if matches!(op, CompositeOp::DestinationOut | CompositeOp::Xor) {
-            self.known_opaque = false;
-        }
-        self.touch();
-    }
-
-    fn paint_path(&mut self, device: &BezPath, rule: FillRule, paint: &Paint) {
         let (width, height) = self.size();
-        let Some(mask) = rasterize(device, rule, width, height) else {
-            return;
+        let mut surface = SurfaceMut {
+            pixels: &mut self.pixels,
+            width,
+            height,
+            all_transparent: &mut self.all_transparent,
+            known_opaque: &mut self.known_opaque,
+            dirty: &mut self.dirty,
         };
-        let Some(source) = Source::from_paint(paint, self.state.transform) else {
-            return;
-        };
-        self.draw_mask(&mask, &source);
+        draw_mask_with(&mut surface, &self.state, mask, source);
     }
 
     fn stroke_outline(&self, device: &BezPath) -> Option<BezPath> {
@@ -92,13 +135,20 @@ impl Canvas2D {
         if det.abs() < 1e-12 || device.is_empty() {
             return None;
         }
-        let user = transform.inverse() * device.clone();
+        let is_identity = transform == Affine::IDENTITY;
+        let user_owned;
+        let user: &BezPath = if is_identity {
+            device
+        } else {
+            user_owned = transform.inverse() * device.clone();
+            &user_owned
+        };
         let state = &self.state;
         let mut style = Stroke::new(state.line_width)
             .with_join(state.line_join)
             .with_miter_limit(state.miter_limit)
             .with_caps(state.line_cap);
-        let tolerance = raster::tolerance_for(&user, STROKE_TOLERANCE / det.abs().sqrt())?;
+        let tolerance = raster::tolerance_for(user, STROKE_TOLERANCE / det.abs().sqrt())?;
         let period = state.dash.iter().sum::<f64>();
         if period > 0.0 {
             let dash_count = u32::try_from(state.dash.len()).map_or(f64::INFINITY, f64::from);
@@ -108,25 +158,72 @@ impl Canvas2D {
             }
         }
         let outline = kurbo::stroke(user.iter(), &style, &StrokeOpts::default(), tolerance);
-        Some(transform * outline)
+        Some(if is_identity {
+            outline
+        } else {
+            transform * outline
+        })
     }
 
     fn stroke_device(&mut self, device: &BezPath) {
         if let Some(outline) = self.stroke_outline(device) {
-            let paint = self.state.stroke.clone();
-            self.paint_path(&outline, FillRule::NonZero, &paint);
+            let (width, height) = self.size();
+            let mut surface = SurfaceMut {
+                pixels: &mut self.pixels,
+                width,
+                height,
+                all_transparent: &mut self.all_transparent,
+                known_opaque: &mut self.known_opaque,
+                dirty: &mut self.dirty,
+            };
+            paint_path_with(
+                &mut surface,
+                &self.state,
+                &outline,
+                FillRule::NonZero,
+                &self.state.stroke,
+            );
         }
     }
 
     pub fn fill(&mut self, rule: FillRule) {
-        let path = self.path.bez.clone();
-        let paint = self.state.fill.clone();
-        self.paint_path(&path, rule, &paint);
+        let (width, height) = self.size();
+        let mut surface = SurfaceMut {
+            pixels: &mut self.pixels,
+            width,
+            height,
+            all_transparent: &mut self.all_transparent,
+            known_opaque: &mut self.known_opaque,
+            dirty: &mut self.dirty,
+        };
+        paint_path_with(
+            &mut surface,
+            &self.state,
+            &self.path.bez,
+            rule,
+            &self.state.fill,
+        );
     }
 
     pub fn stroke(&mut self) {
-        let path = self.path.bez.clone();
-        self.stroke_device(&path);
+        if let Some(outline) = self.stroke_outline(&self.path.bez) {
+            let (width, height) = self.size();
+            let mut surface = SurfaceMut {
+                pixels: &mut self.pixels,
+                width,
+                height,
+                all_transparent: &mut self.all_transparent,
+                known_opaque: &mut self.known_opaque,
+                dirty: &mut self.dirty,
+            };
+            paint_path_with(
+                &mut surface,
+                &self.state,
+                &outline,
+                FillRule::NonZero,
+                &self.state.stroke,
+            );
+        }
     }
 
     pub fn clip(&mut self, rule: FillRule) {
@@ -373,8 +470,22 @@ impl Canvas2D {
             return;
         }
         if let Some(path) = self.rect_path(pos_x, pos_y, width, height) {
-            let paint = self.state.fill.clone();
-            self.paint_path(&path, FillRule::NonZero, &paint);
+            let (surface_w, surface_h) = self.size();
+            let mut surface = SurfaceMut {
+                pixels: &mut self.pixels,
+                width: surface_w,
+                height: surface_h,
+                all_transparent: &mut self.all_transparent,
+                known_opaque: &mut self.known_opaque,
+                dirty: &mut self.dirty,
+            };
+            paint_path_with(
+                &mut surface,
+                &self.state,
+                &path,
+                FillRule::NonZero,
+                &self.state.fill,
+            );
         }
     }
 
@@ -482,11 +593,23 @@ impl Canvas2D {
         let Some(mask) = rasterize(&path, FillRule::NonZero, width, height) else {
             return;
         };
-        let paint = self.state.fill.clone();
-        let Some(source) = Source::from_paint(&paint, self.state.transform) else {
+        let Some(source) = Source::from_paint(&self.state.fill, self.state.transform) else {
             return;
         };
-        self.draw_mask(&mask.text_contrast(width), &source);
+        let mut surface = SurfaceMut {
+            pixels: &mut self.pixels,
+            width,
+            height,
+            all_transparent: &mut self.all_transparent,
+            known_opaque: &mut self.known_opaque,
+            dirty: &mut self.dirty,
+        };
+        draw_mask_with(
+            &mut surface,
+            &self.state,
+            &mask.text_contrast(width),
+            &source,
+        );
     }
 
     pub fn stroke_text(

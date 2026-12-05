@@ -76,9 +76,7 @@ fn id(doc: &HtmlDocument, selector: &str) -> NodeId {
 fn anonymous_children(doc: &HtmlDocument, owner: NodeId) -> Vec<NodeId> {
     doc.get_node(owner)
         .unwrap()
-        .layout_children
-        .borrow()
-        .as_ref()
+        .layout_children()
         .unwrap()
         .iter()
         .copied()

@@ -3,7 +3,7 @@ use pageframe_traits::node_id::NodeId;
 use stylo_taffy::CopyStyleGetters;
 
 use crate::net::ResourceHandler;
-use crate::node::{Node, NodeFlags};
+use crate::node::{Node, NodeFlags, NodeKind};
 use crate::tree::NodeTree;
 use crate::{
     BaseDocument, net::ImageHandler, node::ImageResourceData, node::Status, util::ImageLayerKind,
@@ -14,6 +14,7 @@ use style::properties::generated::longhands::position::computed_value::T as Posi
 use style::selector_parser::{PseudoElement, RestyleDamage};
 use style::shared_lock::StylesheetGuards;
 use style::url::ComputedUrl;
+use style::values::computed::Display as StyloDisplay;
 use style::values::generics::image::Image as StyloImage;
 use style::values::specified::align::AlignFlags;
 use style::values::specified::box_::DisplayInside;
@@ -115,32 +116,28 @@ impl BaseDocument {
         }
 
         // A child's `order` changed: this container re-collects (and so re-sorts)
-        // its layout children. Only the direct parent consumes the flag, and the
-        // resulting `CONSTRUCT_BOX` is not forwarded further up: the container's
-        // own box is unchanged, so ancestors need only `RELAYOUT` (always set
-        // alongside `REORDER_CHILDREN`) plus `CONSTRUCT_DESCENDENT` so that a
-        // traversal gated on it still reaches this container.
+        // its layout children. Only the direct flex/grid container consumes the flag
+        // (passing transparently through `display: contents`), and the resulting
+        // `CONSTRUCT_BOX` is not forwarded further up: the container's own box is
+        // unchanged, so ancestors need only `RELAYOUT` plus `CONSTRUCT_DESCENDENT`.
+        let constructed_inside = self.nodes[node_id].display_constructed_as().inside();
         let reorder = damage_from_children.contains(REORDER_CHILDREN)
             && matches!(
-                self.nodes[node_id].display_constructed_as().inside(),
+                constructed_inside,
                 DisplayInside::Flex | DisplayInside::Grid
             );
-        damage_from_children.remove(REORDER_CHILDREN);
+        if constructed_inside != DisplayInside::Contents {
+            damage_from_children.remove(REORDER_CHILDREN);
+        }
         damage |= damage_from_children;
 
         // Put children back
         self.nodes[node_id].children = children;
 
-        if damage.contains(CONSTRUCT_BOX) {
-            damage.insert(RestyleDamage::RELAYOUT);
-        }
-
-        // Compute damage to propagate to parent
-        let mut damage_for_parent = damage; // & RestyleDamage::RELAYOUT;
+        let own_constructs_box = own_damage.contains(CONSTRUCT_BOX);
 
         if reorder {
             damage.insert(CONSTRUCT_BOX);
-            damage_for_parent.insert(CONSTRUCT_DESCENDENT);
         }
 
         // An inline `<svg>` is rendered from a snapshot of its subtree (with
@@ -159,15 +156,31 @@ impl BaseDocument {
         if !own_damage.is_empty() && !damage.intersects(CONSTRUCT_BOX | CONSTRUCT_FC) {
             let anonymous_damage = self.refresh_anonymous_block_styles(node_id);
             damage |= anonymous_damage;
-            damage_for_parent |= anonymous_damage;
+        }
+
+        if damage.intersects(CONSTRUCT_BOX | CONSTRUCT_FC) {
+            damage.insert(RestyleDamage::RELAYOUT);
+        }
+
+        // Compute damage to propagate to parent without escalating `CONSTRUCT_BOX | CONSTRUCT_FC`
+        // past formatting-context boundaries. Use `remove` rather than `& !`, because
+        // `bitflags`' `!` truncates to Stylo's known bits (`0b1111`) and would drop
+        // Pageframe-specific bits (`CONSTRUCT_DESCENDENT`, `REORDER_CHILDREN`).
+        let mut damage_for_parent = damage;
+        damage_for_parent.remove(CONSTRUCT_BOX | CONSTRUCT_FC);
+        if damage.intersects(CONSTRUCT_BOX | CONSTRUCT_FC) {
+            damage_for_parent.insert(CONSTRUCT_DESCENDENT);
+            if own_constructs_box || !is_construction_boundary(&self.nodes[node_id]) {
+                damage_for_parent.insert(CONSTRUCT_FC);
+            }
         }
 
         let node = &mut self.nodes[node_id];
 
-        // If the node or any of it's children have been mutated or their layout styles
-        // have changed, then we should clear it's layout cache.
+        // If the node or any of its children have been mutated or their layout styles
+        // have changed, then we should clear its layout cache.
         let mut invalidate_anonymous_ancestors = false;
-        if damage.intersects(ONLY_RELAYOUT | CONSTRUCT_BOX) {
+        if damage.intersects(ONLY_RELAYOUT | CONSTRUCT_BOX | CONSTRUCT_FC) {
             node.invalidate_layout_cache();
             invalidate_anonymous_ancestors = true;
             damage.remove(ONLY_RELAYOUT);
@@ -224,7 +237,7 @@ impl BaseDocument {
     /// Refresh owned anonymous boxes without revisiting their DOM children.
     fn refresh_anonymous_block_styles(&mut self, node_id: NodeId) -> RestyleDamage {
         // Skip owners with no anonymous boxes to refresh.
-        if self.nodes[node_id].anonymous_blocks.is_empty() {
+        if self.nodes[node_id].anonymous_blocks().is_empty() {
             return RestyleDamage::empty();
         }
 
@@ -243,7 +256,7 @@ impl BaseDocument {
         };
 
         // Take the ownership list so we can mutate nodes without copying it.
-        let anonymous_blocks = std::mem::take(&mut self.nodes[node_id].anonymous_blocks);
+        let anonymous_blocks = self.nodes[node_id].take_anonymous_blocks();
         let mut damage_for_parent = RestyleDamage::empty();
         for &anonymous_id in &anonymous_blocks {
             let (mut damage, changed) = {
@@ -297,7 +310,7 @@ impl BaseDocument {
         }
 
         // Restore the ownership list and return the combined damage.
-        self.nodes[node_id].anonymous_blocks = anonymous_blocks;
+        self.nodes[node_id].set_anonymous_blocks(anonymous_blocks);
         damage_for_parent
     }
 
@@ -332,7 +345,7 @@ impl BaseDocument {
         if !has_damage && !node.has_damaged_descendants() && !is_anonymous {
             return;
         }
-        let anonymous_blocks = std::mem::take(&mut node.anonymous_blocks);
+        let anonymous_blocks = node.take_anonymous_blocks();
         let children = std::mem::take(&mut node.children);
         let (before, after) = (node.before(), node.after());
 
@@ -352,7 +365,7 @@ impl BaseDocument {
         }
 
         let node = &mut self.nodes[node_id];
-        node.anonymous_blocks = anonymous_blocks;
+        node.set_anonymous_blocks(anonymous_blocks);
         node.children = children;
         node.clear_damage_mut();
         node.unset_damaged_descendants();
@@ -360,32 +373,34 @@ impl BaseDocument {
     }
 }
 
-// fn is_fc_root(style: &ComputedValues) -> bool {
-//     let display = style.clone_display();
-//     let display_inside = display.inside();
-
-//     match display_inside {
-//         DisplayInside::Flow => {
-//             // Depends on parent context
-//             false
-//         }
-
-//         DisplayInside::None => true,
-//         DisplayInside::FlowRoot => true,
-//         DisplayInside::Flex => true,
-//         DisplayInside::Grid => true,
-//         DisplayInside::Table => true,
-//         DisplayInside::TableCell => true,
-
-//         DisplayInside::Contents => false,
-//         DisplayInside::TableRowGroup => false,
-//         DisplayInside::TableColumn => false,
-//         DisplayInside::TableColumnGroup => false,
-//         DisplayInside::TableHeaderGroup => false,
-//         DisplayInside::TableFooterGroup => false,
-//         DisplayInside::TableRow => false,
-//     }
-// }
+fn is_construction_boundary(node: &Node) -> bool {
+    if node.data.kind() == NodeKind::Document {
+        return true;
+    }
+    let Some(display) = node.primary_styles().map(|style| style.clone_display()) else {
+        return false;
+    };
+    let is_ruby = node.is_ruby_box();
+    let is_boundary_display = |display: StyloDisplay| -> bool {
+        if matches!(
+            display.outside(),
+            DisplayOutside::InternalTable | DisplayOutside::TableCaption
+        ) {
+            return display.inside() == DisplayInside::TableCell;
+        }
+        match display.inside() {
+            DisplayInside::Flow => display.outside() == DisplayOutside::Block && !is_ruby,
+            DisplayInside::FlowRoot
+            | DisplayInside::Flex
+            | DisplayInside::Grid
+            | DisplayInside::Table
+            | DisplayInside::TableCell
+            | DisplayInside::None => true,
+            _ => false,
+        }
+    };
+    is_boundary_display(display) && is_boundary_display(*node.display_constructed_as())
+}
 
 pub(crate) fn compute_layout_damage(old: &ComputedValues, new: &ComputedValues) -> RestyleDamage {
     let box_tree_needs_rebuild = || {
@@ -603,16 +618,30 @@ impl BaseDocument {
             return;
         };
 
-        let (style_images, elem_images) = match kind {
-            ImageLayerKind::Background => (
-                &style.get_background().background_image.0[..],
-                &mut elem.background_images,
-            ),
-            ImageLayerKind::Mask => (&style.get_svg().mask_image.0[..], &mut elem.mask_images),
-            ImageLayerKind::Border => (
-                std::slice::from_ref(&style.get_border().border_image_source),
-                &mut elem.border_images,
-            ),
+        let style_images = match kind {
+            ImageLayerKind::Background => &style.get_background().background_image.0[..],
+            ImageLayerKind::Mask => &style.get_svg().mask_image.0[..],
+            ImageLayerKind::Border => std::slice::from_ref(&style.get_border().border_image_source),
+        };
+        let has_style_url = style_images
+            .iter()
+            .any(|img| matches!(img, StyloImage::Url(ComputedUrl::Valid(_))));
+        let elem_images = if has_style_url {
+            match kind {
+                ImageLayerKind::Background => elem.background_images_mut(),
+                ImageLayerKind::Mask => elem.mask_images_mut(),
+                ImageLayerKind::Border => elem.border_images_mut(),
+            }
+        } else {
+            let existing = match kind {
+                ImageLayerKind::Background => elem.try_background_images_mut(),
+                ImageLayerKind::Mask => elem.try_mask_images_mut(),
+                ImageLayerKind::Border => elem.try_border_images_mut(),
+            };
+            if let Some(existing) = existing {
+                existing.clear();
+            }
+            return;
         };
 
         let len = style_images.len();
@@ -675,5 +704,83 @@ impl BaseDocument {
             // Element will always exist due to resize_with above
             elem_images[idx] = new_image;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        ALL_DAMAGE, CONSTRUCT_BOX, CONSTRUCT_DESCENDENT, CONSTRUCT_FC, ONLY_RELAYOUT,
+        REORDER_CHILDREN,
+    };
+    use crate::{Attribute, BaseDocument, DocumentConfig, qual_name};
+    use pageframe_traits::shell::{ColorScheme, Viewport};
+    use style::selector_parser::RestyleDamage;
+
+    #[test]
+    fn propagate_damage_preserves_custom_flags_past_boundaries() {
+        let mut doc = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        });
+        let root_id = doc.root_node().id;
+
+        let (html_id, body_id, outer_id, inner_id, leaf_id, flex_id, item_id) = {
+            let mut mutator = doc.mutate();
+            let html = mutator.create_element(qual_name!("html", html), vec![]);
+            let body = mutator.create_element(qual_name!("body", html), vec![]);
+            let outer = mutator.create_element(qual_name!("div", html), vec![]);
+            let inner = mutator.create_element(qual_name!("div", html), vec![]);
+            let leaf = mutator.create_element(qual_name!("div", html), vec![]);
+            let flex = mutator.create_element(
+                qual_name!("div", html),
+                vec![Attribute {
+                    name: qual_name!("style"),
+                    value: "display:flex".to_string(),
+                }],
+            );
+            let item = mutator.create_element(qual_name!("div", html), vec![]);
+            mutator.append_children(inner, &[leaf]);
+            mutator.append_children(outer, &[inner]);
+            mutator.append_children(flex, &[item]);
+            mutator.append_children(body, &[outer, flex]);
+            mutator.append_children(html, &[body]);
+            mutator.append_children(root_id, &[html]);
+            (html, body, outer, inner, leaf, flex, item)
+        };
+
+        doc.resolve(0.0);
+
+        // Box construction on a nested leaf stops `CONSTRUCT_FC` at its block parent (`inner`)
+        // while keeping `CONSTRUCT_DESCENDENT` and `ONLY_RELAYOUT` all the way to `html`.
+        doc.nodes[leaf_id].insert_damage(ALL_DAMAGE);
+        let root_damage = doc.propagate_damage_flags(html_id);
+        assert!(root_damage.contains(CONSTRUCT_DESCENDENT));
+        assert!(root_damage.contains(ONLY_RELAYOUT));
+        assert!(!root_damage.intersects(CONSTRUCT_BOX | CONSTRUCT_FC));
+
+        let inner_damage = doc.nodes[inner_id].damage().expect("inner has style data");
+        assert!(inner_damage.contains(CONSTRUCT_FC));
+        for ancestor_id in [outer_id, body_id, html_id] {
+            let ancestor_damage = doc.nodes[ancestor_id]
+                .damage()
+                .expect("ancestor has style data");
+            assert!(ancestor_damage.contains(CONSTRUCT_DESCENDENT));
+            assert!(!ancestor_damage.intersects(CONSTRUCT_BOX | CONSTRUCT_FC));
+        }
+
+        doc.clear_damage_and_dirty_flags(root_id);
+
+        // `REORDER_CHILDREN` must reach the enclosing flex container without being truncated,
+        // triggering `CONSTRUCT_BOX` on the flex container and `CONSTRUCT_DESCENDENT` above it.
+        doc.nodes[item_id].insert_damage(RestyleDamage::RELAYOUT | REORDER_CHILDREN);
+        let reorder_root_damage = doc.propagate_damage_flags(html_id);
+        assert!(reorder_root_damage.contains(CONSTRUCT_DESCENDENT));
+        assert!(reorder_root_damage.contains(ONLY_RELAYOUT));
+        assert!(!reorder_root_damage.intersects(CONSTRUCT_BOX | CONSTRUCT_FC | REORDER_CHILDREN));
+
+        let flex_damage = doc.nodes[flex_id].damage().expect("flex has style data");
+        assert!(flex_damage.contains(CONSTRUCT_BOX));
+        assert!(!flex_damage.contains(REORDER_CHILDREN));
     }
 }

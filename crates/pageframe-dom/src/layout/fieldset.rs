@@ -55,9 +55,7 @@ impl BaseDocument {
         })?;
         let legend = &self.nodes[legend_id];
         let is_layout_child = node
-            .layout_children
-            .borrow()
-            .as_ref()
+            .layout_children()
             .is_some_and(|children| children.contains(&legend_id));
         let renders = is_layout_child
             && legend.taffy_display() != Display::None
@@ -173,11 +171,9 @@ impl LayoutPassState<'_> {
         let shift = edges.border_top.min(legend_height);
         if inputs.run_mode == RunMode::PerformLayout {
             let legend_top = self.legend_margin_top(legend_id, content_width);
-            let children = self.nodes[fieldset]
-                .layout_children
-                .borrow()
-                .clone()
-                .unwrap_or_default();
+            let children: Vec<NodeId> = self.nodes[fieldset]
+                .layout_children()
+                .map_or_else(Vec::new, <[NodeId]>::to_vec);
             for child_id in children {
                 if child_id == legend_id {
                     self.nodes[child_id].unrounded_layout_mut().location.y =

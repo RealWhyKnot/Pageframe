@@ -160,7 +160,7 @@ impl BaseDocument {
 
         let _ = writeln!(stdout, "Layout Parent: {:?}", node.layout_parent.get());
 
-        let layout_children: Option<Vec<_>> = node.layout_children.borrow().as_ref().map(|lc| {
+        let layout_children: Option<Vec<_>> = node.layout_children().map(|lc| {
             lc.iter()
                 .map(|id| &self.nodes[*id])
                 .map(|node| (node.id, node.order(), node.node_debug_str()))
@@ -170,7 +170,7 @@ impl BaseDocument {
             let _ = writeln!(stdout, "Layout Children: {layout_children:?}");
         }
 
-        let paint_children: Option<Vec<_>> = node.paint_children.borrow().as_ref().map(|lc| {
+        let paint_children: Option<Vec<_>> = node.paint_children().map(|lc| {
             lc.iter()
                 .map(|id| &self.nodes[*id])
                 .map(|node| (node.id, node.order(), node.node_debug_str()))

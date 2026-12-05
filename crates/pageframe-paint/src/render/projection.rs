@@ -192,7 +192,7 @@ fn triangle_path(triangle: [Point; 3]) -> BezPath {
 
 impl PageframeDomPainter<'_, '_> {
     pub(super) fn projection(&self, node: &Node) -> Option<Projection> {
-        node.transform().as_ref()?;
+        node.transform()?;
         let styles = node.primary_styles()?;
         let matrix = pageframe_dom::resolve_projective_transform(
             styles.get_box(),

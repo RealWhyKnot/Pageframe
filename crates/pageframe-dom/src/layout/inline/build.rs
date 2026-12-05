@@ -291,7 +291,7 @@ fn push_inside_list_marker(
         ..
     }) = root_node
         .element_data()
-        .and_then(|el| el.list_item_data.as_deref())
+        .and_then(crate::ElementData::list_item_data)
     else {
         return false;
     };

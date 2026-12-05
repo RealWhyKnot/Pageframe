@@ -1,15 +1,25 @@
 use anyrender::PaintScene as _;
 use anyrender::recording::{RenderCommand, Scene};
-use kurbo::{Affine, Rect, Shape as _, Vec2};
+use kurbo::{Affine, BezPath, PathEl, Rect, Shape as _, Stroke, Vec2};
 use num_traits::ToPrimitive as _;
 use pageframe_dom::util::ToColorColor as _;
+use std::cell::RefCell;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::mem::discriminant;
 use std::sync::Arc;
 use style::color::AbsoluteColor;
 use style::computed_values::filter::single_value::T as StyloFilter;
 
+use crate::gradient::hash_peniko_gradient;
+use crate::image_cache::ImageCache;
 use crate::text::gaussian_blur;
 
 const MAX_FILTER_IMAGE_SIDE: f64 = 8192.0;
+const FILTER_CACHE_BYTES: usize = 32 << 20;
+
+thread_local! {
+    static FILTER_CACHE: RefCell<ImageCache> = RefCell::new(ImageCache::new(FILTER_CACHE_BYTES));
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum PixelFilter {
@@ -202,6 +212,9 @@ fn hue_rotate(radians: f32) -> [f32; 20] {
 }
 
 pub(crate) fn filter_reach(filters: &[PixelFilter]) -> Rect {
+    if filters.is_empty() {
+        return Rect::ZERO;
+    }
     filters.iter().fold(Rect::ZERO, |reach, filter| {
         let grow = filter.grows_by();
         Rect::new(
@@ -211,6 +224,228 @@ pub(crate) fn filter_reach(filters: &[PixelFilter]) -> Rect {
             reach.y1 + grow.y1,
         )
     })
+}
+
+fn hash_affine(affine: Affine, hasher: &mut impl std::hash::Hasher) {
+    affine.as_coeffs().map(f64::to_bits).hash(hasher);
+}
+
+fn hash_path(path: &BezPath, hasher: &mut impl std::hash::Hasher) {
+    path.elements().len().hash(hasher);
+    for element in path.elements() {
+        match *element {
+            PathEl::MoveTo(pt) => {
+                0_u8.hash(hasher);
+                [pt.x.to_bits(), pt.y.to_bits()].hash(hasher);
+            }
+            PathEl::LineTo(pt) => {
+                1_u8.hash(hasher);
+                [pt.x.to_bits(), pt.y.to_bits()].hash(hasher);
+            }
+            PathEl::QuadTo(p1, p2) => {
+                2_u8.hash(hasher);
+                [p1.x, p1.y, p2.x, p2.y].map(f64::to_bits).hash(hasher);
+            }
+            PathEl::CurveTo(p1, p2, p3) => {
+                3_u8.hash(hasher);
+                [p1.x, p1.y, p2.x, p2.y, p3.x, p3.y]
+                    .map(f64::to_bits)
+                    .hash(hasher);
+            }
+            PathEl::ClosePath => 4_u8.hash(hasher),
+        }
+    }
+}
+
+fn hash_stroke(stroke: &Stroke, hasher: &mut impl std::hash::Hasher) {
+    stroke.width.to_bits().hash(hasher);
+    discriminant(&stroke.join).hash(hasher);
+    stroke.miter_limit.to_bits().hash(hasher);
+    discriminant(&stroke.start_cap).hash(hasher);
+    discriminant(&stroke.end_cap).hash(hasher);
+    stroke.dash_offset.to_bits().hash(hasher);
+    stroke.dash_pattern.len().hash(hasher);
+    for &dash in &stroke.dash_pattern {
+        dash.to_bits().hash(hasher);
+    }
+}
+
+fn hash_paint(paint: &anyrender::Paint, hasher: &mut impl std::hash::Hasher) -> bool {
+    match paint {
+        anyrender::Paint::Solid(color) => {
+            0_u8.hash(hasher);
+            color.components.map(f32::to_bits).hash(hasher);
+            true
+        }
+        anyrender::Paint::Gradient(gradient) => {
+            1_u8.hash(hasher);
+            hash_peniko_gradient(gradient, hasher);
+            true
+        }
+        anyrender::Paint::Image(brush) => {
+            2_u8.hash(hasher);
+            brush.image.data.id().hash(hasher);
+            (brush.image.width, brush.image.height).hash(hasher);
+            discriminant(&brush.image.format).hash(hasher);
+            discriminant(&brush.image.alpha_type).hash(hasher);
+            discriminant(&brush.sampler.x_extend).hash(hasher);
+            discriminant(&brush.sampler.y_extend).hash(hasher);
+            discriminant(&brush.sampler.quality).hash(hasher);
+            brush.sampler.alpha.to_bits().hash(hasher);
+            true
+        }
+        anyrender::Paint::Resource(_) | anyrender::Paint::Custom(_) => false,
+    }
+}
+
+fn hash_filters(filters: &[PixelFilter], hasher: &mut impl std::hash::Hasher) {
+    filters.len().hash(hasher);
+    for filter in filters {
+        match filter {
+            PixelFilter::Matrix(matrix) => {
+                0_u8.hash(hasher);
+                matrix.map(f32::to_bits).hash(hasher);
+            }
+            PixelFilter::Blur(std_deviation) => {
+                1_u8.hash(hasher);
+                std_deviation.to_bits().hash(hasher);
+            }
+            PixelFilter::DropShadow {
+                offset,
+                std_deviation,
+                color,
+            } => {
+                2_u8.hash(hasher);
+                [offset.x, offset.y, *std_deviation]
+                    .map(f64::to_bits)
+                    .hash(hasher);
+                color.map(f32::to_bits).hash(hasher);
+            }
+        }
+    }
+}
+
+fn hash_command(
+    command: &RenderCommand,
+    shift: Affine,
+    hasher: &mut impl std::hash::Hasher,
+) -> bool {
+    match command {
+        RenderCommand::PushLayer(layer) => {
+            if layer.filter.is_some() || layer.backdrop_filter.is_some() {
+                return false;
+            }
+            0_u8.hash(hasher);
+            discriminant(&layer.fill).hash(hasher);
+            discriminant(&layer.blend.mix).hash(hasher);
+            discriminant(&layer.blend.compose).hash(hasher);
+            layer.alpha.to_bits().hash(hasher);
+            hash_affine(shift * layer.transform, hasher);
+            hash_path(&layer.clip, hasher);
+        }
+        RenderCommand::PushClipLayer(clip) => {
+            1_u8.hash(hasher);
+            discriminant(&clip.fill).hash(hasher);
+            hash_affine(shift * clip.transform, hasher);
+            hash_path(&clip.clip, hasher);
+        }
+        RenderCommand::PopLayer => {
+            2_u8.hash(hasher);
+        }
+        RenderCommand::Stroke(stroke) => {
+            3_u8.hash(hasher);
+            hash_stroke(&stroke.style, hasher);
+            hash_affine(shift * stroke.transform, hasher);
+            if !hash_paint(&stroke.brush, hasher) {
+                return false;
+            }
+            stroke
+                .brush_transform
+                .map(|affine| affine.as_coeffs().map(f64::to_bits))
+                .hash(hasher);
+            hash_path(&stroke.shape, hasher);
+        }
+        RenderCommand::Fill(fill) => {
+            4_u8.hash(hasher);
+            discriminant(&fill.fill).hash(hasher);
+            hash_affine(shift * fill.transform, hasher);
+            if !hash_paint(&fill.brush, hasher) {
+                return false;
+            }
+            fill.brush_transform
+                .map(|affine| affine.as_coeffs().map(f64::to_bits))
+                .hash(hasher);
+            hash_path(&fill.shape, hasher);
+        }
+        RenderCommand::GlyphRun(run) => {
+            5_u8.hash(hasher);
+            run.font_data.data.id().hash(hasher);
+            run.font_data.index.hash(hasher);
+            run.font_size.to_bits().hash(hasher);
+            run.hint.hash(hasher);
+            run.normalized_coords.hash(hasher);
+            [run.embolden.x.to_bits(), run.embolden.y.to_bits()].hash(hasher);
+            match &run.style {
+                peniko::Style::Fill(fill) => {
+                    0_u8.hash(hasher);
+                    discriminant(fill).hash(hasher);
+                }
+                peniko::Style::Stroke(stroke) => {
+                    1_u8.hash(hasher);
+                    hash_stroke(stroke, hasher);
+                }
+            }
+            if !hash_paint(&run.brush, hasher) {
+                return false;
+            }
+            run.brush_alpha.to_bits().hash(hasher);
+            hash_affine(shift * run.transform, hasher);
+            run.glyph_transform
+                .map(|affine| affine.as_coeffs().map(f64::to_bits))
+                .hash(hasher);
+            run.glyphs.len().hash(hasher);
+            for glyph in &run.glyphs {
+                (glyph.id, glyph.x.to_bits(), glyph.y.to_bits()).hash(hasher);
+            }
+        }
+        RenderCommand::BoxShadow(shadow) => {
+            6_u8.hash(hasher);
+            hash_affine(shift * shadow.transform, hasher);
+            [
+                shadow.rect.x0,
+                shadow.rect.y0,
+                shadow.rect.x1,
+                shadow.rect.y1,
+                shadow.radius,
+                shadow.std_dev,
+            ]
+            .map(f64::to_bits)
+            .hash(hasher);
+            shadow.brush.components.map(f32::to_bits).hash(hasher);
+        }
+    }
+    true
+}
+
+fn filter_cache_key(
+    tag: u8,
+    scene: &Scene,
+    origin: Vec2,
+    size: (u32, u32),
+    margin: usize,
+    filters: &[PixelFilter],
+) -> Option<u64> {
+    let shift = Affine::translate((-origin.x, -origin.y));
+    let mut hasher = DefaultHasher::new();
+    (tag, size.0, size.1, margin).hash(&mut hasher);
+    hash_filters(filters, &mut hasher);
+    scene.commands.len().hash(&mut hasher);
+    for command in &scene.commands {
+        if !hash_command(command, shift, &mut hasher) {
+            return None;
+        }
+    }
+    Some(hasher.finish())
 }
 
 fn filter_region(scene: &Scene, filters: &[PixelFilter], limit: Rect) -> Option<Rect> {
@@ -326,6 +561,25 @@ pub(crate) fn filtered_image(
     let (Ok(columns), Ok(rows)) = (usize::try_from(width), usize::try_from(height)) else {
         return FilterOutput::Unfiltered(recording);
     };
+    let cache_key = filter_cache_key(
+        0,
+        &recording,
+        Vec2::new(region.x0, region.y0),
+        (width, height),
+        0,
+        filters,
+    );
+    if let Some(key) = cache_key
+        && let Some(cached) = FILTER_CACHE.with_borrow_mut(|cache| cache.get(key))
+    {
+        return FilterOutput::Image(
+            peniko::ImageBrush {
+                image: cached,
+                sampler: peniko::ImageSampler::default(),
+            },
+            region,
+        );
+    }
     let pixels = anyrender::render_to_buffer::<anyrender_vello_cpu::VelloCpuImageRenderer, _>(
         |scene| scene.append_scene(recording, Affine::translate((-region.x0, -region.y0))),
         width,
@@ -335,14 +589,18 @@ pub(crate) fn filtered_image(
     for filter in filters {
         image.apply(filter);
     }
+    let image_data = peniko::ImageData {
+        data: peniko::Blob::new(Arc::new(image.to_rgba8())),
+        format: peniko::ImageFormat::Rgba8,
+        alpha_type: peniko::ImageAlphaType::Alpha,
+        width,
+        height,
+    };
+    if let Some(key) = cache_key {
+        FILTER_CACHE.with_borrow_mut(|cache| cache.insert(key, image_data.clone()));
+    }
     let image = peniko::ImageBrush {
-        image: peniko::ImageData {
-            data: peniko::Blob::new(Arc::new(image.to_rgba8())),
-            format: peniko::ImageFormat::Rgba8,
-            alpha_type: peniko::ImageAlphaType::Alpha,
-            width,
-            height,
-        },
+        image: image_data,
         sampler: peniko::ImageSampler::default(),
     };
     FilterOutput::Image(image, region)
@@ -365,12 +623,31 @@ pub(crate) fn filtered_backdrop(
     }
     let width = area.width().to_u32()?;
     let height = area.height().to_u32()?;
+    let margin = pad.to_usize()?;
+    let cache_key = filter_cache_key(
+        1,
+        &recording,
+        Vec2::new(area.x0, area.y0),
+        (width, height),
+        margin,
+        filters,
+    );
+    if let Some(key) = cache_key
+        && let Some(cached) = FILTER_CACHE.with_borrow_mut(|cache| cache.get(key))
+    {
+        return Some((
+            peniko::ImageBrush {
+                image: cached,
+                sampler: peniko::ImageSampler::default(),
+            },
+            area,
+        ));
+    }
     let pixels = anyrender::render_to_buffer::<anyrender_vello_cpu::VelloCpuImageRenderer, _>(
         |scene| scene.append_scene(recording, Affine::translate((-area.x0, -area.y0))),
         width,
         height,
     );
-    let margin = pad.to_usize()?;
     let mut image = FilterImage::from_rgba8(
         &pixels,
         usize::try_from(width).ok()?,
@@ -381,14 +658,18 @@ pub(crate) fn filtered_backdrop(
         image.apply(filter);
     }
     let image = image.cropped(margin);
+    let image_data = peniko::ImageData {
+        data: peniko::Blob::new(Arc::new(image.to_rgba8())),
+        format: peniko::ImageFormat::Rgba8,
+        alpha_type: peniko::ImageAlphaType::Alpha,
+        width: u32::try_from(image.width).ok()?,
+        height: u32::try_from(image.height).ok()?,
+    };
+    if let Some(key) = cache_key {
+        FILTER_CACHE.with_borrow_mut(|cache| cache.insert(key, image_data.clone()));
+    }
     let image = peniko::ImageBrush {
-        image: peniko::ImageData {
-            data: peniko::Blob::new(Arc::new(image.to_rgba8())),
-            format: peniko::ImageFormat::Rgba8,
-            alpha_type: peniko::ImageAlphaType::Alpha,
-            width: u32::try_from(image.width).ok()?,
-            height: u32::try_from(image.height).ok()?,
-        },
+        image: image_data,
         sampler: peniko::ImageSampler::default(),
     };
     Some((image, area))
@@ -620,5 +901,78 @@ mod tests {
             },
         ]);
         assert_eq!(reach, Rect::new(-6.0, -10.0, 13.0, 8.0));
+    }
+
+    fn rect_scene(offset: Vec2, color: peniko::Color) -> Scene {
+        let mut scene = Scene::new();
+        scene.fill(
+            peniko::Fill::NonZero,
+            Affine::translate(offset),
+            color,
+            None,
+            &Rect::new(0.0, 0.0, 12.0, 12.0),
+        );
+        scene
+    }
+
+    #[test]
+    fn filtered_image_cache_hits_and_invalidates_on_content_or_filter_change() {
+        let limit = Rect::new(0.0, 0.0, 200.0, 200.0);
+        let filters = [PixelFilter::Blur(1.5)];
+        let red = peniko::Color::from_rgb8(220, 40, 20);
+        let blue = peniko::Color::from_rgb8(20, 40, 220);
+
+        let FilterOutput::Image(first, _) =
+            filtered_image(rect_scene(Vec2::new(10.0, 10.0), red), &filters, limit)
+        else {
+            panic!("expected filtered image");
+        };
+        let FilterOutput::Image(second, _) =
+            filtered_image(rect_scene(Vec2::new(10.0, 10.0), red), &filters, limit)
+        else {
+            panic!("expected cached filtered image");
+        };
+        assert_eq!(first.image.data.id(), second.image.data.id());
+
+        let FilterOutput::Image(scrolled, _) =
+            filtered_image(rect_scene(Vec2::new(10.0, 40.0), red), &filters, limit)
+        else {
+            panic!("expected scroll-shifted cached filtered image");
+        };
+        assert_eq!(first.image.data.id(), scrolled.image.data.id());
+
+        let FilterOutput::Image(recolored, _) =
+            filtered_image(rect_scene(Vec2::new(10.0, 10.0), blue), &filters, limit)
+        else {
+            panic!("expected invalidated filtered image");
+        };
+        assert_ne!(first.image.data.id(), recolored.image.data.id());
+
+        let FilterOutput::Image(more_blur, _) = filtered_image(
+            rect_scene(Vec2::new(10.0, 10.0), red),
+            &[PixelFilter::Blur(3.0)],
+            limit,
+        ) else {
+            panic!("expected re-filtered image");
+        };
+        assert_ne!(first.image.data.id(), more_blur.image.data.id());
+    }
+
+    #[test]
+    fn filtered_backdrop_cache_hits_and_invalidates_on_content_change() {
+        let area = Rect::new(0.0, 0.0, 20.0, 20.0);
+        let filters = [PixelFilter::Blur(1.0)];
+        let red = peniko::Color::from_rgb8(200, 30, 30);
+        let green = peniko::Color::from_rgb8(30, 200, 30);
+
+        let (first, _) =
+            filtered_backdrop(rect_scene(Vec2::ZERO, red), area, &filters).expect("backdrop image");
+        let (second, _) = filtered_backdrop(rect_scene(Vec2::ZERO, red), area, &filters)
+            .expect("cached backdrop image");
+        assert_eq!(first.image.data.id(), second.image.data.id());
+
+        let (updated, _) = filtered_backdrop(rect_scene(Vec2::ZERO, green), area, &filters)
+            .expect("invalidated backdrop image");
+        assert_ne!(first.image.data.id(), updated.image.data.id());
     }
 }

@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use pageframe_traits::node_id::NodeId;
 use slotmap::{Key as _, KeyData, SlotMap};
+use style::shared_lock::SharedRwLock;
 
 use crate::Node;
 
@@ -33,6 +34,8 @@ fn to_id(key: NodeKey) -> NodeId {
 /// `None`, and indexing panics) instead of aliasing the new occupant.
 pub struct NodeTree {
     map: SlotMap<NodeKey, Node>,
+    /// The document's shared style lock, stored once per tree rather than cloned on every node.
+    guard: SharedRwLock,
     /// Bumped whenever box geometry may have moved (layout ran or a scroll
     /// offset changed). Values derived from `final_layout()` (e.g. hoisted
     /// paint child offsets) are memoised against it. Starts at 1 so that a
@@ -45,12 +48,34 @@ pub struct NodeTree {
 }
 
 impl NodeTree {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(guard: SharedRwLock) -> Self {
         Self {
             map: SlotMap::with_key(),
+            guard,
             geometry_generation: AtomicU64::new(1),
             viewport_scroll: crate::Point::ZERO,
             device_scale: 1.0,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn guard(&self) -> &SharedRwLock {
+        &self.guard
+    }
+
+    pub(crate) fn sync_sibling_indices(&self, parent_id: NodeId, start: usize) {
+        let Some(parent) = self.get(parent_id) else {
+            return;
+        };
+        let Some(slice) = parent.children.get(start..) else {
+            return;
+        };
+        for (offset, &child_id) in slice.iter().enumerate() {
+            if let Ok(index) = u32::try_from(start + offset)
+                && let Some(child) = self.get(child_id)
+            {
+                child.sibling_index.store(index, Ordering::Relaxed);
+            }
         }
     }
 

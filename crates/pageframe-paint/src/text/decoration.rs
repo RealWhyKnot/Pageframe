@@ -15,10 +15,18 @@ fn f64_to_f32(value: f64) -> f32 {
 /// This is the ascent browsers use as the top of the "em box" when positioning overlines. It
 /// is typically taller than the hhea ascent Parley exposes via [`parley::layout::run::RunMetrics`].
 /// Returns `None` when the font has no OS/2 table.
+const MAX_WIN_ASCENT_FACES: usize = 256;
+
 fn win_ascent(cache: &mut WinAscentCache, font: &parley::FontData, font_size: f32) -> Option<f32> {
-    let ratio = *cache
-        .entry((font.data.id(), font.index))
-        .or_insert_with(|| win_ascent_ratio(font));
+    let key = (font.data.id(), font.index);
+    if let Some(&ratio) = cache.get(&key) {
+        return Some(ratio? * font_size);
+    }
+    if cache.len() >= MAX_WIN_ASCENT_FACES {
+        cache.clear();
+    }
+    let ratio = win_ascent_ratio(font);
+    cache.insert(key, ratio);
     Some(ratio? * font_size)
 }
 

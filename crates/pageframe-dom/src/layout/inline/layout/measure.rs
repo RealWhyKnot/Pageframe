@@ -236,7 +236,7 @@ impl LayoutPassState<'_> {
                 }
                 continue;
             }
-            if let Some(children) = node.layout_children.borrow().as_ref() {
+            if let Some(children) = node.layout_children() {
                 pending.extend(children.iter().map(|child_id| (*child_id, top)));
             }
         }
@@ -279,9 +279,7 @@ impl LayoutPassState<'_> {
             && !self.nodes[box_id].flags.is_inline_root()
             && !self.nodes[box_id].is_ruby_box()
             && self.nodes[box_id]
-                .layout_children
-                .borrow()
-                .as_ref()
+                .layout_children()
                 .is_some_and(|children| !children.is_empty());
 
         let output = self.compute_child_layout(taffy::NodeId::from(ibox.id), props.box_inputs);

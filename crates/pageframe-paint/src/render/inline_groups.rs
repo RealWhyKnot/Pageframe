@@ -48,9 +48,31 @@ impl ElementCx<'_, '_> {
         ellipsis: Option<LineEllipsis>,
         only: Option<NodeId>,
     ) {
+        if !self.node.flags.hoists_inline_layers()
+            && self.node.columns().is_none()
+            && only.is_none()
+        {
+            let Some(paint) = self.build_inline_paint(visible_lines) else {
+                return;
+            };
+            self.draw_inline_pass_with(scene, transform, visible_lines, ellipsis, None, &paint);
+            return;
+        }
         let Some(paint) = self.inline_paint(visible_lines) else {
             return;
         };
+        self.draw_inline_pass_with(scene, transform, visible_lines, ellipsis, only, &paint);
+    }
+
+    fn draw_inline_pass_with(
+        &self,
+        scene: &mut impl PaintScene,
+        transform: Affine,
+        visible_lines: usize,
+        ellipsis: Option<LineEllipsis>,
+        only: Option<NodeId>,
+        paint: &InlinePaint,
+    ) {
         let pass = InlinePass {
             fragments: &paint.fragments,
             runs: &paint.runs,
@@ -85,6 +107,15 @@ impl ElementCx<'_, '_> {
         if cached.is_some() {
             return cached;
         }
+        let paint = Rc::new(self.build_inline_paint(visible_lines)?);
+        self.context
+            .inline_paints
+            .borrow_mut()
+            .insert(self.node.id, Rc::clone(&paint));
+        Some(paint)
+    }
+
+    fn build_inline_paint(&self, visible_lines: usize) -> Option<InlinePaint> {
         let text_layout = self.element.inline_layout_data.as_ref()?;
         let mut fragments = crate::text::inline_fragments(
             text_layout.layout.lines().take(visible_lines),
@@ -105,18 +136,13 @@ impl ElementCx<'_, '_> {
         } else {
             Vec::new()
         };
-        let paint = Rc::new(InlinePaint {
+        Some(InlinePaint {
             visible_lines,
             fragments,
             runs,
             groups,
             ungrouped,
-        });
-        self.context
-            .inline_paints
-            .borrow_mut()
-            .insert(self.node.id, Rc::clone(&paint));
-        Some(paint)
+        })
     }
 
     fn paint_groups(
@@ -124,6 +150,22 @@ impl ElementCx<'_, '_> {
         fragments: &[InlineFragment],
         visible_lines: usize,
     ) -> (Vec<PaintGroup>, LineSpan) {
+        if !fragments.iter().any(|fragment| fragment.group.is_some()) {
+            let ungrouped = self
+                .element
+                .inline_layout_data
+                .as_ref()
+                .and_then(|layout| {
+                    layout
+                        .layout
+                        .lines()
+                        .take(visible_lines)
+                        .count()
+                        .checked_sub(1)
+                })
+                .map(|last| (0, last));
+            return (Vec::new(), ungrouped);
+        }
         let dom = self.context.dom;
         let mut groups: Vec<PaintGroup> = Vec::new();
         let mut index: HashMap<NodeId, usize> = HashMap::new();

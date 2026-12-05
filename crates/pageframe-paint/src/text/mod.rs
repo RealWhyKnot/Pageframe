@@ -296,6 +296,35 @@ pub(crate) struct DrawTextContext {
     sampled_paths: Vec<Arc<BezPath>>,
 }
 
+thread_local! {
+    static DRAW_TEXT_CONTEXT_POOL: std::cell::RefCell<Option<DrawTextContext>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+impl DrawTextContext {
+    pub(crate) fn take() -> Self {
+        DRAW_TEXT_CONTEXT_POOL
+            .with_borrow_mut(Option::take)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn recycle(mut self) {
+        self.stack.clear();
+        self.path_scratch.clear();
+        self.deco_boxes.clear();
+        self.upright_x.clear();
+        self.sampled_paths.clear();
+        DRAW_TEXT_CONTEXT_POOL.with_borrow_mut(|slot| {
+            let keep = slot
+                .as_ref()
+                .is_none_or(|existing| self.sampled.len() >= existing.sampled.len());
+            if keep {
+                *slot = Some(self);
+            }
+        });
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct TextPaintOptions<'a> {
     pub scale: f64,
