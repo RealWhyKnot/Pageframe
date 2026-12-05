@@ -19,6 +19,9 @@ pub(crate) mod selection;
 pub(crate) mod style;
 pub(crate) mod stylesheet;
 
+use std::collections::{HashMap, HashSet};
+
+use ::style::Atom;
 use boa_engine::object::{FunctionObjectBuilder, JsObject};
 use boa_engine::property::{PropertyDescriptor, PropertyKey};
 use boa_engine::value::JsValue;
@@ -26,7 +29,7 @@ use boa_engine::{
     Context, Finalize, JsData, JsNativeError, JsResult, JsString, NativeFunction, Trace,
 };
 use pageframe_dom::node::NodeData;
-use pageframe_dom::{LocalName, Namespace, NodeId, QualName};
+use pageframe_dom::{BaseDocument, LocalName, Namespace, NodeId, QualName};
 
 use crate::state::{DomCtx, DomProtos};
 
@@ -35,6 +38,17 @@ use crate::state::{DomCtx, DomProtos};
 pub(crate) struct NodeRef {
     #[unsafe_ignore_trace]
     pub node_id: NodeId,
+    /// Lazily-cached `CSSStyleDeclaration` proxy for `element.style`.
+    pub style: Option<JsValue>,
+}
+
+impl NodeRef {
+    pub(crate) const fn new(node_id: NodeId) -> Self {
+        Self {
+            node_id,
+            style: None,
+        }
+    }
 }
 
 /// Fetch the [`DomCtx`] from the Boa context's host-defined data
@@ -72,7 +86,7 @@ pub(crate) fn node_wrapper(ctx: &DomCtx, node_id: NodeId, context: &mut Context)
         return wrapper.clone();
     }
 
-    let (proto, is_body) = {
+    let (proto, is_body, is_media) = {
         let doc = ctx.doc.borrow();
         let state = ctx.state.borrow();
         let protos = state.protos();
@@ -89,10 +103,27 @@ pub(crate) fn node_wrapper(ctx: &DomCtx, node_id: NodeId, context: &mut Context)
                 if element.name.local == pageframe_dom::local_name!("body")
                     || element.name.local == pageframe_dom::local_name!("frameset")
         );
-        (proto, is_body)
+        let is_media = matches!(
+            node_data,
+            Some(NodeData::Element(element))
+                if element.name.local == pageframe_dom::local_name!("audio")
+                    || element.name.local == pageframe_dom::local_name!("video")
+        );
+        (proto, is_body, is_media)
     };
 
-    let wrapper = JsObject::from_proto_and_data(Some(proto), NodeRef { node_id });
+    if is_media {
+        let _ = crate::runtime::bootstrap::ensure_lazy_module(
+            ctx,
+            crate::runtime::bootstrap::MOD_MEDIA,
+            context,
+        );
+        if let Some(wrapper) = ctx.state.borrow().node_wrappers.get(&node_id) {
+            return wrapper.clone();
+        }
+    }
+
+    let wrapper = JsObject::from_proto_and_data(Some(proto), NodeRef::new(node_id));
     if is_body {
         define_window_forwarding_handlers(&wrapper, context);
     }
@@ -103,65 +134,31 @@ pub(crate) fn node_wrapper(ctx: &DomCtx, node_id: NodeId, context: &mut Context)
     wrapper
 }
 
-/// Event handler IDL attributes on `<body>` / `<frameset>` elements that are
-/// aliases for the corresponding window event handlers, per the HTML spec
-/// ("window-reflecting body element event handler set" plus the
-/// `WindowEventHandlers` mixin).
-pub(crate) const WINDOW_REFLECTING_BODY_EVENTS: &[&str] = &[
-    "afterprint",
-    "beforeprint",
-    "beforeunload",
-    "blur",
-    "error",
-    "focus",
-    "hashchange",
-    "languagechange",
-    "load",
-    "message",
-    "messageerror",
-    "offline",
-    "online",
-    "pagehide",
-    "pageshow",
-    "popstate",
-    "rejectionhandled",
-    "resize",
-    "scroll",
-    "storage",
-    "unhandledrejection",
-    "unload",
-];
-
 /// Define `on<event>` accessors on a `<body>` / `<frameset>` wrapper that
 /// forward gets and sets to the window's corresponding handler.
 fn define_window_forwarding_handlers(wrapper: &JsObject, context: &mut Context) {
-    for name in WINDOW_REFLECTING_BODY_EVENTS {
-        let prop = format!("on{name}");
+    for spec in listeners::WINDOW_REFLECTING_BODY_SPECS {
+        let prop = spec.prop;
         let getter = FunctionObjectBuilder::new(
             context.realm(),
             NativeFunction::from_copy_closure(move |_this, _args, context| {
-                context
-                    .global_object()
-                    .get(JsString::from(format!("on{name}")), context)
+                context.global_object().get(JsString::from(prop), context)
             }),
         )
-        .name(JsString::from(format!("get {prop}")))
+        .name(JsString::from(spec.getter_name))
         .length(0)
         .build();
         let setter = FunctionObjectBuilder::new(
             context.realm(),
             NativeFunction::from_copy_closure(move |_this, args, context| {
                 let value = args.first().cloned().unwrap_or_default();
-                context.global_object().set(
-                    JsString::from(format!("on{name}")),
-                    value,
-                    false,
-                    context,
-                )?;
+                context
+                    .global_object()
+                    .set(JsString::from(prop), value, false, context)?;
                 Ok(JsValue::undefined())
             }),
         )
-        .name(JsString::from(format!("set {prop}")))
+        .name(JsString::from(spec.setter_name))
         .length(1)
         .build();
         wrapper
@@ -289,94 +286,17 @@ pub(crate) fn define_value(obj: &JsObject, name: &str, value: JsValue, context: 
     .expect("failed to define DOM property");
 }
 
-/// Event types for which `on<event>` IDL-style properties are defined on the
-/// node prototype. Frameworks (e.g. Preact) use `'onclick' in dom` checks to
-/// infer the correct casing of event names, so these need to be present.
-pub(crate) const ON_EVENT_TYPES: &[&str] = &[
-    "click",
-    "dblclick",
-    "contextmenu",
-    "mousedown",
-    "mouseup",
-    "mousemove",
-    "mouseenter",
-    "mouseleave",
-    "mouseover",
-    "mouseout",
-    "pointerdown",
-    "pointerup",
-    "pointermove",
-    "pointercancel",
-    "pointerenter",
-    "pointerleave",
-    "pointerover",
-    "pointerout",
-    "touchstart",
-    "touchmove",
-    "touchend",
-    "touchcancel",
-    "keydown",
-    "keyup",
-    "keypress",
-    "input",
-    "change",
-    "focus",
-    "blur",
-    "focusin",
-    "focusout",
-    "submit",
-    "scroll",
-    "wheel",
-    "load",
-    "error",
-    "abort",
-    "close",
-    "cancel",
-    "toggle",
-    "gotpointercapture",
-    "lostpointercapture",
-    "loadstart",
-    "progress",
-    "suspend",
-    "emptied",
-    "stalled",
-    "loadedmetadata",
-    "loadeddata",
-    "canplay",
-    "canplaythrough",
-    "playing",
-    "waiting",
-    "seeking",
-    "seeked",
-    "ended",
-    "durationchange",
-    "timeupdate",
-    "play",
-    "pause",
-    "ratechange",
-    "resize",
-    "volumechange",
-];
-
 /// Initialise the DOM prototype objects and store them in the runtime state
 pub(crate) fn init_protos(ctx: &DomCtx, context: &mut Context) {
-    let object_proto = context.intrinsics().constructors().object().prototype();
-
     let node_proto = JsObject::with_object_proto(context.intrinsics());
     node::init_node_proto(&node_proto, context);
-
-    listeners::install_handler_accessors(
-        &node_proto,
-        listeners::HandlerOwner::Node,
-        ON_EVENT_TYPES,
-        context,
-    );
 
     let element_proto = JsObject::with_object_proto(context.intrinsics());
     element_proto.set_prototype(Some(node_proto.clone()));
     element::init_element_proto(&element_proto, context);
     hyperlink::init_hyperlink_accessors(&element_proto, context);
     image::init_image_accessors(&element_proto, context);
+    crate::canvas::register_element_hook(&element_proto, context);
     define_method(
         &node_proto,
         "dispatchEvent",
@@ -402,8 +322,6 @@ pub(crate) fn init_protos(ctx: &DomCtx, context: &mut Context) {
     let computed_style_proto = JsObject::with_object_proto(context.intrinsics());
     style::init_computed_style_proto(&computed_style_proto, context);
 
-    let _ = object_proto;
-
     ctx.state.borrow_mut().protos = Some(DomProtos {
         node: node_proto,
         element: element_proto,
@@ -415,10 +333,109 @@ pub(crate) fn init_protos(ctx: &DomCtx, context: &mut Context) {
     });
 }
 
+/// Returns `true` if `root_id` or any of its descendants has a cached JS wrapper.
+pub(crate) fn subtree_has_wrapper(
+    doc: &BaseDocument,
+    root_id: NodeId,
+    wrappers: &HashMap<NodeId, JsObject>,
+) -> bool {
+    if wrappers.is_empty() {
+        return false;
+    }
+    let mut stack = vec![root_id];
+    while let Some(node_id) = stack.pop() {
+        if wrappers.contains_key(&node_id) {
+            return true;
+        }
+        if let Some(node) = doc.get_node(node_id) {
+            stack.extend(node.children.iter().copied());
+        }
+    }
+    false
+}
+
+/// Clean up runtime registries (`node_listeners`, `watched_images`, `canvas`,
+/// `media`, `detached_nodes`) for nodes dropped from the DOM `SlotMap`.
+pub(crate) fn cleanup_dropped_nodes(ctx: &DomCtx, dropped: &[NodeId]) {
+    if dropped.is_empty() {
+        return;
+    }
+    {
+        let mut state = ctx.state.borrow_mut();
+        for &node_id in dropped {
+            state.node_listeners.remove(&node_id);
+            state.cleared_inline_handlers.remove(&node_id);
+            state.detached_nodes.remove(&node_id);
+            state.canvas.remove_node(node_id);
+        }
+        if !state.watched_images.is_empty() {
+            if dropped.len() > 16 {
+                let dropped_set: HashSet<NodeId> = dropped.iter().copied().collect();
+                state
+                    .watched_images
+                    .retain(|node_id| !dropped_set.contains(node_id));
+            } else {
+                state
+                    .watched_images
+                    .retain(|node_id| !dropped.contains(node_id));
+            }
+        }
+    }
+    for &node_id in dropped {
+        crate::media::remove_node(ctx, node_id);
+    }
+}
+
+/// Reclaim any previously detached subtrees that are still disconnected, not
+/// referenced by any JS wrapper, and not needed by any active `MutationObserver`.
+pub(crate) fn prune_detached_nodes(ctx: &DomCtx) {
+    if mutations::is_observing(ctx) {
+        return;
+    }
+    let candidates: Vec<NodeId> = {
+        let state = ctx.state.borrow();
+        if state.detached_nodes.is_empty() || !state.mutations.is_empty() {
+            return;
+        }
+        state.detached_nodes.iter().copied().collect()
+    };
+    let mut dropped = Vec::new();
+    let mut forget = Vec::new();
+    {
+        let mut doc = ctx.doc.borrow_mut();
+        let mut mutr = doc.mutate();
+        let state = ctx.state.borrow();
+        for node_id in candidates {
+            let Some(node) = mutr.doc.get_node(node_id) else {
+                forget.push(node_id);
+                continue;
+            };
+            if node.flags.is_in_document() || node.parent.is_some() {
+                forget.push(node_id);
+                continue;
+            }
+            if !subtree_has_wrapper(mutr.doc, node_id, &state.node_wrappers) {
+                let _ = mutr.remove_and_drop_node_with(node_id, &mut |dropped_id| {
+                    dropped.push(dropped_id);
+                });
+                forget.push(node_id);
+            }
+        }
+        drop(state);
+    }
+    if !forget.is_empty() {
+        let mut state = ctx.state.borrow_mut();
+        for node_id in forget {
+            state.detached_nodes.remove(&node_id);
+        }
+    }
+    cleanup_dropped_nodes(ctx, &dropped);
+}
+
 /// Collect the descendants of `root_id` (excluding `root_id` itself, in document
 /// order) whose element data matches `filter`.
 pub(crate) fn collect_matching_descendants(
-    doc: &pageframe_dom::BaseDocument,
+    doc: &BaseDocument,
     root_id: NodeId,
     filter: impl Fn(&pageframe_dom::ElementData) -> bool,
 ) -> Vec<NodeId> {
@@ -440,18 +457,18 @@ pub(crate) fn collect_matching_descendants(
     matches
 }
 
-/// `getElementsByClassName` filter: the element's `class` attribute must contain
-/// every (whitespace-separated) class in `class_names`
+/// `getElementsByClassName` filter: compare against `element.classes` `ThinVec<Atom>`
+/// instead of re-splitting the raw `class` attribute string on every element.
 pub(crate) fn matches_class_names(
     element: &pageframe_dom::ElementData,
-    class_names: &[&str],
+    class_atoms: &[Atom],
 ) -> bool {
-    let class_attr = element
-        .attr(pageframe_dom::local_name!("class"))
-        .unwrap_or("");
-    class_names
+    if element.classes.is_empty() {
+        return false;
+    }
+    class_atoms
         .iter()
-        .all(|name| class_attr.split_whitespace().any(|class| class == *name))
+        .all(|wanted| element.classes.iter().any(|present| present == wanted))
 }
 
 /// Construct a `DOMException` error (e.g. name = `"SyntaxError"`) as an instance

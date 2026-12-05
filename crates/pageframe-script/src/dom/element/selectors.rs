@@ -111,13 +111,16 @@ pub(super) fn get_elements_by_class_name(
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
     let class_arg = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
-    let class_names: Vec<&str> = class_arg.split_whitespace().collect();
+    let class_atoms: Vec<style::Atom> = class_arg
+        .split_ascii_whitespace()
+        .map(style::Atom::from)
+        .collect();
 
-    let matches = if class_names.is_empty() {
+    let matches = if class_atoms.is_empty() {
         Vec::new()
     } else {
         crate::dom::collect_matching_descendants(&ctx.doc.borrow(), node_id, |element| {
-            crate::dom::matches_class_names(element, &class_names)
+            crate::dom::matches_class_names(element, &class_atoms)
         })
     };
 

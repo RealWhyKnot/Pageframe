@@ -69,6 +69,7 @@
         makeEnumerable(Cls, ["length", "name", "prototype"]);
     };
     const exposeGlobal = (name, value) => {
+        if (typeof globalThis[name] !== "undefined") return;
         Object.defineProperty(globalThis, name, {
             value,
             writable: true,
@@ -1244,7 +1245,12 @@
                 : replaced;
         return restoreGeometry(cloned, new Map());
     };
-    exposeGlobal("structuredClone", structuredClone);
+    Object.defineProperty(globalThis, "structuredClone", {
+        value: structuredClone,
+        writable: true,
+        enumerable: false,
+        configurable: true,
+    });
 
     // === MessageChannel / MessagePort ===
     //
@@ -1318,15 +1324,14 @@
     }
     defineInterface(MessageChannel);
 
-    if (typeof globalThis.MessageChannel === "undefined") {
-        exposeGlobal("MessagePort", MessagePort);
-        exposeGlobal("MessageChannel", MessageChannel);
-    }
+    exposeGlobal("MessagePort", MessagePort);
+    exposeGlobal("MessageChannel", MessageChannel);
 
     // `Element.getBoundingClientRect()` / `getClientRects()`: wrap the plain
     // rect objects produced by the natives in `DOMRect` / `DOMRectList`
-    if (document.documentElement) {
-        const elementProto = Object.getPrototypeOf(document.documentElement);
+    const elementProto = globalThis.Element?.prototype
+        ?? (document.documentElement ? Object.getPrototypeOf(document.documentElement) : null);
+    if (elementProto) {
         const nativeBoundingRect = elementProto.getBoundingClientRect;
         const nativeClientRects = elementProto.getClientRects;
         const toDomRect = (r) => makeRect(DOMRect, r.x, r.y, r.width, r.height);

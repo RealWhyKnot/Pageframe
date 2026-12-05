@@ -2,6 +2,8 @@
         const resizeObservers = new Set();
         const intersectionObservers = new Set();
         let scheduled = false;
+        let timerId = 0;
+        let timerIsRaf = false;
         let quietTicks = 0;
 
         const anyObservations = () => {
@@ -9,8 +11,24 @@
             for (const observer of intersectionObservers) if (observer.__pageframe_size() > 0) return true;
             return false;
         };
+        const anyConnectedObservations = () => {
+            for (const observer of resizeObservers) if (observer.__pageframe_has_active()) return true;
+            for (const observer of intersectionObservers) if (observer.__pageframe_has_active()) return true;
+            return false;
+        };
+        const cancelScheduled = () => {
+            if (!scheduled) return;
+            scheduled = false;
+            if (timerIsRaf) cancelAnimationFrame(timerId);
+            else clearTimeout(timerId);
+            timerId = 0;
+        };
+        const stopIfEmpty = () => {
+            if (!anyObservations()) cancelScheduled();
+        };
         const tick = () => {
             scheduled = false;
+            timerId = 0;
             let delivered = false;
             for (const observer of [...resizeObservers]) delivered = observer.__pageframe_check() || delivered;
             for (const observer of [...intersectionObservers]) delivered = observer.__pageframe_check() || delivered;
@@ -18,13 +36,22 @@
             schedule();
         };
         const schedule = () => {
-            if (scheduled || !anyObservations()) return;
+            if (scheduled) return;
+            if (!anyObservations()) return;
             scheduled = true;
-            if (quietTicks < 10) requestAnimationFrame(tick);
-            else setTimeout(tick, 200);
+            if (anyConnectedObservations() && quietTicks < 10) {
+                timerIsRaf = true;
+                timerId = requestAnimationFrame(tick);
+            } else {
+                timerIsRaf = false;
+                timerId = setTimeout(tick, 200);
+            }
         };
         const wake = () => {
             quietTicks = 0;
+            if (scheduled && !timerIsRaf && anyConnectedObservations()) {
+                cancelScheduled();
+            }
             schedule();
         };
         const isElement = (value) => typeof Element === "function" && value instanceof Element;
@@ -88,13 +115,22 @@
             }
             unobserve(target) {
                 this.#targets.delete(target);
+                if (this.#targets.size === 0) resizeObservers.delete(this);
+                stopIfEmpty();
             }
             disconnect() {
                 this.#targets.clear();
                 resizeObservers.delete(this);
+                stopIfEmpty();
             }
             __pageframe_size() {
                 return this.#targets.size;
+            }
+            __pageframe_has_active() {
+                for (const target of this.#targets.keys()) {
+                    if (connected(target)) return true;
+                }
+                return false;
             }
             __pageframe_check() {
                 const entries = [];
@@ -171,16 +207,25 @@
             }
             unobserve(target) {
                 this.#targets.delete(target);
+                if (this.#targets.size === 0) intersectionObservers.delete(this);
+                stopIfEmpty();
             }
             disconnect() {
                 this.#targets.clear();
                 intersectionObservers.delete(this);
+                stopIfEmpty();
             }
             takeRecords() {
                 return [];
             }
             __pageframe_size() {
                 return this.#targets.size;
+            }
+            __pageframe_has_active() {
+                for (const [target, last] of this.#targets) {
+                    if (connected(target) || last.intersecting === true) return true;
+                }
+                return false;
             }
             #rootBounds() {
                 const base = this.#root && isElement(this.#root)
@@ -240,12 +285,8 @@
             }
         }
 
-        if (typeof globalThis.ResizeObserver !== "function") {
-            globalThis.ResizeObserver = ResizeObserver;
-            globalThis.ResizeObserverEntry = ResizeObserverEntry;
-        }
-        if (typeof globalThis.IntersectionObserver !== "function") {
-            globalThis.IntersectionObserver = IntersectionObserver;
-            globalThis.IntersectionObserverEntry = IntersectionObserverEntry;
-        }
+        if (typeof globalThis.ResizeObserver === "undefined") globalThis.ResizeObserver = ResizeObserver;
+        if (typeof globalThis.ResizeObserverEntry === "undefined") globalThis.ResizeObserverEntry = ResizeObserverEntry;
+        if (typeof globalThis.IntersectionObserver === "undefined") globalThis.IntersectionObserver = IntersectionObserver;
+        if (typeof globalThis.IntersectionObserverEntry === "undefined") globalThis.IntersectionObserverEntry = IntersectionObserverEntry;
     }

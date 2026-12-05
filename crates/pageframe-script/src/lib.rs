@@ -32,6 +32,8 @@ mod clock;
 mod convert;
 mod cookies;
 mod document;
+#[cfg(test)]
+mod document_tests;
 mod dom;
 mod event_handler;
 mod fetch;

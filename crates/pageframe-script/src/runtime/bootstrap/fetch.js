@@ -10,7 +10,7 @@
         netCallbacks.delete(id);
     };
 
-    if (typeof globalThis.AbortSignal !== "function") {
+    {
         const signalState = new WeakMap();
         const abortSignal = (signal, reason) => {
             const state = signalState.get(signal);
@@ -80,11 +80,11 @@
                     : reason);
             }
         }
-        globalThis.AbortSignal = AbortSignal;
-        globalThis.AbortController = AbortController;
+        if (typeof globalThis.AbortSignal === "undefined") globalThis.AbortSignal = AbortSignal;
+        if (typeof globalThis.AbortController === "undefined") globalThis.AbortController = AbortController;
     }
 
-    if (typeof globalThis.fetch !== "function") {
+    {
         class Headers {
             #map = new Map();
             constructor(init) {
@@ -191,9 +191,7 @@
             return response;
         };
 
-        globalThis.Headers = Headers;
-        globalThis.Response = Response;
-        globalThis.fetch = function fetch(input, init) {
+        const fetch = function fetch(input, init) {
             return new Promise((resolve, reject) => {
                 let url;
                 try {
@@ -251,4 +249,8 @@
                 });
             });
         };
+
+        if (typeof globalThis.Headers === "undefined") globalThis.Headers = Headers;
+        if (typeof globalThis.Response === "undefined") globalThis.Response = Response;
+        if (typeof globalThis.fetch === "undefined") globalThis.fetch = fetch;
     }

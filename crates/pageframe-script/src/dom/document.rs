@@ -15,7 +15,13 @@ use crate::convert::to_f32;
 /// `document.styleSheets`: the `StyleSheetList` (built by the JS bootstrap)
 /// of the document's author stylesheets
 fn style_sheets(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
     this_node_id(this)?;
+    crate::runtime::bootstrap::ensure_lazy_module(
+        &ctx,
+        crate::runtime::bootstrap::MOD_STYLESHEETS,
+        context,
+    )?;
     super::call_js_helper("__pageframe_style_sheets", &[], context)
 }
 
@@ -303,14 +309,17 @@ fn get_elements_by_class_name(
     let ctx = dom_ctx(context)?;
     let _ = this_node_id(this)?;
     let class_arg = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
-    let class_names: Vec<&str> = class_arg.split_whitespace().collect();
+    let class_atoms: Vec<style::Atom> = class_arg
+        .split_ascii_whitespace()
+        .map(style::Atom::from)
+        .collect();
 
-    let matches = if class_names.is_empty() {
+    let matches = if class_atoms.is_empty() {
         Vec::new()
     } else {
         let root_id = ctx.doc.borrow().root_node().id;
         super::collect_matching_descendants(&ctx.doc.borrow(), root_id, |element| {
-            super::matches_class_names(element, &class_names)
+            super::matches_class_names(element, &class_atoms)
         })
     };
 

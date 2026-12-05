@@ -41,7 +41,27 @@ pub(crate) struct CanvasRegistry {
     contexts: HashMap<NodeId, (JsObject, Rc<RefCell<Canvas2D>>)>,
 }
 
-pub(crate) fn init(ctx: &DomCtx, context: &mut Context) {
+impl CanvasRegistry {
+    pub(crate) fn remove_node(&mut self, node_id: NodeId) {
+        self.contexts.remove(&node_id);
+    }
+}
+
+fn canvas_bytes(width: u32, height: u32) -> usize {
+    usize::try_from(width)
+        .unwrap_or(0)
+        .saturating_mul(usize::try_from(height).unwrap_or(0))
+        .saturating_mul(4)
+}
+
+/// Register only the lightweight `getContext` hook on `Element.prototype` at
+/// startup; the full `Canvas2D` prototypes and native helpers are installed lazily
+/// on first canvas use via [`init_lazy`].
+pub(crate) fn register_element_hook(element_proto: &JsObject, context: &mut Context) {
+    define_method(element_proto, "getContext", 1, get_context, context);
+}
+
+pub(crate) fn init_lazy(ctx: &DomCtx, context: &mut Context) {
     let context_proto = JsObject::with_object_proto(context.intrinsics());
     ops::init_methods(&context_proto, context);
     props::init_accessors(&context_proto, context);
@@ -53,17 +73,18 @@ pub(crate) fn init(ctx: &DomCtx, context: &mut Context) {
         content::add_color_stop,
         context,
     );
-    install_interface("CanvasRenderingContext2D", &context_proto, context);
-    install_interface("CanvasGradient", &gradient_proto, context);
-    let element_proto = ctx
-        .state
-        .borrow()
-        .protos
-        .as_ref()
-        .map(|protos| protos.element.clone());
-    if let Some(proto) = element_proto {
-        define_method(&proto, "getContext", 1, get_context, context);
-    }
+    let context_ctor = install_interface("CanvasRenderingContext2D", &context_proto, context);
+    let _ = install_interface("CanvasGradient", &gradient_proto, context);
+    let _ = context.register_global_property(
+        JsString::from("__pageframe_canvas_context_proto"),
+        context_proto.clone(),
+        boa_engine::property::Attribute::WRITABLE | boa_engine::property::Attribute::CONFIGURABLE,
+    );
+    let _ = context.register_global_property(
+        JsString::from("__pageframe_canvas_context_ctor"),
+        context_ctor,
+        boa_engine::property::Attribute::WRITABLE | boa_engine::property::Attribute::CONFIGURABLE,
+    );
     register(context, "__pageframe_canvas_create", 3, create_detached);
     register(context, "__pageframe_canvas_resize", 3, resize_detached);
     register(context, "__pageframe_canvas_snapshot", 1, snapshot);
@@ -79,7 +100,7 @@ pub(crate) fn init(ctx: &DomCtx, context: &mut Context) {
     state.canvas.gradient_proto = Some(gradient_proto);
 }
 
-fn install_interface(name: &str, proto: &JsObject, context: &mut Context) {
+fn install_interface(name: &str, proto: &JsObject, context: &mut Context) -> JsObject {
     let ctor = FunctionObjectBuilder::new(
         context.realm(),
         NativeFunction::from_fn_ptr(|_, _, _| {
@@ -110,11 +131,20 @@ fn install_interface(name: &str, proto: &JsObject, context: &mut Context) {
         hidden(ctor.clone().into()),
         context,
     );
-    let _ = context.register_global_property(
-        JsString::from(name),
-        ctor,
-        boa_engine::property::Attribute::WRITABLE | boa_engine::property::Attribute::CONFIGURABLE,
-    );
+    let key = JsString::from(name);
+    let already_defined = context
+        .global_object()
+        .has_own_property(key.clone(), context)
+        .unwrap_or(false);
+    if !already_defined {
+        let _ = context.register_global_property(
+            key,
+            ctor.clone(),
+            boa_engine::property::Attribute::WRITABLE
+                | boa_engine::property::Attribute::CONFIGURABLE,
+        );
+    }
+    ctor.into()
 }
 
 fn register(
@@ -221,6 +251,11 @@ fn get_context(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsRes
     if kind != "2d" {
         return Ok(JsValue::null());
     }
+    crate::runtime::bootstrap::ensure_lazy_module(
+        &ctx,
+        crate::runtime::bootstrap::MOD_CANVAS,
+        context,
+    )?;
     if let Some((object, _)) = ctx.state.borrow().canvas.contexts.get(&node_id) {
         return Ok(object.clone().into());
     }
@@ -233,6 +268,7 @@ fn get_context(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsRes
         .canvas
         .contexts
         .insert(node_id, (object.clone(), canvas));
+    crate::state::account_external_bytes(&ctx, canvas_bytes(width, height));
     Ok(object.into())
 }
 
@@ -258,13 +294,17 @@ fn create_detached(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsRe
     let (width, height) = size_args(args, context)?;
     let canvas = Rc::new(RefCell::new(Canvas2D::new(width, height)));
     let owner = args.first().cloned().unwrap_or_default();
-    Ok(new_context(&ctx, canvas, owner, context).into())
+    let result = new_context(&ctx, canvas, owner, context).into();
+    crate::state::account_external_bytes(&ctx, canvas_bytes(width, height));
+    Ok(result)
 }
 
 fn resize_detached(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
     let canvas = canvas_of(&args.first().cloned().unwrap_or_default())?;
     let (width, height) = size_args(args, context)?;
     canvas.borrow_mut().resize(width, height);
+    crate::state::account_external_bytes(&ctx, canvas_bytes(width, height));
     Ok(JsValue::undefined())
 }
 
@@ -290,6 +330,7 @@ pub(crate) fn reset_for_attribute(ctx: &DomCtx, node_id: NodeId, name: &str) {
     if let Some(canvas) = canvas {
         let (width, height) = bitmap_size(ctx, node_id);
         canvas.borrow_mut().resize(width, height);
+        crate::state::account_external_bytes(ctx, canvas_bytes(width, height));
     }
 }
 

@@ -46,7 +46,7 @@ impl ScriptRuntime {
         for (id, node_id) in ids {
             let key = PropertyKey::from(JsString::from(id));
             let already_defined = global
-                .has_own_property(key.clone(), &mut self.context)
+                .has_property(key.clone(), &mut self.context)
                 .unwrap_or(true);
             if already_defined {
                 continue;

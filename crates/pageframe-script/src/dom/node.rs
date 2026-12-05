@@ -239,21 +239,45 @@ pub(crate) fn set_text_content(
         )
     };
 
-    let mut doc = ctx.doc.borrow_mut();
-    let mut mutr = doc.mutate();
     if is_text_like {
-        mutr.set_node_text(node_id, &text);
-    } else {
-        // Detach (rather than drop) any existing children so that JS wrappers
-        // referencing them remain valid.
-        for child_id in mutr.child_ids(node_id) {
-            mutr.remove_node(child_id);
+        ctx.doc.borrow_mut().mutate().set_node_text(node_id, &text);
+        return Ok(JsValue::undefined());
+    }
+
+    let observing = super::mutations::is_observing(&ctx);
+    let mut dropped = Vec::new();
+    let mut detached = Vec::new();
+    {
+        let mut doc = ctx.doc.borrow_mut();
+        let mut mutr = doc.mutate();
+        let existing = mutr.child_ids(node_id);
+        {
+            let state = ctx.state.borrow();
+            for child_id in existing {
+                if !observing
+                    && !super::subtree_has_wrapper(mutr.doc, child_id, &state.node_wrappers)
+                {
+                    let _ = mutr.remove_and_drop_node_with(child_id, &mut |dropped_id| {
+                        dropped.push(dropped_id);
+                    });
+                } else {
+                    mutr.remove_node(child_id);
+                    detached.push(child_id);
+                }
+            }
         }
         if !text.is_empty() {
             let text_id = mutr.create_text_node(&text);
             mutr.append_children(node_id, &[text_id]);
         }
     }
+    if !detached.is_empty() {
+        let mut state = ctx.state.borrow_mut();
+        for child_id in detached {
+            state.detached_nodes.insert(child_id);
+        }
+    }
+    super::cleanup_dropped_nodes(&ctx, &dropped);
     Ok(JsValue::undefined())
 }
 
@@ -344,10 +368,10 @@ fn remove_child(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsRe
     let _parent_id = this_node_id(this)?;
     let child_id = arg_node_id(args, 0)?;
 
-    let mut doc = ctx.doc.borrow_mut();
-    // Note: the node is detached rather than dropped so that JS wrappers
-    // referencing it (or its descendants) remain valid.
-    doc.mutate().remove_node(child_id);
+    // Note: `child_id` has a JS wrapper (passed as `args[0]`), so detach rather
+    // than drop, and track it in `detached_nodes`.
+    ctx.doc.borrow_mut().mutate().remove_node(child_id);
+    ctx.state.borrow_mut().detached_nodes.insert(child_id);
     Ok(args[0].clone())
 }
 
@@ -383,11 +407,14 @@ fn replace_child(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
         // Inserting a DocumentFragment moves its children
         let node_ids = insertable_node_ids(&ctx, new_id);
 
-        let mut doc = ctx.doc.borrow_mut();
-        let mut mutr = doc.mutate();
-        detach_all(&mut mutr, &node_ids);
-        mutr.insert_nodes_before(old_id, &node_ids);
-        mutr.remove_node(old_id);
+        {
+            let mut doc = ctx.doc.borrow_mut();
+            let mut mutr = doc.mutate();
+            detach_all(&mut mutr, &node_ids);
+            mutr.insert_nodes_before(old_id, &node_ids);
+            mutr.remove_node(old_id);
+        }
+        ctx.state.borrow_mut().detached_nodes.insert(old_id);
     }
     Ok(args[1].clone())
 }
@@ -395,10 +422,18 @@ fn replace_child(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
 fn remove(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
-    let mut doc = ctx.doc.borrow_mut();
-    let mut mutr = doc.mutate();
-    if mutr.node_has_parent(node_id) {
-        mutr.remove_node(node_id);
+    let removed = {
+        let mut doc = ctx.doc.borrow_mut();
+        let mut mutr = doc.mutate();
+        if mutr.node_has_parent(node_id) {
+            mutr.remove_node(node_id);
+            true
+        } else {
+            false
+        }
+    };
+    if removed {
+        ctx.state.borrow_mut().detached_nodes.insert(node_id);
     }
     Ok(JsValue::undefined())
 }
@@ -497,8 +532,38 @@ pub(crate) fn replace_children(
     let ctx = dom_ctx(context)?;
     let parent_id = this_node_id(this)?;
     let node_ids = arg_node_ids(&ctx, args, context)?;
-    let mut doc = ctx.doc.borrow_mut();
-    doc.mutate().replace_children(parent_id, &node_ids);
+    let observing = super::mutations::is_observing(&ctx);
+    let mut dropped = Vec::new();
+    let mut detached = Vec::new();
+    {
+        let mut doc = ctx.doc.borrow_mut();
+        let mut mutr = doc.mutate();
+        detach_all(&mut mutr, &node_ids);
+        let existing = mutr.child_ids(parent_id);
+        {
+            let state = ctx.state.borrow();
+            for child_id in existing {
+                if !observing
+                    && !super::subtree_has_wrapper(mutr.doc, child_id, &state.node_wrappers)
+                {
+                    let _ = mutr.remove_and_drop_node_with(child_id, &mut |dropped_id| {
+                        dropped.push(dropped_id);
+                    });
+                } else {
+                    mutr.remove_node(child_id);
+                    detached.push(child_id);
+                }
+            }
+        }
+        mutr.append_children(parent_id, &node_ids);
+    }
+    if !detached.is_empty() {
+        let mut state = ctx.state.borrow_mut();
+        for child_id in detached {
+            state.detached_nodes.insert(child_id);
+        }
+    }
+    super::cleanup_dropped_nodes(&ctx, &dropped);
     Ok(JsValue::undefined())
 }
 
@@ -524,8 +589,13 @@ fn replace_with(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsRe
     let ctx = dom_ctx(context)?;
     let anchor_id = this_node_id(this)?;
     let node_ids = arg_node_ids(&ctx, args, context)?;
-    let mut doc = ctx.doc.borrow_mut();
-    doc.mutate().replace_with_nodes(anchor_id, &node_ids);
+    {
+        let mut doc = ctx.doc.borrow_mut();
+        doc.mutate().replace_with_nodes(anchor_id, &node_ids);
+    }
+    if !node_ids.contains(&anchor_id) {
+        ctx.state.borrow_mut().detached_nodes.insert(anchor_id);
+    }
     Ok(JsValue::undefined())
 }
 

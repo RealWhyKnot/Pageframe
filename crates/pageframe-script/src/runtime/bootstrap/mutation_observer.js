@@ -159,23 +159,30 @@
         }
         Object.defineProperty(MutationObserver.prototype, Symbol.toStringTag, { value: "MutationObserver", configurable: true });
         Object.defineProperty(MutationRecord.prototype, Symbol.toStringTag, { value: "MutationRecord", configurable: true });
-        for (const [name, value] of [["MutationObserver", MutationObserver], ["MutationRecord", MutationRecord]]) {
-            Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
-        }
-        if (!globalThis.WebKitMutationObserver) {
-            Object.defineProperty(globalThis, "WebKitMutationObserver", { value: MutationObserver, writable: true, configurable: true });
+        for (const [name, value] of [
+            ["MutationObserver", MutationObserver],
+            ["MutationRecord", MutationRecord],
+            ["WebKitMutationObserver", MutationObserver],
+        ]) {
+            if (typeof globalThis[name] === "undefined") {
+                Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
+            }
         }
 
         const methods = ["appendChild", "insertBefore", "removeChild", "replaceChild", "remove", "before", "after",
             "replaceWith", "append", "prepend", "replaceChildren", "insertAdjacentHTML", "insertAdjacentElement",
             "insertAdjacentText", "normalize", "splitText", "appendData", "insertData", "deleteData", "replaceData"];
         const setters = ["textContent", "nodeValue", "data", "innerHTML", "outerHTML", "innerText", "outerText"];
-        const samples = [document.documentElement, document.createTextNode(""), document.createComment(""),
-            document, document.createDocumentFragment()].filter(Boolean);
+        const roots = [
+            globalThis.Element?.prototype ?? (document.documentElement ? Object.getPrototypeOf(document.documentElement) : null),
+            globalThis.CharacterData?.prototype,
+            globalThis.Text?.prototype,
+            Object.getPrototypeOf(document),
+        ].filter(Boolean);
         const owners = (name) => {
             const found = new Set();
-            for (const sample of samples) {
-                for (let proto = Object.getPrototypeOf(sample); proto; proto = Object.getPrototypeOf(proto)) {
+            for (const root of roots) {
+                for (let proto = root; proto; proto = Object.getPrototypeOf(proto)) {
                     if (Object.prototype.hasOwnProperty.call(proto, name)) {
                         found.add(proto);
                         break;

@@ -4,8 +4,9 @@
     delete globalThis.__pageframe_dialog_set_modal;
     delete globalThis.__pageframe_dialog_is_modal;
     delete globalThis.__pageframe_active_modal;
-    if (document.documentElement) {
-        const elementProto = Object.getPrototypeOf(document.documentElement);
+    const elementProto = globalThis.Element?.prototype
+        ?? (document.documentElement ? Object.getPrototypeOf(document.documentElement) : null);
+    if (elementProto) {
         const isTag = (element, name) => element.localName === name && (element.namespaceURI ?? "http://www.w3.org/1999/xhtml") === "http://www.w3.org/1999/xhtml";
         const method = (name, value) => {
             if (name in elementProto) return;

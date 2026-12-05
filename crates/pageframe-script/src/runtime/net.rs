@@ -157,7 +157,12 @@ pub(super) fn fetch_start(
     }
     let result = fetcher.borrow().request(&request);
     match result {
-        Ok(response) => Ok(response_value(&response, context)),
+        Ok(response) => {
+            let body_bytes = response.body.len();
+            let value = response_value(&response, context);
+            crate::state::account_external_bytes(&ctx, body_bytes);
+            Ok(value)
+        }
         Err(FetchError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
             let mut missing = HttpResponse::ok(url, Vec::new());
             missing.status = 404;
@@ -272,11 +277,19 @@ impl ScriptRuntime {
             return false;
         };
         for event in events {
+            let body_bytes = match &event {
+                NetEvent::Response {
+                    result: Ok(response),
+                    ..
+                } => response.body.len(),
+                _ => 0,
+            };
             let args = self.event_args(event);
             if let Err(error) = deliver.call(&JsValue::undefined(), &args, &mut self.context) {
                 report_js_error(&self.ctx, &mut self.context, "network callback", &error);
             }
             self.run_jobs("network microtasks");
+            crate::state::account_external_bytes(&self.ctx, body_bytes);
         }
         true
     }

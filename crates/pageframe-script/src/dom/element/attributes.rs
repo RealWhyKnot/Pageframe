@@ -49,6 +49,11 @@ pub(crate) fn store_attr(ctx: &DomCtx, node_id: NodeId, name: &str, value: &str)
         ctx.state.borrow_mut().watch_image(node_id);
     }
     drop(doc);
+    if let Some(event_name) = name.strip_prefix("on")
+        && !event_name.is_empty()
+    {
+        crate::dom::listeners::invalidate_inline_handler(ctx, node_id, event_name);
+    }
     crate::canvas::reset_for_attribute(ctx, node_id, name);
     crate::media::note_attribute(ctx, node_id, name);
 }
@@ -61,6 +66,11 @@ pub(super) fn clear_attr(context: &mut Context, ctx: &DomCtx, node_id: NodeId, n
     }
     if old.is_some() {
         crate::dom::mutations::record_attribute(context, ctx, node_id, name, old);
+    }
+    if let Some(event_name) = name.strip_prefix("on")
+        && !event_name.is_empty()
+    {
+        crate::dom::listeners::invalidate_inline_handler(ctx, node_id, event_name);
     }
     if name == "src" {
         ctx.state

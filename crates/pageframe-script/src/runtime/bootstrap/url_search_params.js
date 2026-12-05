@@ -117,7 +117,9 @@
     for (const key of Object.getOwnPropertyNames(URLSearchParams.prototype)) {
         if (key !== 'constructor') Object.defineProperty(URLSearchParams.prototype, key, { enumerable: true });
     }
-    Object.defineProperty(globalThis, 'URLSearchParams', { value: URLSearchParams, writable: true, configurable: true });
+    if (typeof globalThis.URLSearchParams === "undefined") {
+        Object.defineProperty(globalThis, 'URLSearchParams', { value: URLSearchParams, writable: true, configurable: true });
+    }
 
     const urlPrototype = URL.prototype;
     for (const key of ['href', 'search']) {

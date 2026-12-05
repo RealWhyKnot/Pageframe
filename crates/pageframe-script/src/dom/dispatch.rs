@@ -3,7 +3,7 @@ use boa_engine::{Context, JsNativeError, JsResult, JsValue, js_string};
 use pageframe_dom::NodeId;
 
 use super::event::EventRef;
-use super::listeners::{cancel_if_false, own_data_handler};
+use super::listeners::{cancel_if_false, own_data_handler, resolve_inline_handler};
 use super::{define_value, dom_ctx, dom_exception, node_wrapper, this_node_id};
 use crate::runtime::events::report_js_error;
 use crate::state::{DomCtx, Listener};
@@ -103,10 +103,15 @@ pub(crate) fn dispatch_to_chain(
             )
         };
         let wrapper = ctx.state.borrow().node_wrappers.get(&node_id).cloned();
-        let callbacks = match wrapper {
+        let mut callbacks = match wrapper {
             Some(wrapper) => with_fallback(listeners, &wrapper, name, context),
             None => listeners,
         };
+        if !callbacks.iter().any(|(_, is_handler)| *is_handler)
+            && let Some(handler) = resolve_inline_handler(ctx, node_id, name, context)
+        {
+            callbacks.push((handler, true));
+        }
         if callbacks.is_empty() {
             if !bubbles {
                 break;

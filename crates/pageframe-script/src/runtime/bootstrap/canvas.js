@@ -1,5 +1,8 @@
     {
-        const contextProto = CanvasRenderingContext2D.prototype;
+        const contextProto = globalThis.__pageframe_canvas_context_proto;
+        const contextCtor = globalThis.__pageframe_canvas_context_ctor;
+        delete globalThis.__pageframe_canvas_context_proto;
+        delete globalThis.__pageframe_canvas_context_ctor;
         const readPixels = __pageframe_canvas_read;
         const writePixels = __pageframe_canvas_write;
         const createContext = __pageframe_canvas_create;
@@ -263,7 +266,9 @@
             return new DOMMatrix(contextMatrix(this));
         };
 
-        const canvasProto = Object.getPrototypeOf(document.createElement("canvas"));
+        const canvasProto = globalThis.Element
+            ? globalThis.Element.prototype
+            : Object.getPrototypeOf(document.createElement("canvas"));
         const defineCanvasMethod = (name, method) => {
             Object.defineProperty(canvasProto, name, { value: method, writable: true, configurable: true });
         };
@@ -278,8 +283,10 @@
             setTimeout(() => callback(blob), 0);
         });
 
-        globalThis.ImageData = ImageData;
-        globalThis.ImageBitmap = ImageBitmap;
-        globalThis.OffscreenCanvas = OffscreenCanvas;
-        globalThis.OffscreenCanvasRenderingContext2D = CanvasRenderingContext2D;
+        if (typeof globalThis.ImageData === "undefined") globalThis.ImageData = ImageData;
+        if (typeof globalThis.ImageBitmap === "undefined") globalThis.ImageBitmap = ImageBitmap;
+        if (typeof globalThis.OffscreenCanvas === "undefined") globalThis.OffscreenCanvas = OffscreenCanvas;
+        if (typeof globalThis.OffscreenCanvasRenderingContext2D === "undefined") {
+            globalThis.OffscreenCanvasRenderingContext2D = contextCtor;
+        }
     }

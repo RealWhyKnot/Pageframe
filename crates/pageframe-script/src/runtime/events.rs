@@ -2,7 +2,7 @@
 
 use boa_engine::object::JsObject;
 use boa_engine::{Context, JsError, JsResult, JsString, JsValue, js_string};
-use pageframe_dom::NodeId;
+use pageframe_dom::{BaseDocument, NodeId};
 use pageframe_traits::events::{DomEvent, DomEventData, EventState};
 
 use super::ScriptRuntime;
@@ -115,6 +115,21 @@ fn dispatch_error_event(ctx: &DomCtx, context: &mut Context, error: &JsError) {
     }
 }
 
+pub(crate) fn fragment_link(doc: &BaseDocument, chain: &[NodeId]) -> Option<String> {
+    let href = chain.iter().find_map(|node_id| {
+        let element = doc.get_node(*node_id)?.element_data()?;
+        let local = &element.name.local;
+        if *local != pageframe_dom::local_name!("a") && *local != pageframe_dom::local_name!("area")
+        {
+            return None;
+        }
+        element
+            .attr(pageframe_dom::local_name!("href"))
+            .map(str::to_string)
+    })?;
+    href.contains('#').then_some(href)
+}
+
 impl ScriptRuntime {
     /// Install the `<body onload="...">` attribute (if any) as the window's
     /// `load` event handler, per the HTML spec (event handler attributes on
@@ -214,35 +229,21 @@ impl ScriptRuntime {
             self.run_jobs("event microtasks");
         }
 
-        if matches!(event.data, DomEventData::Click(_))
-            && !event_state.is_cancelled()
-            && let Some(href) = self.fragment_link(chain)
-        {
-            crate::ipc::call_hook(
-                self,
-                "__pageframe_follow_fragment",
-                &[JsString::from(href).into()],
-            );
+        if matches!(event.data, DomEventData::Click(_)) && !event_state.is_cancelled() {
+            let fragment = {
+                let doc = self.ctx.doc.borrow();
+                fragment_link(&doc, chain)
+            };
+            if let Some(href) = fragment {
+                crate::ipc::call_hook(
+                    self,
+                    "__pageframe_follow_fragment",
+                    &[JsString::from(href).into()],
+                );
+            }
         }
 
         any_called
-    }
-
-    fn fragment_link(&self, chain: &[NodeId]) -> Option<String> {
-        let doc = self.ctx.doc.borrow();
-        let href = chain.iter().find_map(|node_id| {
-            let element = doc.get_node(*node_id)?.element_data()?;
-            let local = &element.name.local;
-            if *local != pageframe_dom::local_name!("a")
-                && *local != pageframe_dom::local_name!("area")
-            {
-                return None;
-            }
-            element
-                .attr(pageframe_dom::local_name!("href"))
-                .map(str::to_string)
-        })?;
-        href.contains('#').then_some(href)
     }
 
     fn target_is_checkbox_or_radio(&self, node_id: NodeId) -> bool {
@@ -289,12 +290,19 @@ impl ScriptRuntime {
                 .any(|node_id| state.node_wrappers.contains_key(node_id));
             registry_hit || wrapper_hit
         };
+        let inline_attr_hit = !may_have_listeners && {
+            let doc = ctx.doc.borrow();
+            chain
+                .iter()
+                .any(|node_id| crate::dom::listeners::has_inline_attr(&doc, *node_id, name))
+        };
         let window_handler = !may_have_listeners
+            && !inline_attr_hit
             && context
                 .global_object()
                 .get(on_name, context)
                 .is_ok_and(|handler| handler.is_callable());
-        if !may_have_listeners && !window_handler {
+        if !may_have_listeners && !inline_attr_hit && !window_handler {
             return false;
         }
 

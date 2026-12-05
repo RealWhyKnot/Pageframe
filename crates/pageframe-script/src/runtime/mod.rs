@@ -5,6 +5,8 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::task::Waker;
 
 use boa_engine::{Context, Finalize, JsResult, Source, Trace};
 use boa_runtime::Console;
@@ -13,14 +15,15 @@ use pageframe_dom::BaseDocument;
 use url::Url;
 use web_time::{Duration, Instant};
 
+use crate::clock::ScriptClock;
 use crate::dom::dom_ctx;
 use crate::fetch::ScriptFetcher;
 use crate::state::{DomCtx, ReadyState};
-use bootstrap::{BOOTSTRAP_JS, GEOMETRY_JS};
+use bootstrap::CORE_BOOTSTRAP_JS;
 use events::report_js_error;
 use modules::PageframeModuleLoader;
 
-mod bootstrap;
+pub(crate) mod bootstrap;
 mod css;
 pub(crate) mod events;
 mod media;
@@ -100,6 +103,8 @@ impl ScriptRuntime {
         doc: Rc<RefCell<BaseDocument>>,
         base_url: Option<&Url>,
         fetcher: Rc<RefCell<Box<dyn ScriptFetcher>>>,
+        clock: ScriptClock,
+        waker: Arc<Mutex<Option<Waker>>>,
     ) -> Self {
         let module_loader = Rc::new(PageframeModuleLoader::new(
             Rc::clone(&fetcher),
@@ -110,11 +115,12 @@ impl ScriptRuntime {
             let mut state = ctx.state.borrow_mut();
             state.base_url = base_url.cloned();
             state.fetcher = Some(fetcher);
+            state.clock = clock.clone();
+            state.net.waker = waker;
             state.time_origin = Some(state.clock.now());
         }
         // Share the runtime's clock with boa so that `Date` observes the same
         // (possibly virtual) time as timers
-        let clock = ctx.state.borrow().clock.clone();
         let mut context = Context::builder()
             .module_loader(Rc::clone(&module_loader))
             .clock(Rc::new(crate::clock::BoaClockAdapter::new(clock)))
@@ -150,8 +156,6 @@ impl ScriptRuntime {
         crate::dom::init_protos(&ctx, &mut context);
 
         bootstrap::register_globals(&ctx, &mut context);
-        crate::canvas::init(&ctx, &mut context);
-        crate::media::init(&mut context);
 
         let mut runtime = Self {
             context,
@@ -159,9 +163,8 @@ impl ScriptRuntime {
             module_loader,
         };
 
-        // Install JavaScript APIs after the native bindings.
-        runtime.eval_internal(BOOTSTRAP_JS, "<pageframe-bootstrap>");
-        runtime.eval_internal(GEOMETRY_JS, "<pageframe-geometry>");
+        // Install lean core JavaScript APIs; heavy feature modules load on demand.
+        runtime.eval_internal(CORE_BOOTSTRAP_JS, "<pageframe-bootstrap>");
 
         runtime
     }

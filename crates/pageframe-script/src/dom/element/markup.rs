@@ -1,9 +1,9 @@
 //! Element text, HTML serialization, template content, and style access.
 
-use crate::dom::{dom_ctx, this_node_id};
-use crate::dom::{js_str, node_wrapper, to_rust_string};
 use boa_engine::object::JsObject;
-use boa_engine::{Context, JsResult, JsValue};
+use boa_engine::{Context, JsNativeError, JsResult, JsValue};
+
+use crate::dom::{NodeRef, dom_ctx, js_str, node_wrapper, this_node_id, to_rust_string};
 
 pub(super) fn get_inner_text(
     this: &JsValue,
@@ -24,16 +24,41 @@ pub(super) fn get_inner_text(
 
 pub(super) fn get_style(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    let node_id = this_node_id(this)?;
+    let Some(object) = this.as_object() else {
+        return Err(JsNativeError::typ()
+            .with_message("`this` is not a DOM node")
+            .into());
+    };
+    let node_id = {
+        let Some(node_ref) = object.downcast_ref::<NodeRef>() else {
+            return Err(JsNativeError::typ()
+                .with_message("`this` is not a DOM node")
+                .into());
+        };
+        if let Some(cached) = &node_ref.style {
+            return Ok(cached.clone());
+        }
+        node_ref.node_id
+    };
     let proto = ctx.state.borrow().protos().style.clone();
-    let obj = JsObject::from_proto_and_data(Some(proto), crate::dom::NodeRef { node_id });
-    Ok(crate::dom::wrap_style_object(obj, context))
+    let obj = JsObject::from_proto_and_data(Some(proto), NodeRef::new(node_id));
+    let wrapped = crate::dom::wrap_style_object(obj, context);
+    if let Some(mut node_ref) = object.downcast_mut::<NodeRef>() {
+        node_ref.style = Some(wrapped.clone());
+    }
+    Ok(wrapped)
 }
 
 /// `HTMLStyleElement.sheet` / `HTMLLinkElement.sheet`: the `CSSStyleSheet`
 /// object (built by the JS bootstrap) for the element's stylesheet, or `null`
 pub(super) fn get_sheet(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
     this_node_id(this)?;
+    crate::runtime::bootstrap::ensure_lazy_module(
+        &ctx,
+        crate::runtime::bootstrap::MOD_STYLESHEETS,
+        context,
+    )?;
     let sheet = crate::dom::call_js_helper(
         "__pageframe_sheet_for_node",
         std::slice::from_ref(this),
@@ -76,14 +101,39 @@ pub(super) fn set_inner_html(
     let node_id = this_node_id(this)?;
     let html = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
 
-    let mut doc = ctx.doc.borrow_mut();
-    let mut mutr = doc.mutate();
-    // Detach (rather than drop) any existing children so that JS wrappers
-    // referencing them remain valid.
-    for child_id in mutr.child_ids(node_id) {
-        mutr.remove_node(child_id);
+    let observing = crate::dom::mutations::is_observing(&ctx);
+    let mut dropped = Vec::new();
+    let mut detached = Vec::new();
+    {
+        let mut doc = ctx.doc.borrow_mut();
+        let mut mutr = doc.mutate();
+        let existing = mutr.child_ids(node_id);
+        {
+            let state = ctx.state.borrow();
+            for child_id in existing {
+                if !observing
+                    && !crate::dom::subtree_has_wrapper(mutr.doc, child_id, &state.node_wrappers)
+                {
+                    let _ = mutr.remove_and_drop_node_with(child_id, &mut |dropped_id| {
+                        dropped.push(dropped_id);
+                    });
+                } else {
+                    mutr.remove_node(child_id);
+                    detached.push(child_id);
+                }
+            }
+        }
+        mutr.set_inner_html(node_id, &html);
     }
-    mutr.set_inner_html(node_id, &html);
+    if !detached.is_empty() {
+        let mut state = ctx.state.borrow_mut();
+        for child_id in detached {
+            state.detached_nodes.insert(child_id);
+        }
+    }
+    crate::dom::cleanup_dropped_nodes(&ctx, &dropped);
+    crate::dom::prune_detached_nodes(&ctx);
+    crate::state::account_external_bytes(&ctx, html.len());
     Ok(JsValue::undefined())
 }
 

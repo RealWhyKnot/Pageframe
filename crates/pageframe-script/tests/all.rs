@@ -18,6 +18,7 @@ mod observers;
 mod preact;
 mod selection;
 mod url_search_params;
+mod wave3;
 mod web_apis;
 
 #[test]

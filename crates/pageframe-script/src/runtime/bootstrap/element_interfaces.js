@@ -1,9 +1,8 @@
     {
         const htmlNamespace = "http://www.w3.org/1999/xhtml";
         const svgNamespace = "http://www.w3.org/2000/svg";
-        const elementProto = document.documentElement
-            ? Object.getPrototypeOf(document.documentElement)
-            : null;
+        const elementProto = globalThis.Element?.prototype
+            ?? (document.documentElement ? Object.getPrototypeOf(document.documentElement) : null);
         const isElement = (value) =>
             elementProto !== null && typeof value === "object" && value !== null
             && elementProto.isPrototypeOf(value);
@@ -20,7 +19,16 @@
                 configurable: true,
             });
             Object.defineProperty(iface, Symbol.hasInstance, {
-                value: (value) => isElement(value) && test(value),
+                value: (value) => {
+                    if (typeof value !== "object" || value === null) return false;
+                    if (iface.prototype.isPrototypeOf(value)) return true;
+                    if (!isElement(value)) return false;
+                    try {
+                        return test(value);
+                    } catch {
+                        return false;
+                    }
+                },
                 configurable: true,
             });
             globalThis[name] = iface;
@@ -30,7 +38,6 @@
         const tags = {
             HTMLAnchorElement: ["a"],
             HTMLAreaElement: ["area"],
-            HTMLAudioElement: ["audio"],
             HTMLBRElement: ["br"],
             HTMLBodyElement: ["body"],
             HTMLButtonElement: ["button"],
@@ -54,7 +61,6 @@
             HTMLLabelElement: ["label"],
             HTMLLegendElement: ["legend"],
             HTMLLinkElement: ["link"],
-            HTMLMediaElement: ["audio", "video"],
             HTMLMetaElement: ["meta"],
             HTMLMeterElement: ["meter"],
             HTMLOListElement: ["ol"],
@@ -85,7 +91,6 @@
             HTMLTitleElement: ["title"],
             HTMLTrackElement: ["track"],
             HTMLUListElement: ["ul"],
-            HTMLVideoElement: ["video"],
         };
         for (const [name, localNames] of Object.entries(tags)) {
             define(name, (element) => inHtml(element) && localNames.includes(element.localName));

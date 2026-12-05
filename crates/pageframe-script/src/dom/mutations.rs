@@ -53,6 +53,12 @@ pub(crate) struct MutationQueue {
     texts: Vec<(NodeId, String)>,
 }
 
+impl MutationQueue {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.records.is_empty() && self.children.is_empty() && self.texts.is_empty()
+    }
+}
+
 fn path_of(doc: &BaseDocument, node_id: NodeId) -> Vec<NodeId> {
     let mut path = Vec::new();
     let mut current = Some(node_id);

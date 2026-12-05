@@ -1,21 +1,65 @@
-//! Global registration and the ordered JavaScript bootstrap.
+//! Global registration, lean core JavaScript bootstrap, and on-demand lazy modules.
 
-use boa_engine::object::ObjectInitializer;
+use boa_engine::object::{JsObject, ObjectInitializer};
 use boa_engine::property::Attribute;
-use boa_engine::{Context, JsResult, JsString, JsValue, NativeFunction, js_string};
+use boa_engine::{Context, JsResult, JsString, JsValue, NativeFunction, Source, js_string};
 
 use super::{css, events, media, net, timers, window};
-use crate::dom::node_wrapper;
+use crate::dom::{dom_ctx, node_wrapper, to_rust_string};
 use crate::state::DomCtx;
 
-pub(super) const GEOMETRY_JS: &str = include_str!("../geometry.js");
+pub(crate) const MOD_GEOMETRY: u8 = 1 << 0;
+pub(crate) const MOD_MEDIA: u8 = 1 << 1;
+pub(crate) const MOD_STYLESHEETS: u8 = 1 << 2;
+pub(crate) const MOD_CANVAS: u8 = 1 << 3;
+pub(crate) const MOD_NETWORK: u8 = 1 << 4;
+pub(crate) const MOD_OBSERVERS: u8 = 1 << 5;
 
-// Concatenate into one IIFE to preserve shared lexical bindings, installation
-// order, and short-circuiting on errors. Geometry remains a separate evaluation.
-pub(super) const BOOTSTRAP_JS: &str = concat!(
-    "\n(function () {\n",
+const GEOMETRY_JS: &str = include_str!("../geometry.js");
+
+const MEDIA_JS: &str = concat!(
+    "(function () {\n",
+    include_str!("bootstrap/media.js"),
+    "\n})();\n",
+);
+
+const STYLESHEETS_JS: &str = concat!(
+    "(function () {\n",
+    include_str!("bootstrap/stylesheets.js"),
+    "\n",
+    include_str!("bootstrap/fonts.js"),
+    "\n})();\n",
+);
+
+const CANVAS_JS: &str = concat!(
+    "(function () {\n",
+    include_str!("bootstrap/canvas.js"),
+    "\n})();\n",
+);
+
+const NETWORK_JS: &str = concat!(
+    "(function () {\n",
     include_str!("bootstrap/url_search_params.js"),
     "\n",
+    include_str!("bootstrap/fetch.js"),
+    "\n",
+    include_str!("bootstrap/event_source.js"),
+    "\n})();\n",
+);
+
+const OBSERVERS_JS: &str = concat!(
+    "(function () {\n",
+    include_str!("bootstrap/observers.js"),
+    "\n",
+    include_str!("bootstrap/mutation_observer.js"),
+    "\n})();\n",
+);
+
+// Lean core bootstrap evaluated eagerly on `ScriptRuntime::new`. Heavy feature
+// modules (geometry, media, stylesheets/fonts, canvas, network, observers) are
+// installed as lazy traps by `bootstrap/lazy.js` and evaluated on first access.
+pub(super) const CORE_BOOTSTRAP_JS: &str = concat!(
+    "\n(function () {\n",
     include_str!("bootstrap/window.js"),
     "\n",
     include_str!("bootstrap/location.js"),
@@ -24,38 +68,24 @@ pub(super) const BOOTSTRAP_JS: &str = concat!(
     "\n",
     include_str!("bootstrap/web_apis.js"),
     "\n",
-    include_str!("bootstrap/fetch.js"),
-    "\n",
-    include_str!("bootstrap/event_source.js"),
-    "\n",
     include_str!("bootstrap/dom_exception.js"),
     "\n",
     include_str!("bootstrap/style.js"),
     "\n",
     include_str!("bootstrap/interfaces.js"),
     "\n",
+    include_str!("bootstrap/node_constants.js"),
+    "\n",
     include_str!("bootstrap/element_interfaces.js"),
     "\n",
     include_str!("bootstrap/elements.js"),
-    "\n",
-    include_str!("bootstrap/observers.js"),
-    "\n",
-    include_str!("bootstrap/mutation_observer.js"),
     "\n",
     include_str!("bootstrap/ipc.js"),
     "\n",
     include_str!("bootstrap/css.js"),
     "\n",
-    include_str!("bootstrap/stylesheets.js"),
-    "\n",
-    include_str!("bootstrap/fonts.js"),
-    "\n",
-    include_str!("bootstrap/node_constants.js"),
-    "\n",
-    include_str!("bootstrap/canvas.js"),
-    "\n",
-    include_str!("bootstrap/media.js"),
-    "})();\n",
+    include_str!("bootstrap/lazy.js"),
+    "\n})();\n",
 );
 
 pub(super) fn register_globals(ctx: &DomCtx, context: &mut Context) {
@@ -63,34 +93,143 @@ pub(super) fn register_globals(ctx: &DomCtx, context: &mut Context) {
     register_timer_and_event_globals(context);
     register_platform_globals(context);
     register_css_and_viewport_globals(context);
+    register_global_fn(context, "__pageframe_load_module", 1, load_module_js);
+    register_global_fn(
+        context,
+        "__pageframe_register_lazy_cleanup",
+        1,
+        register_lazy_cleanup,
+    );
+}
+
+fn module_name_for_bit(module_bit: u8) -> &'static str {
+    match module_bit {
+        MOD_GEOMETRY => "geometry",
+        MOD_MEDIA => "media",
+        MOD_STYLESHEETS => "stylesheets",
+        MOD_CANVAS => "canvas",
+        MOD_NETWORK => "network",
+        MOD_OBSERVERS => "observers",
+        _ => "",
+    }
+}
+
+fn module_bit_for_name(name: &str) -> Option<u8> {
+    match name {
+        "geometry" => Some(MOD_GEOMETRY),
+        "media" => Some(MOD_MEDIA),
+        "stylesheets" => Some(MOD_STYLESHEETS),
+        "canvas" => Some(MOD_CANVAS),
+        "network" => Some(MOD_NETWORK),
+        "observers" => Some(MOD_OBSERVERS),
+        _ => None,
+    }
+}
+
+/// Ensure the lazy bootstrap module identified by `module_bit` has been loaded
+/// (at most once per runtime), cleaning up its lazy placeholders first and
+/// registering any native helpers it requires.
+pub(crate) fn ensure_lazy_module(
+    ctx: &DomCtx,
+    module_bit: u8,
+    context: &mut Context,
+) -> JsResult<()> {
+    let cleanup = {
+        let mut state = ctx.state.borrow_mut();
+        if state.loaded_modules & module_bit != 0 {
+            return Ok(());
+        }
+        state.loaded_modules |= module_bit;
+        state.lazy_cleanup.clone()
+    };
+
+    let name = module_name_for_bit(module_bit);
+    if let Some(cleanup) = cleanup {
+        cleanup.call(
+            &JsValue::undefined(),
+            &[JsString::from(name).into()],
+            context,
+        )?;
+    }
+
+    let source = match module_bit {
+        MOD_GEOMETRY => GEOMETRY_JS,
+        MOD_MEDIA => {
+            crate::media::init(context);
+            MEDIA_JS
+        }
+        MOD_STYLESHEETS => {
+            crate::dom::stylesheet::register(context);
+            STYLESHEETS_JS
+        }
+        MOD_CANVAS => {
+            crate::canvas::init_lazy(ctx, context);
+            CANVAS_JS
+        }
+        MOD_NETWORK => {
+            register_network_natives(context);
+            NETWORK_JS
+        }
+        MOD_OBSERVERS => {
+            register_mutation_natives(context);
+            OBSERVERS_JS
+        }
+        _ => return Ok(()),
+    };
+
+    context.eval(Source::from_bytes(source))?;
+    Ok(())
+}
+
+fn load_module_js(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let name = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
+    if let Some(module_bit) = module_bit_for_name(&name) {
+        ensure_lazy_module(&ctx, module_bit, context)?;
+    }
+    Ok(JsValue::undefined())
+}
+
+fn register_lazy_cleanup(
+    _: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let cleanup = args
+        .first()
+        .and_then(JsValue::as_object)
+        .filter(JsObject::is_callable);
+    ctx.state.borrow_mut().lazy_cleanup = cleanup;
+    Ok(JsValue::undefined())
 }
 
 fn register_window_globals(ctx: &DomCtx, context: &mut Context) {
-    register_global_fn(
-        context,
-        "__pageframe_parse_search_params",
-        1,
-        parse_search_params,
-    );
     // `document`
     let root_id = ctx.doc.borrow().root_node().id;
     let document_wrapper = node_wrapper(ctx, root_id, context);
     register_global(context, "document", document_wrapper.into());
-    let mut window_handlers: Vec<&'static str> = crate::dom::ON_EVENT_TYPES.to_vec();
-    for name in crate::dom::WINDOW_REFLECTING_BODY_EVENTS {
-        if !window_handlers.contains(name) {
-            window_handlers.push(name);
-        }
-    }
-    crate::dom::listeners::install_handler_accessors(
-        &context.global_object(),
-        crate::dom::listeners::HandlerOwner::Window,
-        &window_handlers,
+
+    let (node_proto, element_proto, character_data_proto) = {
+        let state = ctx.state.borrow();
+        let protos = state.protos();
+        (
+            protos.node.clone(),
+            protos.element.clone(),
+            protos.character_data.clone(),
+        )
+    };
+    let window_obj = context.global_object();
+    crate::dom::listeners::install_shared_handler_accessors(&node_proto, &window_obj, context);
+    register_global(context, "__pageframe_element_proto", element_proto.into());
+    register_global(
         context,
+        "__pageframe_character_data_proto",
+        character_data_proto.into(),
     );
 
     // `window` and friends (aliases for the global object)
-    let global: JsValue = context.global_object().into();
+    let global: JsValue = window_obj.into();
     register_global(context, "window", global.clone());
     register_global(context, "self", global.clone());
     // There is only ever a single frame, so `parent` and `top` refer to the
@@ -197,9 +336,16 @@ fn register_platform_globals(context: &mut Context) {
         window::dialog_is_modal,
     );
     register_global_fn(context, "__pageframe_active_modal", 0, window::active_modal);
-    register_mutation_natives(context);
     register_global_fn(context, "__pageframe_ipc_send", 3, crate::ipc::send);
+}
 
+fn register_network_natives(context: &mut Context) {
+    register_global_fn(
+        context,
+        "__pageframe_parse_search_params",
+        1,
+        parse_search_params,
+    );
     register_global_fn(context, "__pageframe_fetch_start", 4, net::fetch_start);
     register_global_fn(context, "__pageframe_fetch_cancel", 1, net::fetch_cancel);
     register_global_fn(
@@ -245,10 +391,6 @@ fn register_css_and_viewport_globals(context: &mut Context) {
         1,
         css::parse_transform,
     );
-
-    // CSSOM stylesheet natives (`__pageframe_sheet_*`), used by the bootstrap's
-    // `CSSStyleSheet` / `CSSRule` implementation
-    crate::dom::stylesheet::register(context);
 
     // Viewport dimensions
     register_global_accessor(context, "innerWidth", window::inner_width);

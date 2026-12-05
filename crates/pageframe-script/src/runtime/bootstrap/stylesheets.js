@@ -298,7 +298,7 @@
             }
             if (attrs) defineAttrs(cls, attrs);
             ruleClasses[name] = cls;
-            globalThis[name] = cls;
+            if (typeof globalThis[name] === "undefined") globalThis[name] = cls;
             return cls;
         };
         const str = (v) => (v === undefined ? "" : v);
@@ -536,10 +536,10 @@
             return indexedProxy(construct(StyleSheetList, (l) => internals.set(l, { sheets: list })));
         };
 
-        globalThis.StyleSheet = StyleSheet;
-        globalThis.CSSStyleSheet = CSSStyleSheet;
-        globalThis.StyleSheetList = StyleSheetList;
-        globalThis.CSSRuleList = CSSRuleList;
-        globalThis.CSSRule = CSSRule;
-        globalThis.MediaList = MediaList;
+        if (typeof globalThis.StyleSheet === "undefined") globalThis.StyleSheet = StyleSheet;
+        if (typeof globalThis.CSSStyleSheet === "undefined") globalThis.CSSStyleSheet = CSSStyleSheet;
+        if (typeof globalThis.StyleSheetList === "undefined") globalThis.StyleSheetList = StyleSheetList;
+        if (typeof globalThis.CSSRuleList === "undefined") globalThis.CSSRuleList = CSSRuleList;
+        if (typeof globalThis.CSSRule === "undefined") globalThis.CSSRule = CSSRule;
+        if (typeof globalThis.MediaList === "undefined") globalThis.MediaList = MediaList;
     }

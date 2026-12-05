@@ -2,7 +2,7 @@
 //! JavaScript side (native functions registered with the Boa `Context`).
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use boa_engine::object::JsObject;
@@ -75,6 +75,9 @@ pub(crate) struct RuntimeState {
     pub selection: Option<JsObject>,
     /// Event listeners registered on nodes, keyed by node id then event type.
     pub node_listeners: HashMap<NodeId, ListenerMap>,
+    /// Inline `on<event>` HTML attributes explicitly suppressed via `el.on<event> = null`
+    /// (or a non-callable value), so stale DOM attributes are not re-compiled.
+    pub cleared_inline_handlers: HashMap<NodeId, HashSet<String>>,
     /// Event listeners registered on `window`.
     pub window_listeners: ListenerMap,
     /// Pending timers (`setTimeout`/`setInterval`/`requestAnimationFrame`)
@@ -111,11 +114,22 @@ pub(crate) struct RuntimeState {
     pub url_changes: Vec<Url>,
     pub canvas: crate::canvas::CanvasRegistry,
     pub media: crate::media::MediaRegistry,
+    /// Bitmask of lazily-loaded JS bootstrap modules that have been evaluated.
+    pub loaded_modules: u8,
+    /// JS helper registered by core bootstrap to remove lazy placeholders before a module loads.
+    pub lazy_cleanup: Option<JsObject>,
+    /// Detached subtree roots retained while JS wrappers or mutation records may reference them.
+    pub detached_nodes: HashSet<NodeId>,
+    /// Approximate external native heap bytes allocated since the last forced Boa GC.
+    pub external_bytes_since_gc: usize,
 }
 
 /// Maximum number of errors stored in [`RuntimeState::uncaught_errors`] between
 /// drains, so that memory use is bounded for embedders which never drain them
 const MAX_STORED_ERRORS: usize = 256;
+
+/// External native allocation pressure threshold before prompting Boa's mark-sweep GC.
+const EXTERNAL_GC_THRESHOLD_BYTES: usize = 16 * 1024 * 1024;
 
 impl RuntimeState {
     /// Record an error for the embedder to collect via
@@ -162,10 +176,35 @@ impl RuntimeState {
         bytes
     }
 
+    pub(crate) fn note_external_allocation(&mut self, bytes: usize) -> bool {
+        self.external_bytes_since_gc = self.external_bytes_since_gc.saturating_add(bytes);
+        if self.external_bytes_since_gc >= EXTERNAL_GC_THRESHOLD_BYTES {
+            self.external_bytes_since_gc = 0;
+            true
+        } else {
+            false
+        }
+    }
+
     pub(crate) fn protos(&self) -> &DomProtos {
         self.protos
             .as_ref()
             .expect("DOM prototypes not initialised")
+    }
+}
+
+/// Account for approximate external native memory growth (canvas bitmaps, large
+/// HTML fragments, fetch response buffers) and trigger a Boa GC cycle when the
+/// accumulated pressure crosses [`EXTERNAL_GC_THRESHOLD_BYTES`].
+///
+/// Callers must NOT hold active `RefCell` borrows on `ctx.state` or `ctx.doc`.
+pub(crate) fn account_external_bytes(ctx: &DomCtx, bytes: usize) {
+    if bytes == 0 {
+        return;
+    }
+    let should_collect = ctx.state.borrow_mut().note_external_allocation(bytes);
+    if should_collect {
+        boa_gc::force_collect();
     }
 }
 

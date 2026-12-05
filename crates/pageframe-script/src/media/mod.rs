@@ -275,6 +275,22 @@ fn remove_entry(ctx: &DomCtx, node_id: NodeId) {
     }
 }
 
+pub(crate) fn remove_node(ctx: &DomCtx, node_id: NodeId) {
+    {
+        let mut state = ctx.state.borrow_mut();
+        if !state.media.pending.is_empty() {
+            state
+                .media
+                .pending
+                .retain(|pending_id| *pending_id != node_id);
+        }
+        if !state.media.entries.contains_key(&node_id) {
+            return;
+        }
+    }
+    remove_entry(ctx, node_id);
+}
+
 fn open(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let Some(node_id) = node_arg(args) else {
@@ -741,6 +757,13 @@ fn update_object(update: &Update, context: &mut Context) -> JsObject {
 pub(crate) fn deliver(ctx: &DomCtx, context: &mut Context) -> (bool, bool) {
     let pending = std::mem::take(&mut ctx.state.borrow_mut().media.pending);
     let (updates, redraw) = collect(ctx);
+    if (!pending.is_empty() || !updates.is_empty()) && ctx.state.borrow().media.listener.is_none() {
+        let _ = crate::runtime::bootstrap::ensure_lazy_module(
+            ctx,
+            crate::runtime::bootstrap::MOD_MEDIA,
+            context,
+        );
+    }
     let listener = ctx.state.borrow().media.listener.clone();
     let Some(listener) = listener else {
         return (false, redraw);
@@ -819,6 +842,8 @@ mod tests {
             Rc::clone(&doc),
             Some(&base),
             Rc::new(RefCell::new(Box::new(DefaultScriptFetcher))),
+            crate::clock::ScriptClock::default(),
+            Arc::new(std::sync::Mutex::new(None)),
         );
         let (wake, wakes) = sync_channel(1);
         *runtime.ctx.state.borrow().net.waker.lock().unwrap() =
