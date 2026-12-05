@@ -7,6 +7,29 @@ use peniko::Fill;
 use skrifa::instance::{LocationRef, NormalizedCoord};
 use skrifa::raw::{TableProvider, types::Tag};
 use skrifa::{FontRef, MetadataProvider};
+use std::cell::RefCell;
+
+thread_local! {
+    static SCENE_SUPPORT: RefCell<Vec<(&'static str, bool)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn scene_supported<Scene: PaintScene>(scene: &mut Scene, font: &FontData) -> bool {
+    let name = std::any::type_name::<Scene>();
+    if let Some(supported) = SCENE_SUPPORT.with_borrow(|cache| {
+        cache
+            .iter()
+            .find_map(|&(cached_name, supported)| (cached_name == name).then_some(supported))
+    }) {
+        return supported;
+    }
+    let supported = anyrender_directwrite::supported(scene, font);
+    SCENE_SUPPORT.with_borrow_mut(|cache| {
+        if !cache.iter().any(|&(cached_name, _)| cached_name == name) {
+            cache.push((name, supported));
+        }
+    });
+    supported
+}
 
 #[expect(
     clippy::as_conversions,
@@ -31,12 +54,16 @@ fn oblique(face: &RunFace<'_>) -> Option<bool> {
         .then_some(shear_x != 0.0)
 }
 
-pub(super) fn renderer(scene: &mut impl PaintScene, face: &RunFace<'_>, transform: Affine) -> bool {
+pub(super) fn renderer<Scene: PaintScene>(
+    scene: &mut Scene,
+    face: &RunFace<'_>,
+    transform: Affine,
+) -> bool {
     transform.is_finite()
         && transform.determinant() != 0.0
         && face.installed.is_some()
         && oblique(face).is_some()
-        && anyrender_directwrite::supported(scene, face.font)
+        && scene_supported(scene, face.font)
 }
 
 pub(super) fn draw(

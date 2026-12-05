@@ -1,7 +1,7 @@
 use crate::event::{PageframeShellEvent, PageframeShellProxy};
 
 use anyrender::WindowRenderer;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Receiver;
 use web_time::Instant;
 use winit::application::ApplicationHandler;
@@ -25,6 +25,7 @@ pub struct PageframeApplication<Rend: WindowRenderer> {
     pub proxy: PageframeShellProxy,
     pub event_queue: Receiver<PageframeShellEvent>,
     pending_clipboard: HashMap<AsyncRequestSerial, WindowId>,
+    pending_polls: HashSet<WindowId>,
     #[cfg(feature = "devtools")]
     pub(crate) devtools: crate::devtools::DevtoolsState,
 }
@@ -51,6 +52,7 @@ impl<Rend: WindowRenderer + 'static> PageframeApplication<Rend> {
             proxy,
             event_queue,
             pending_clipboard: HashMap::new(),
+            pending_polls: HashSet::new(),
             #[cfg(feature = "devtools")]
             devtools: crate::devtools::DevtoolsState::default(),
         };
@@ -98,11 +100,13 @@ impl<Rend: WindowRenderer + 'static> PageframeApplication<Rend> {
                 }
             }
             PageframeShellEvent::Poll { window_id } => {
+                self.pending_polls.remove(&window_id);
                 if let Some(window) = self.windows.get_mut(&window_id) {
                     window.poll();
                 }
             }
             PageframeShellEvent::CloseWindow { window_id } => {
+                self.pending_polls.remove(&window_id);
                 // Drop window before exiting event loop
                 // See https://github.com/rust-windowing/winit/issues/4135
                 let window = self.windows.remove(&window_id);
@@ -226,6 +230,7 @@ impl<Rend: WindowRenderer + 'static> ApplicationHandler for PageframeApplication
         }
         // Exit the app when window close is requested.
         if matches!(event, WindowEvent::CloseRequested) {
+            self.pending_polls.remove(&window_id);
             // Drop window before exiting event loop
             // See https://github.com/rust-windowing/winit/issues/4135
             let window = self.windows.remove(&window_id);
@@ -241,11 +246,13 @@ impl<Rend: WindowRenderer + 'static> ApplicationHandler for PageframeApplication
             return;
         }
 
-        if let Some(window) = self.windows.get_mut(&window_id) {
-            window.handle_winit_event(event);
+        if let Some(window) = self.windows.get_mut(&window_id)
+            && window.handle_winit_event_with_poll_hint(event)
+            && self.pending_polls.insert(window_id)
+        {
+            self.proxy
+                .send_event(PageframeShellEvent::Poll { window_id });
         }
-        self.proxy
-            .send_event(PageframeShellEvent::Poll { window_id });
     }
 
     fn proxy_wake_up(&mut self, event_loop: &dyn ActiveEventLoop) {

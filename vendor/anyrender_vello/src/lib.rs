@@ -4,6 +4,8 @@ mod backends;
 mod dynamic_textures;
 #[cfg(not(target_arch = "wasm32"))]
 mod image_renderer;
+#[cfg(not(target_arch = "wasm32"))]
+mod pipeline_cache;
 mod scene;
 mod shared;
 mod window_renderer;

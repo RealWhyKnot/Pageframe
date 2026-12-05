@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use anyrender::{ImageRenderer, RenderContext, ResourceId};
 use peniko::ImageData;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use vello::{Renderer as VelloRenderer, RendererOptions, Scene as VelloScene};
 use wgpu::{Backend, PipelineCache, PowerPreference, TextureUsages};
 use wgpu_context::{BufferRenderer, BufferRendererConfig, DeviceHandle};
@@ -95,6 +95,7 @@ pub struct VelloImageRenderer {
     context: Arc<HeadlessContext>,
     scene: VelloScene,
     texture_handles: FxHashMap<ResourceId, ImageData>,
+    dirty_override_images: FxHashSet<ResourceId>,
 }
 
 impl VelloImageRenderer {
@@ -131,12 +132,20 @@ impl VelloImageRenderer {
             context,
             scene: VelloScene::new(),
             texture_handles: FxHashMap::default(),
+            dirty_override_images: FxHashSet::default(),
+        }
+    }
+
+    pub fn mark_resource_dirty(&mut self, resource_id: ResourceId) {
+        if self.texture_handles.contains_key(&resource_id) {
+            self.dirty_override_images.insert(resource_id);
         }
     }
 }
 
 impl Drop for VelloImageRenderer {
     fn drop(&mut self) {
+        self.dirty_override_images.clear();
         if !self.texture_handles.is_empty() {
             let mut renderer = lock(&self.context.renderer);
             for (_, handle) in self.texture_handles.drain() {
@@ -185,12 +194,15 @@ impl ImageRenderer for VelloImageRenderer {
             renderer: Some(&self.context.renderer),
             device_handle: Some(&self.buffer_renderer.device_handle),
             texture_handles: Some(&mut self.texture_handles),
+            dirty_override_images: Some(&mut self.dirty_override_images),
             dynamic_textures: None,
         });
 
         let mut vello_renderer = lock(&self.context.renderer);
-        for handle in self.texture_handles.values() {
-            vello_renderer.mark_override_image_dirty(handle);
+        for resource_id in self.dirty_override_images.drain() {
+            if let Some(handle) = self.texture_handles.get(&resource_id) {
+                vello_renderer.mark_override_image_dirty(handle);
+            }
         }
 
         let size = self.buffer_renderer.size();

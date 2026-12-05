@@ -331,13 +331,7 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
             return;
         }
         let window_id = self.window_id();
-        let animation_time = self.current_animation_time();
-
-        let (width, height) = {
-            let mut inner = self.doc.inner_mut();
-            inner.resolve(animation_time);
-            inner.viewport().window_size
-        };
+        let (width, height) = self.doc.inner().viewport().window_size;
 
         // The render surface covers the entire window, including the safe area
         let insets = self.safe_area_insets;
@@ -401,8 +395,13 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
         let is_animating = inner.is_animating();
         drop(inner);
 
+        let installed_waker = self.waker.is_none();
         self.waker
             .get_or_insert_with(|| create_waker(&self.proxy, window_id));
+        if installed_waker {
+            self.proxy
+                .send_event(PageframeShellEvent::Poll { window_id });
+        }
         self.finish_frame(outcome, is_animating);
         self.renderer.is_active()
     }
@@ -688,6 +687,10 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
     }
 
     pub fn handle_winit_event(&mut self, event: WindowEvent) {
+        let _ = self.handle_winit_event_with_poll_hint(event);
+    }
+
+    pub(crate) fn handle_winit_event_with_poll_hint(&mut self, event: WindowEvent) -> bool {
         // Update accessibility focus and window size state in response to a Winit WindowEvent
         #[cfg(feature = "accessibility")]
         self.accessibility
@@ -696,36 +699,46 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
         match event {
             WindowEvent::RedrawRequested => {
                 self.redraw();
+                false
             }
             WindowEvent::Occluded(is_occluded) => {
                 self.is_visible = !is_occluded;
                 if self.is_visible {
                     self.request_redraw();
                 }
+                false
             }
             WindowEvent::SurfaceResized(physical_size) => {
                 self.handle_surface_resized(physical_size);
+                true
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.with_viewport(|viewport| viewport.set_hidpi_scale(f64_to_f32(scale_factor)));
                 self.request_redraw();
+                true
             }
             WindowEvent::ThemeChanged(theme) => {
                 let color_scheme = theme_to_color_scheme(self.theme_override.unwrap_or(theme));
                 let mut inner = self.doc.inner_mut();
                 inner.viewport_mut().color_scheme = color_scheme;
+                drop(inner);
+                self.request_redraw();
+                true
             }
             WindowEvent::Ime(ime_event) => {
                 self.doc
                     .handle_ui_event(UiEvent::Ime(winit_ime_to_pageframe(ime_event)));
                 self.request_redraw();
+                true
             }
             WindowEvent::ModifiersChanged(new_state) => {
                 // Store new keyboard modifier (ctrl, shift, etc) state for later use
                 self.keyboard_modifiers = new_state;
+                false
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 self.handle_keyboard_input(&event);
+                true
             }
             WindowEvent::PointerLeft {
                 position,
@@ -734,6 +747,7 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
                 ..
             } => {
                 self.handle_pointer_left(position, primary, &kind);
+                true
             }
             WindowEvent::PointerMoved {
                 position,
@@ -742,6 +756,7 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
                 ..
             } => {
                 self.handle_pointer_moved(position, &source, primary);
+                true
             }
             WindowEvent::PointerButton {
                 button,
@@ -751,17 +766,21 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
                 ..
             } => {
                 self.handle_pointer_button(&button, state, primary, position);
+                true
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 self.handle_mouse_wheel(delta);
+                true
             }
             // CloseRequested is handled at the level above in application.rs;
             // remaining window events are intentionally ignored.
-            _ => {}
+            _ => false,
         }
     }
 
     fn handle_surface_resized(&mut self, physical_size: PhysicalSize<u32>) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let prev_insets = self.safe_area_insets;
         self.safe_area_insets = get_safe_area_insets(&*self.window);
         // On WASM, defer the apply: wgpu's surface.configure clears the canvas,
         // so running it every frame flickers during a drag. The browser stretches
@@ -777,10 +796,18 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let insets = self.safe_area_insets;
-            let width = physical_size.width - insets.left - insets.right;
-            let height = physical_size.height - insets.top - insets.bottom;
+            let width = physical_size
+                .width
+                .saturating_sub(insets.left + insets.right);
+            let height = physical_size
+                .height
+                .saturating_sub(insets.top + insets.bottom);
+            let current_size = self.doc.inner().viewport().window_size;
+            if current_size == (width, height) && insets == prev_insets && self.renderer.is_active()
+            {
+                return;
+            }
             self.with_viewport(|viewport| viewport.window_size = (width, height));
-            self.request_redraw();
         }
     }
 

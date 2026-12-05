@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use anyrender::{Filter, NormalizedCoord, Paint, PaintRef, PaintScene, RenderContext, ResourceId};
 use kurbo::{Affine, Rect, Shape, Stroke};
 use peniko::{BlendMode, BrushRef, Color, Fill, FontData, ImageBrush, ImageData, StyleRef};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use vello::Renderer as VelloRenderer;
 use wgpu::Texture;
 use wgpu_context::DeviceHandle;
@@ -15,6 +15,7 @@ pub struct VelloScenePainter<'r, 's> {
     pub(crate) renderer: Option<&'r Mutex<VelloRenderer>>,
     pub(crate) device_handle: Option<&'r DeviceHandle>,
     pub(crate) texture_handles: Option<&'r mut FxHashMap<ResourceId, ImageData>>,
+    pub(crate) dirty_override_images: Option<&'r mut FxHashSet<ResourceId>>,
     pub(crate) dynamic_textures: Option<&'r mut DynamicTexturePool>,
     pub(crate) inner: &'s mut vello::Scene,
 }
@@ -30,6 +31,9 @@ impl RenderContext for VelloScenePainter<'_, '_> {
             if let Ok(texture) = resource.downcast::<Texture>() {
                 let id = ResourceId::new();
                 texture_handles.insert(id, lock(renderer).register_texture(*texture));
+                if let Some(dirty) = &mut self.dirty_override_images {
+                    dirty.insert(id);
+                }
                 Ok(id)
             } else {
                 Err(anyrender::RegisterResourceErrorKind::UnsupportedResourceKind.into())
@@ -44,6 +48,9 @@ impl RenderContext for VelloScenePainter<'_, '_> {
             && let Some(texture_handles) = &mut self.texture_handles
             && let Some(handle) = texture_handles.remove(&resource_id)
         {
+            if let Some(dirty) = &mut self.dirty_override_images {
+                dirty.remove(&resource_id);
+            }
             lock(renderer).unregister_texture(handle);
         }
     }
@@ -60,8 +67,18 @@ impl VelloScenePainter<'_, '_> {
             renderer: None,
             device_handle: None,
             texture_handles: None,
+            dirty_override_images: None,
             dynamic_textures: None,
             inner: scene,
+        }
+    }
+
+    pub fn mark_resource_dirty(&mut self, resource_id: ResourceId) {
+        if let Some(texture_handles) = &self.texture_handles
+            && texture_handles.contains_key(&resource_id)
+            && let Some(dirty) = &mut self.dirty_override_images
+        {
+            dirty.insert(resource_id);
         }
     }
 }
@@ -101,6 +118,9 @@ impl PaintScene for VelloScenePainter<'_, '_> {
         shape: &impl Shape,
     ) {
         let paint_ref: PaintRef<'_> = paint_ref.into();
+        if let Paint::Resource(brush) = &paint_ref {
+            self.mark_resource_dirty(brush.image);
+        }
         let brush_ref: BrushRef<'_> = paint_ref.into();
         self.inner
             .stroke(style, transform, brush_ref, brush_transform, shape);
@@ -153,6 +173,9 @@ impl PaintScene for VelloScenePainter<'_, '_> {
                     .as_ref()
                     .and_then(|texture_handles| texture_handles.get(&resource_id))
                 {
+                    if let Some(dirty) = &mut self.dirty_override_images {
+                        dirty.insert(resource_id);
+                    }
                     peniko::Brush::Image(ImageBrush {
                         image: texture_handle,
                         sampler: brush.sampler,
@@ -183,6 +206,9 @@ impl PaintScene for VelloScenePainter<'_, '_> {
         glyphs: impl Iterator<Item = anyrender::Glyph>,
     ) {
         let paint = paint.into();
+        if let Paint::Resource(brush) = &paint {
+            self.mark_resource_dirty(brush.image);
+        }
         #[cfg(target_os = "windows")]
         if let Paint::Custom(custom) = &paint
             && let Some(native) = custom.downcast_ref::<anyrender_directwrite::GlyphPaint>()

@@ -17,8 +17,11 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 
 const MAX_FACES: usize = 128;
+const FACE_EVICT_TARGET: usize = MAX_FACES * 3 / 4;
 const MAX_MASKS: usize = 4096;
+const MASK_EVICT_TARGET: usize = MAX_MASKS * 3 / 4;
 const MAX_BYTES: usize = 16 << 20;
+const BYTE_EVICT_TARGET: usize = MAX_BYTES * 3 / 4;
 
 const SYNTHETIC_SKEW: Affine = Affine::new([1.0, 0.0, -0.25, 1.0, 0.0, 0.0]);
 
@@ -136,16 +139,39 @@ struct CachedFace {
     skew: bool,
 }
 
+struct BaseEntry {
+    base: Option<Rc<Base>>,
+    last_used: u64,
+}
+
+struct FaceEntry {
+    serial: Option<u64>,
+    last_used: u64,
+}
+
+struct MaskEntry {
+    mask: raster::Mask,
+    last_used: u64,
+}
+
 type FaceKey = (u64, u32, Box<[i16]>, i32, bool);
 
 struct Cache {
     loaded: HashMap<u64, CachedFace>,
-    bases: HashMap<(u64, u32), Option<Rc<Base>>>,
-    faces: HashMap<FaceKey, Option<u64>>,
+    bases: HashMap<(u64, u32), BaseEntry>,
+    faces: HashMap<FaceKey, FaceEntry>,
     serial: u64,
-    masks: HashMap<MaskKey, raster::Mask>,
+    tick: u64,
+    masks: HashMap<MaskKey, MaskEntry>,
     bytes: usize,
     memory: memory::MemoryFiles,
+}
+
+impl Cache {
+    fn next_tick(&mut self) -> u64 {
+        self.tick = self.tick.wrapping_add(1);
+        self.tick
+    }
 }
 
 thread_local! {
@@ -157,6 +183,7 @@ thread_local! {
             bases: HashMap::new(),
             faces: HashMap::new(),
             serial: 0,
+            tick: 0,
             masks: HashMap::new(),
             bytes: 0,
             memory: memory::MemoryFiles::new(factory),
@@ -211,18 +238,28 @@ impl GlyphRun<'_> {
 
     fn face(&self, cache: &mut Cache, source: impl FnOnce() -> Option<FontSource>) -> Option<u64> {
         let base_key = (self.font.data.id(), self.font.index);
-        if cache.bases.len() >= MAX_FACES && !cache.bases.contains_key(&base_key) {
-            cache.bases.clear();
-        }
-        let base = cache
-            .bases
-            .entry(base_key)
-            .or_insert_with(|| {
-                let profile = source()?;
+        let tick = cache.next_tick();
+        let base = if let Some(entry) = cache.bases.get_mut(&base_key) {
+            entry.last_used = tick;
+            Rc::clone(entry.base.as_ref()?)
+        } else {
+            if cache.bases.len() >= MAX_FACES {
+                evict_oldest_bases(&mut cache.bases, FACE_EVICT_TARGET);
+            }
+            let base = source().and_then(|profile| {
                 let memory = cache.memory.file(&self.font.data)?;
                 Some(Rc::new(Base { profile, memory }))
-            })
-            .clone()?;
+            });
+            let result = base.as_ref().map(Rc::clone);
+            cache.bases.insert(
+                base_key,
+                BaseEntry {
+                    base,
+                    last_used: tick,
+                },
+            );
+            result?
+        };
         let bitmap = !base.profile.strikes.is_empty();
         if self.bold && !bitmap {
             return None;
@@ -242,35 +279,105 @@ impl GlyphRun<'_> {
             simulations.0,
             skew,
         );
-        if cache.faces.len() >= MAX_FACES && !cache.faces.contains_key(&key) {
-            cache.faces.clear();
-            cache.loaded.clear();
+        let tick = cache.next_tick();
+        if let Some(entry) = cache.faces.get_mut(&key) {
+            entry.last_used = tick;
+            return entry.serial;
         }
-        match cache.faces.entry(key) {
-            Entry::Occupied(entry) => *entry.get(),
-            Entry::Vacant(entry) => {
-                let axes = if self.coords.iter().any(|&coord| coord != 0) {
-                    (base.profile.axes)(self.coords)
-                } else {
-                    Vec::new()
-                };
-                let face = raster::open(
-                    cache.memory.factory(),
-                    base.memory.file.clone(),
-                    self.font.index,
-                    simulations,
-                    &axes,
-                );
-                *entry.insert(face.map(|face| {
-                    cache.serial += 1;
-                    cache
-                        .loaded
-                        .insert(cache.serial, CachedFace { face, base, skew });
-                    cache.serial
-                }))
-            }
+        if cache.faces.len() >= MAX_FACES {
+            evict_oldest_faces(&mut cache.faces, &mut cache.loaded, FACE_EVICT_TARGET);
         }
+        let axes = if self.coords.iter().any(|&coord| coord != 0) {
+            (base.profile.axes)(self.coords)
+        } else {
+            Vec::new()
+        };
+        let serial = raster::open(
+            cache.memory.factory(),
+            base.memory.file.clone(),
+            self.font.index,
+            simulations,
+            &axes,
+        )
+        .map(|face| {
+            cache.serial += 1;
+            cache
+                .loaded
+                .insert(cache.serial, CachedFace { face, base, skew });
+            cache.serial
+        });
+        cache.faces.insert(
+            key,
+            FaceEntry {
+                serial,
+                last_used: tick,
+            },
+        );
+        serial
     }
+}
+
+fn evict_oldest_bases(bases: &mut HashMap<(u64, u32), BaseEntry>, target_len: usize) {
+    let remove_count = bases.len().saturating_sub(target_len);
+    if remove_count == 0 {
+        return;
+    }
+    let mut stamps: Vec<u64> = bases.values().map(|entry| entry.last_used).collect();
+    let (_, &mut cutoff, _) = stamps.select_nth_unstable(remove_count - 1);
+    bases.retain(|_, entry| entry.last_used > cutoff);
+}
+
+fn evict_oldest_faces(
+    faces: &mut HashMap<FaceKey, FaceEntry>,
+    loaded: &mut HashMap<u64, CachedFace>,
+    target_len: usize,
+) {
+    let remove_count = faces.len().saturating_sub(target_len);
+    if remove_count == 0 {
+        return;
+    }
+    let mut stamps: Vec<u64> = faces.values().map(|entry| entry.last_used).collect();
+    let (_, &mut cutoff, _) = stamps.select_nth_unstable(remove_count - 1);
+    faces.retain(|_, entry| {
+        if entry.last_used <= cutoff {
+            if let Some(serial) = entry.serial {
+                loaded.remove(&serial);
+            }
+            false
+        } else {
+            true
+        }
+    });
+}
+
+fn evict_masks(masks: &mut HashMap<MaskKey, MaskEntry>, bytes: &mut usize) {
+    let mut entries: Vec<(u64, usize)> = masks
+        .values()
+        .map(|entry| (entry.last_used, entry.mask.byte_size()))
+        .collect();
+    entries.sort_unstable_by_key(|&(last_used, _)| last_used);
+    let mut remaining_count = masks.len();
+    let mut remaining_bytes = *bytes;
+    let mut cutoff = None;
+    for (last_used, size) in entries {
+        if remaining_count <= MASK_EVICT_TARGET && remaining_bytes <= BYTE_EVICT_TARGET {
+            break;
+        }
+        cutoff = Some(last_used);
+        remaining_count = remaining_count.saturating_sub(1);
+        remaining_bytes = remaining_bytes.saturating_sub(size);
+    }
+    let Some(cutoff) = cutoff else {
+        return;
+    };
+    masks.retain(|_, entry| {
+        if entry.last_used <= cutoff {
+            *bytes = bytes.saturating_sub(entry.mask.byte_size());
+            false
+        } else {
+            true
+        }
+    });
 }
 
 fn submit(
@@ -372,12 +479,23 @@ fn paint(
                 quarters: [snapped_x, snapped_y]
                     .map(|coord| coord.rem_euclid(4.0).to_u8().unwrap_or(0)),
             };
+            cache.tick = cache.tick.wrapping_add(1);
+            let tick = cache.tick;
             let mask = match cache.masks.entry(key) {
-                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Occupied(entry) => {
+                    let entry = entry.into_mut();
+                    entry.last_used = tick;
+                    &mut entry.mask
+                }
                 Entry::Vacant(entry) => {
                     let mask = raster::mask(cache.memory.factory(), &cached.face, key)?;
-                    cache.bytes += mask.coverage.len();
-                    entry.insert(mask)
+                    cache.bytes += mask.byte_size();
+                    &mut entry
+                        .insert(MaskEntry {
+                            mask,
+                            last_used: tick,
+                        })
+                        .mask
                 }
             };
             if let Some((image, added)) = mask.image(color) {
@@ -391,8 +509,7 @@ fn paint(
                 ));
             }
             if cache.masks.len() >= MAX_MASKS || cache.bytes >= MAX_BYTES {
-                cache.masks.clear();
-                cache.bytes = 0;
+                evict_masks(&mut cache.masks, &mut cache.bytes);
             }
         }
         Some(images)

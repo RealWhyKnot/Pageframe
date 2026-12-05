@@ -4,7 +4,7 @@ use anyrender::{
 use debug_timer::debug_timer;
 use futures_channel::oneshot;
 use peniko::{Color, ImageData};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -195,6 +195,7 @@ pub struct VelloWindowRenderer {
 
     // Resources
     texture_handles: FxHashMap<ResourceId, ImageData>,
+    dirty_override_images: FxHashSet<ResourceId>,
     dynamic_textures: DynamicTexturePool,
     on_frame_complete: Option<Arc<dyn Fn() + Send + Sync>>,
     last_warning: Option<Instant>,
@@ -220,6 +221,7 @@ impl VelloWindowRenderer {
             window_handle: None,
             scene: VelloScene::new(),
             texture_handles: FxHashMap::default(),
+            dirty_override_images: FxHashSet::default(),
             dynamic_textures: DynamicTexturePool::default(),
             on_frame_complete: None,
             last_warning: None,
@@ -251,6 +253,12 @@ impl VelloWindowRenderer {
             _ => None,
         }
     }
+
+    pub fn mark_resource_dirty(&mut self, resource_id: ResourceId) {
+        if self.texture_handles.contains_key(&resource_id) {
+            self.dirty_override_images.insert(resource_id);
+        }
+    }
 }
 
 impl Drop for VelloWindowRenderer {
@@ -272,6 +280,7 @@ impl RenderContext for VelloWindowRenderer {
             let id = ResourceId::new();
             self.texture_handles
                 .insert(id, lock(&active.renderer.vello).register_texture(*texture));
+            self.dirty_override_images.insert(id);
             Ok(id)
         } else {
             Err(anyrender::RegisterResourceErrorKind::UnsupportedResourceKind.into())
@@ -283,6 +292,7 @@ impl RenderContext for VelloWindowRenderer {
             return;
         };
 
+        self.dirty_override_images.remove(&resource_id);
         if let Some(handle) = self.texture_handles.remove(&resource_id) {
             lock(&active.renderer.vello).unregister_texture(handle);
         }
@@ -612,6 +622,7 @@ impl WindowRenderer for VelloWindowRenderer {
             for (_id, handle) in self.texture_handles.drain() {
                 renderer.unregister_texture(handle);
             }
+            self.dirty_override_images.clear();
             self.dynamic_textures.clear(&mut renderer);
         }
         self.render_state = RenderState::Suspended;
@@ -748,14 +759,17 @@ impl VelloWindowRenderer {
             renderer: Some(&state.renderer.vello),
             device_handle: Some(&render_surface.device_handle),
             texture_handles: Some(&mut self.texture_handles),
+            dirty_override_images: Some(&mut self.dirty_override_images),
             dynamic_textures: Some(&mut self.dynamic_textures),
         });
         timer.record_time("cmd");
 
         let result = {
             let mut renderer = lock(&state.renderer.vello);
-            for handle in self.texture_handles.values() {
-                renderer.mark_override_image_dirty(handle);
+            for resource_id in self.dirty_override_images.drain() {
+                if let Some(handle) = self.texture_handles.get(&resource_id) {
+                    renderer.mark_override_image_dirty(handle);
+                }
             }
             self.dynamic_textures.mark_dirty(&mut renderer);
             self.dynamic_textures.flush(&render_surface.device_handle);

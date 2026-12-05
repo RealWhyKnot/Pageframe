@@ -89,6 +89,10 @@ pub(super) struct Mask {
 const MAX_TINTS: usize = 8;
 
 impl Mask {
+    pub(super) fn byte_size(&self) -> usize {
+        self.coverage.len() * (1 + self.tinted.len() * 4)
+    }
+
     pub(super) fn image(&mut self, color: Color) -> Option<(ImageBrush, usize)> {
         if self.coverage.is_empty() {
             return None;

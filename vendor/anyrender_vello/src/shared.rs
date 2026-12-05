@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use vello::{AaConfig, AaSupport, Renderer as VelloRenderer, RendererOptions};
-use wgpu::{Device, Features, Instance, Limits, PipelineCache, Surface};
+use wgpu::{Features, Instance, Limits, PipelineCache, Surface};
 use wgpu_context::DeviceHandle;
 
 use crate::DEFAULT_THREADS;
@@ -86,16 +86,42 @@ pub(crate) struct SharedRenderer {
 }
 
 impl SharedRenderer {
-    fn new(device: &Device, key: RendererKey) -> Result<Self, vello::Error> {
+    fn new(handle: &DeviceHandle, key: RendererKey) -> Result<Self, vello::Error> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let persistent_cache = if key.pipeline_cache.is_none() {
+            crate::pipeline_cache::PersistentPipelineCache::load(
+                &handle.device,
+                &handle.adapter,
+                key.antialiasing,
+            )
+        } else {
+            None
+        };
+
+        #[cfg(not(target_arch = "wasm32"))]
+        let pipeline_cache = key
+            .pipeline_cache
+            .clone()
+            .or_else(|| persistent_cache.as_ref().map(|cache| cache.cache().clone()));
+
+        #[cfg(target_arch = "wasm32")]
+        let pipeline_cache = key.pipeline_cache.clone();
+
         let vello = VelloRenderer::new(
-            device,
+            &handle.device,
             RendererOptions {
                 antialiasing_support: antialiasing_support(key.antialiasing),
                 use_cpu: false,
                 num_init_threads: DEFAULT_THREADS,
-                pipeline_cache: key.pipeline_cache.clone(),
+                pipeline_cache,
             },
         )?;
+
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(persistent) = persistent_cache {
+            persistent.save();
+        }
+
         Ok(Self {
             key,
             vello: Mutex::new(vello),
@@ -224,7 +250,7 @@ impl DevicePool {
         let pooled = &mut devices[index];
         let renderer = pooled.renderers.try_find_or_insert_with(
             |renderer| renderer.key == *key,
-            || SharedRenderer::new(&pooled.device.handle.device, key.clone()),
+            || SharedRenderer::new(&pooled.device.handle, key.clone()),
         )?;
         Ok((pooled.device.clone(), renderer))
     }
