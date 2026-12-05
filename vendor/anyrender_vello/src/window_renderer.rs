@@ -23,6 +23,8 @@ use wgpu_context::{
 use crate::VelloScenePainter;
 use crate::backends::{BackendChoice, create_instance};
 use crate::dynamic_textures::DynamicTexturePool;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::shared::{claim_prewarm, clear_prewarm, start_prewarm};
 use crate::shared::{DevicePool, PoolKey, PooledHandle, RendererKey, SharedRenderer, lock};
 
 /// Drive the wgpu init future. On wasm32 we spawn it onto the JS microtask
@@ -197,11 +199,28 @@ pub struct VelloWindowRenderer {
     texture_handles: FxHashMap<ResourceId, ImageData>,
     dirty_override_images: FxHashSet<ResourceId>,
     dynamic_textures: DynamicTexturePool,
+    frame_count: u64,
     on_frame_complete: Option<Arc<dyn Fn() + Send + Sync>>,
     last_warning: Option<Instant>,
 }
 
 impl VelloWindowRenderer {
+    pub fn prewarm(options: VelloRendererOptions) {
+        #[cfg(not(target_arch = "wasm32"))]
+        start_prewarm(options);
+        #[cfg(target_arch = "wasm32")]
+        let _ = options;
+    }
+
+    pub fn prewarm_default() {
+        Self::prewarm(VelloRendererOptions::default());
+    }
+
+    pub fn clear_prewarm() {
+        #[cfg(not(target_arch = "wasm32"))]
+        clear_prewarm();
+    }
+
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         Self::with_options(VelloRendererOptions::default())
@@ -223,6 +242,7 @@ impl VelloWindowRenderer {
             texture_handles: FxHashMap::default(),
             dirty_override_images: FxHashSet::default(),
             dynamic_textures: DynamicTexturePool::default(),
+            frame_count: 0,
             on_frame_complete: None,
             last_warning: None,
         }
@@ -311,6 +331,10 @@ impl RenderContext for VelloWindowRenderer {
 
 struct GpuContext {
     pool: Arc<DevicePool>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pool_key: PoolKey,
+    #[cfg(not(target_arch = "wasm32"))]
+    use_global_prewarm: bool,
     fallback_backends: Option<Backends>,
     extra_features: Option<Features>,
     override_limits: Option<Limits>,
@@ -318,7 +342,12 @@ struct GpuContext {
 
 impl GpuContext {
     fn new(config: &VelloRendererOptions) -> Self {
-        Self::with_pool(config, BackendChoice::from_env(), DevicePool::shared)
+        let mut context = Self::with_pool(config, BackendChoice::from_env(), DevicePool::shared);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            context.use_global_prewarm = true;
+        }
+        context
     }
 
     fn with_pool(
@@ -331,6 +360,10 @@ impl GpuContext {
             fallback_backends: backends.fallback,
             extra_features: Some(key.features),
             override_limits: key.limits.clone(),
+            #[cfg(not(target_arch = "wasm32"))]
+            pool_key: key.clone(),
+            #[cfg(not(target_arch = "wasm32"))]
+            use_global_prewarm: false,
             pool: pool(key),
         }
     }
@@ -344,20 +377,11 @@ impl GpuContext {
 }
 
 fn pool_key(config: &VelloRendererOptions, backends: BackendChoice) -> PoolKey {
-    PoolKey {
-        backends,
-        features: config.features.unwrap_or_default()
-            | Features::CLEAR_TEXTURE
-            | Features::PIPELINE_CACHE,
-        limits: config.limits.clone(),
-    }
+    PoolKey::from_options(config, backends)
 }
 
 fn renderer_key(config: &VelloRendererOptions) -> RendererKey {
-    RendererKey {
-        antialiasing: config.antialiasing_method,
-        pipeline_cache: config.pipeline_cache.clone(),
-    }
+    RendererKey::from_options(config)
 }
 
 type ConnectError = (WgpuContextError, Option<WgpuContextError>);
@@ -453,8 +477,46 @@ impl WindowRenderer for VelloWindowRenderer {
             .wgpu_context
             .fallback_backends
             .map(|backends| (backends, Arc::clone(&window_handle)));
-        let pool = Arc::clone(&self.wgpu_context.pool);
-        let surface = pool.instance().create_surface(window_handle);
+        #[cfg(not(target_arch = "wasm32"))]
+        let prewarmed = if self.wgpu_context.use_global_prewarm {
+            claim_prewarm(&self.wgpu_context.pool_key)
+        } else {
+            None
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let (pool, surface, existing_device, prewarmed_guard) = {
+            let matched = prewarmed.as_ref().and_then(|warmed| {
+                let surface = warmed
+                    .pool
+                    .instance()
+                    .create_surface(Arc::clone(&window_handle))
+                    .ok()?;
+                let device = warmed.pool.compatible_device(&surface)?;
+                Some((Arc::clone(&warmed.pool), surface, device))
+            });
+            if let Some((warmed_pool, surface, device)) = matched {
+                (warmed_pool, Ok(surface), Some(device), prewarmed)
+            } else {
+                drop(prewarmed);
+                let pool = Arc::clone(&self.wgpu_context.pool);
+                let surface = pool.instance().create_surface(window_handle);
+                let existing_device = surface
+                    .as_ref()
+                    .ok()
+                    .and_then(|surface| pool.compatible_device(surface));
+                (pool, surface, existing_device, None)
+            }
+        };
+        #[cfg(target_arch = "wasm32")]
+        let (pool, surface, existing_device) = {
+            let pool = Arc::clone(&self.wgpu_context.pool);
+            let surface = pool.instance().create_surface(window_handle);
+            let existing_device = surface
+                .as_ref()
+                .ok()
+                .and_then(|surface| pool.compatible_device(surface));
+            (pool, surface, existing_device)
+        };
         let instance = pool.instance().clone();
         let extra_features = self.wgpu_context.extra_features;
         let override_limits = self.wgpu_context.override_limits.clone();
@@ -476,10 +538,6 @@ impl WindowRenderer for VelloWindowRenderer {
             }
         };
         let desired_maximum_frame_latency = self.config.desired_maximum_frame_latency;
-        let existing_device = surface
-            .as_ref()
-            .ok()
-            .and_then(|surface| pool.compatible_device(surface));
 
         spawn_init(async move {
             let initialized = async {
@@ -502,6 +560,8 @@ impl WindowRenderer for VelloWindowRenderer {
                 let (device, renderer) = pool
                     .attach(device, &surface, &renderer_key)
                     .map_err(|error| format!("create Vello renderer: {error}"))?;
+                #[cfg(not(target_arch = "wasm32"))]
+                drop(prewarmed_guard);
 
                 let adapter = &device.handle.adapter;
                 let caps = surface.get_capabilities(adapter);
@@ -624,6 +684,11 @@ impl WindowRenderer for VelloWindowRenderer {
             }
             self.dirty_override_images.clear();
             self.dynamic_textures.clear(&mut renderer);
+            if Arc::strong_count(&active.renderer) == 1 {
+                renderer.trim_all_resources();
+            } else {
+                renderer.trim_resources(60);
+            }
         }
         self.render_state = RenderState::Suspended;
     }
@@ -786,6 +851,10 @@ impl VelloWindowRenderer {
                 },
             );
             self.dynamic_textures.evict_stale(&mut renderer);
+            self.frame_count = self.frame_count.wrapping_add(1);
+            if self.frame_count.is_multiple_of(60) {
+                renderer.trim_resources(60);
+            }
             result
         };
         self.scene.reset();

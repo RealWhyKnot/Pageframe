@@ -5,6 +5,7 @@
 
 use core::ops::Range;
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use parlance::{BidiLevel, NormalizedCoord};
 use skrifa::MetadataProvider;
@@ -136,6 +137,12 @@ impl FontMetrics {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+struct ShapedTextExtra {
+    glyphs: Box<[Glyph]>,
+    normalized_coords: Box<[NormalizedCoord]>,
+}
+
 /// The result of shaping.
 ///
 /// After [analyzing][crate::Analysis] your text, [shape the text][crate::Shaper::shape_text],
@@ -150,13 +157,22 @@ impl FontMetrics {
 /// [graphemes](crate::Grapheme) (e.g., [`ShapedSlice::graphemes_start`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ShapedText {
+    runs: Box<[ShapedRun]>,
+    characters: Box<[Character]>,
+    shaped_clusters: Box<[ShapedCluster]>,
+    fonts: Box<[FontInstance]>,
+    text_items: Box<[CeiledTextItem]>,
+    extra: Option<Box<ShapedTextExtra>>,
+}
+
+#[derive(Default)]
+pub(crate) struct ShapedTextScratch {
     runs: Vec<ShapedRun>,
     characters: Vec<Character>,
     shaped_clusters: Vec<ShapedCluster>,
     glyphs: Vec<Glyph>,
     fonts: Vec<FontInstance>,
     normalized_coords: Vec<NormalizedCoord>,
-    text_items: Vec<CeiledTextItem>,
 }
 
 #[doc(hidden)]
@@ -184,8 +200,8 @@ impl ClusterGrowth {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct CeiledTextItem {
-    first_cluster: usize,
-    last_cluster: usize,
+    first_cluster: u32,
+    last_cluster: u32,
     remainder: f32,
 }
 
@@ -193,8 +209,8 @@ struct CeiledTextItem {
 struct TextItem {
     style_index: u16,
     total: f32,
-    first_cluster: usize,
-    last_cluster: usize,
+    first_cluster: u32,
+    last_cluster: u32,
     run: usize,
 }
 
@@ -204,26 +220,15 @@ impl ShapedText {
         Self::default()
     }
 
-    /// Reserve capacity for at least `additional_chars` more characters.
-    ///
-    /// This speculatively reserves capacity for `additional_chars` more clusters and glyphs.
-    #[inline]
-    pub(crate) fn reserve(&mut self, additional_chars: usize) {
-        self.characters.reserve(additional_chars);
-        self.shaped_clusters.reserve(additional_chars);
-        self.glyphs.reserve(additional_chars);
-    }
-
-    /// Clear the result while retaining capacity.
+    /// Clear the result and release its buffers.
     #[inline]
     pub fn clear(&mut self) {
-        self.runs.clear();
-        self.characters.clear();
-        self.shaped_clusters.clear();
-        self.glyphs.clear();
-        self.fonts.clear();
-        self.normalized_coords.clear();
-        self.text_items.clear();
+        self.runs = Box::default();
+        self.characters = Box::default();
+        self.shaped_clusters = Box::default();
+        self.fonts = Box::default();
+        self.text_items = Box::default();
+        self.extra = None;
     }
 
     /// Get a [`ShapedSlice`] of the run at `run_index`.
@@ -233,7 +238,7 @@ impl ShapedText {
             characters: &self.characters,
 
             shaped_clusters: &self.shaped_clusters,
-            glyphs: &self.glyphs,
+            glyphs: self.glyphs(),
 
             clusters: (
                 run.shaped_clusters_range.start,
@@ -295,7 +300,11 @@ impl ShapedText {
             if let Some(last) = glyphs
                 .checked_add(count)
                 .and_then(|end| end.checked_sub(1))
-                .and_then(|last| self.glyphs.get_mut(last))
+                .and_then(|last| {
+                    self.extra
+                        .as_deref_mut()
+                        .and_then(|extra| extra.glyphs.get_mut(last))
+                })
                 .filter(|_| count > 0)
             {
                 last.advance += change;
@@ -305,21 +314,20 @@ impl ShapedText {
 
     #[doc(hidden)]
     pub fn ceil_text_item_advances(&mut self, steps_per_unit: f32, item_starts: &[bool]) {
-        self.text_items.clear();
+        let mut text_items = Vec::with_capacity(self.runs.len());
         let mut item: Option<TextItem> = None;
         for run_index in 0..self.runs.len() {
             if item_starts.get(run_index).copied().unwrap_or(true)
                 && let Some(done) = item.take()
             {
-                self.ceil_text_item(done, steps_per_unit);
+                self.ceil_text_item(done, steps_per_unit, &mut text_items);
             }
             let range = self.runs[run_index].shaped_clusters_range.clone();
-            let start = usize::try_from(range.start).unwrap_or(usize::MAX);
-            let end = usize::try_from(range.end)
-                .unwrap_or(usize::MAX)
-                .min(self.shaped_clusters.len());
-            for cluster_index in start..end {
-                let cluster = self.shaped_clusters[cluster_index];
+            let end = range
+                .end
+                .min(u32::try_from(self.shaped_clusters.len()).unwrap_or(u32::MAX));
+            for cluster_index in range.start..end {
+                let cluster = self.shaped_clusters[cluster_index as usize];
                 match &mut item {
                     Some(current) if current.style_index == cluster.style_index => {
                         current.total += cluster.advance;
@@ -328,7 +336,7 @@ impl ShapedText {
                     }
                     _ => {
                         if let Some(done) = item.take() {
-                            self.ceil_text_item(done, steps_per_unit);
+                            self.ceil_text_item(done, steps_per_unit, &mut text_items);
                         }
                         item = Some(TextItem {
                             style_index: cluster.style_index,
@@ -342,21 +350,28 @@ impl ShapedText {
             }
         }
         if let Some(done) = item {
-            self.ceil_text_item(done, steps_per_unit);
+            self.ceil_text_item(done, steps_per_unit, &mut text_items);
         }
+        self.text_items = text_items.into_boxed_slice();
     }
 
-    fn ceil_text_item(&mut self, item: TextItem, steps_per_unit: f32) {
+    fn ceil_text_item(
+        &mut self,
+        item: TextItem,
+        steps_per_unit: f32,
+        text_items: &mut Vec<CeiledTextItem>,
+    ) {
         let remainder = (item.total * steps_per_unit).ceil() / steps_per_unit - item.total;
         let remainder = if remainder > 0.0 {
-            let advance = self.shaped_clusters[item.last_cluster].advance + remainder;
-            self.set_cluster_advance(item.last_cluster, advance);
+            let last_cluster = item.last_cluster as usize;
+            let advance = self.shaped_clusters[last_cluster].advance + remainder;
+            self.set_cluster_advance(last_cluster, advance);
             self.runs[item.run].advance += remainder;
             remainder
         } else {
             0.0
         };
-        self.text_items.push(CeiledTextItem {
+        text_items.push(CeiledTextItem {
             first_cluster: item.first_cluster,
             last_cluster: item.last_cluster,
             remainder,
@@ -367,10 +382,11 @@ impl ShapedText {
     pub fn text_item_ends(&self) -> impl Iterator<Item = (usize, f32)> + '_ {
         self.text_items
             .iter()
-            .map(|item| (item.last_cluster, item.remainder))
+            .map(|item| (item.last_cluster as usize, item.remainder))
     }
 
     fn text_item_at(&self, cluster: usize) -> Option<CeiledTextItem> {
+        let cluster = u32::try_from(cluster).ok()?;
         let index = self
             .text_items
             .partition_point(|item| item.last_cluster < cluster);
@@ -395,23 +411,24 @@ impl ShapedText {
         let snap = |width: f32| (width * steps_per_unit).ceil() / steps_per_unit - width;
         let head = self
             .text_item_at(start)
-            .filter(|item| item.first_cluster < start && item.last_cluster < end)
+            .filter(|item| (item.first_cluster as usize) < start && (item.last_cluster as usize) < end)
             .and_then(|item| {
-                let part = self.shaped_clusters[start..=item.last_cluster]
+                let last_cluster = item.last_cluster as usize;
+                let part = self.shaped_clusters[start..=last_cluster]
                     .iter()
                     .map(|cluster| cluster.advance)
                     .sum::<f32>()
                     - item.remainder;
                 let change = snap(part).max(0.0) - item.remainder;
                 (change != 0.0)
-                    .then(|| self.grow_cluster(item.last_cluster, change))
+                    .then(|| self.grow_cluster(last_cluster, change))
                     .flatten()
             });
         let tail = self
             .text_item_at(end)
-            .filter(|item| item.first_cluster < end)
+            .filter(|item| (item.first_cluster as usize) < end)
             .and_then(|item| {
-                let floor = item.first_cluster.max(start);
+                let floor = (item.first_cluster as usize).max(start);
                 let last = (floor..end)
                     .rev()
                     .find(|&index| self.shaped_clusters[index].whitespace() == Whitespace::None)?;
@@ -438,8 +455,8 @@ impl ShapedText {
         let end = usize::try_from(line_clusters.end).ok()?;
         let item = self
             .text_item_at(last)
-            .filter(|item| item.last_cluster > last && item.last_cluster < end)?;
-        let floor = item.first_cluster.max(start);
+            .filter(|item| (item.last_cluster as usize) > last && (item.last_cluster as usize) < end)?;
+        let floor = (item.first_cluster as usize).max(start);
         let width: f32 = self
             .shaped_clusters
             .get(floor..=last)?
@@ -468,7 +485,7 @@ impl ShapedText {
                     .checked_add(glyph_count - 1)
             })
             .flatten()
-            .and_then(|glyph| Some((glyph, self.glyphs.get(glyph)?.advance)));
+            .and_then(|glyph| Some((glyph, self.glyphs().get(glyph)?.advance)));
         self.set_cluster_advance(index, cluster.advance + extra);
         self.runs[run].advance += extra;
         Some(ClusterGrowth {
@@ -487,7 +504,10 @@ impl ShapedText {
             cluster.advance = growth.cluster_advance;
         }
         if let Some((glyph, advance)) = growth.last_glyph
-            && let Some(slot) = self.glyphs.get_mut(glyph)
+            && let Some(slot) = self
+                .extra
+                .as_deref_mut()
+                .and_then(|extra| extra.glyphs.get_mut(glyph))
         {
             slot.advance = advance;
         }
@@ -501,7 +521,7 @@ impl ShapedText {
     /// [`ShapedRun::glyphs_range`] indexes into this.
     #[inline(always)]
     pub fn glyphs(&self) -> &[Glyph] {
-        &self.glyphs
+        self.extra.as_deref().map_or(&[], |extra| &extra.glyphs)
     }
 
     /// The fonts.
@@ -517,7 +537,43 @@ impl ShapedText {
     /// [`ShapedRun::normalized_coords_range`] splits this into per-run slices.
     #[inline(always)]
     pub fn normalized_coords(&self) -> &[NormalizedCoord] {
-        &self.normalized_coords
+        self.extra
+            .as_deref()
+            .map_or(&[], |extra| &extra.normalized_coords)
+    }
+}
+
+impl ShapedTextScratch {
+    #[inline]
+    pub(crate) fn clear(&mut self) {
+        self.runs.clear();
+        self.characters.clear();
+        self.shaped_clusters.clear();
+        self.glyphs.clear();
+        self.fonts.clear();
+        self.normalized_coords.clear();
+    }
+
+    #[inline]
+    pub(crate) fn reserve(&mut self, additional_chars: usize) {
+        self.characters.reserve(additional_chars);
+        self.shaped_clusters.reserve(additional_chars);
+    }
+
+    pub(crate) fn finish_into(&mut self, out: &mut ShapedText) {
+        out.runs = self.runs.drain(..).collect();
+        out.characters = self.characters.drain(..).collect();
+        out.shaped_clusters = self.shaped_clusters.drain(..).collect();
+        out.fonts = self.fonts.drain(..).collect();
+        out.text_items = Box::default();
+        out.extra = if self.glyphs.is_empty() && self.normalized_coords.is_empty() {
+            None
+        } else {
+            Some(Box::new(ShapedTextExtra {
+                glyphs: self.glyphs.drain(..).collect(),
+                normalized_coords: self.normalized_coords.drain(..).collect(),
+            }))
+        };
     }
 
     #[expect(clippy::cast_possible_truncation, reason = "Deferred")]

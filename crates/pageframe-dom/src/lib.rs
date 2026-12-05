@@ -101,6 +101,7 @@ pub mod util;
 #[cfg(feature = "accessibility")]
 mod accessibility;
 
+pub use crate::layout::cache::CompactLayoutCache;
 pub use crate::layout::fieldset::LegendGap;
 pub use crate::layout::multicol::{ColumnAxes, ColumnFragment, ColumnLayout};
 pub use crate::layout::paint_tree::{HoistedPaintChild, StackingContext, hoisted_child_position};

@@ -16,16 +16,15 @@ impl RtlRounding {
     pub(super) fn for_run<B: Brush>(run: &Run<'_, B>, visual_clusters: Range<u32>) -> Self {
         let mut rounding = Self::default();
         let layout = run.layout;
-        if !run.is_rtl() || layout.rtl_item_ends.is_empty() {
+        let rtl_item_ends = layout.data.rtl_item_ends();
+        if !run.is_rtl() || rtl_item_ends.is_empty() {
             return rounding;
         }
 
         let start = visual_clusters.start as usize;
         let end = visual_clusters.end as usize;
-        let item = layout
-            .rtl_item_ends
-            .partition_point(|&(last, _)| last < start);
-        let Some(&(last, extra)) = layout.rtl_item_ends.get(item) else {
+        let item = rtl_item_ends.partition_point(|&(last, _)| last < start);
+        let Some(&(last, extra)) = rtl_item_ends.get(item) else {
             return rounding;
         };
         let line = run.line_index as usize;
@@ -50,10 +49,9 @@ impl RtlRounding {
         if data.shaped_text.shaped_clusters()[last].whitespace() != Whitespace::Tab {
             record(last, extra);
         }
-        let first = data
-            .split_item_ceils
-            .partition_point(|&(index, _)| index < line);
-        for (_, growth) in data.split_item_ceils[first..]
+        let split_item_ceils = data.split_item_ceils();
+        let first = split_item_ceils.partition_point(|&(index, _)| index < line);
+        for (_, growth) in split_item_ceils[first..]
             .iter()
             .take_while(|&&(index, _)| index == line)
         {

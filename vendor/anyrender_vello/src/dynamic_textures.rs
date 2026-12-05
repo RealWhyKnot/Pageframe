@@ -18,8 +18,9 @@ use wgpu_context::DeviceHandle;
 
 use crate::shared::lock;
 
-const MIN_DYNAMIC_DIM: u32 = 128;
+pub(crate) const MIN_DYNAMIC_DIM: u32 = 128;
 const EVICT_AFTER_FRAMES: u64 = 3;
+const STAGING_EVICT_AFTER_FRAMES: u64 = 1;
 
 const BGRA_BLIT_SHADER: &str = r#"
 struct VertexOutput {
@@ -171,12 +172,73 @@ struct PendingBlit {
     width: u32,
     height: u32,
     index: usize,
+    staging: BgraStaging,
+}
+
+struct PooledStaging<T> {
+    resource: T,
+    last_used_frame: u64,
+}
+
+struct StagingPool<T> {
+    buckets: FxHashMap<(u32, u32), Vec<PooledStaging<T>>>,
+}
+
+impl<T> Default for StagingPool<T> {
+    fn default() -> Self {
+        Self {
+            buckets: FxHashMap::default(),
+        }
+    }
+}
+
+impl<T> StagingPool<T> {
+    fn take(&mut self, width: u32, height: u32) -> Option<T> {
+        let bucket = self.buckets.get_mut(&(width, height))?;
+        let entry = bucket.pop()?;
+        if bucket.is_empty() {
+            self.buckets.remove(&(width, height));
+        }
+        Some(entry.resource)
+    }
+
+    fn release(&mut self, width: u32, height: u32, resource: T, frame: u64) {
+        self.buckets
+            .entry((width, height))
+            .or_default()
+            .push(PooledStaging {
+                resource,
+                last_used_frame: frame,
+            });
+    }
+
+    fn evict_stale(&mut self, current_frame: u64) {
+        self.buckets.retain(|_, bucket| {
+            bucket.retain(|entry| {
+                current_frame.saturating_sub(entry.last_used_frame) <= STAGING_EVICT_AFTER_FRAMES
+            });
+            !bucket.is_empty()
+        });
+    }
+
+    fn clear(&mut self) {
+        self.buckets.clear();
+    }
+
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.buckets.is_empty()
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.buckets.values().map(Vec::len).sum()
+    }
 }
 
 pub(crate) struct GpuTexture {
     pub(crate) texture: Texture,
     target_view: Option<TextureView>,
-    staging: Option<BgraStaging>,
     pub(crate) handle: ImageData,
 }
 
@@ -209,6 +271,10 @@ impl<T> Default for PoolBookkeeping<T> {
 }
 
 impl<T> PoolBookkeeping<T> {
+    pub(crate) fn frame_counter(&self) -> u64 {
+        self.frame_counter
+    }
+
     pub(crate) fn begin_frame(&mut self) {
         self.frame_counter = self.frame_counter.wrapping_add(1);
         for slot in self.slots.values_mut().flatten() {
@@ -302,6 +368,7 @@ impl<T> PoolBookkeeping<T> {
 pub(crate) struct DynamicTexturePool {
     inner: PoolBookkeeping<GpuTexture>,
     blitter: Option<BgraBlitter>,
+    staging_pool: StagingPool<BgraStaging>,
     pending_blits: Vec<PendingBlit>,
 }
 
@@ -369,7 +436,6 @@ impl DynamicTexturePool {
                     GpuTexture {
                         texture,
                         target_view: None,
-                        staging: None,
                         handle,
                     },
                 )
@@ -386,8 +452,7 @@ impl DynamicTexturePool {
                 let blitter = self
                     .blitter
                     .get_or_insert_with(|| BgraBlitter::new(&device_handle.device));
-                let slot = self.inner.slot_mut(width, height, index);
-                let staging = slot.staging.get_or_insert_with(|| {
+                let staging = self.staging_pool.take(width, height).unwrap_or_else(|| {
                     create_bgra_staging(
                         &device_handle.device,
                         &blitter.bind_group_layout,
@@ -395,6 +460,7 @@ impl DynamicTexturePool {
                         height,
                     )
                 });
+                let slot = self.inner.slot_mut(width, height, index);
                 slot.target_view.get_or_insert_with(|| {
                     slot.texture.create_view(&TextureViewDescriptor::default())
                 });
@@ -403,6 +469,7 @@ impl DynamicTexturePool {
                     width,
                     height,
                     index,
+                    staging,
                 });
                 &slot.handle
             }
@@ -418,6 +485,7 @@ impl DynamicTexturePool {
             self.pending_blits.clear();
             return;
         };
+        let current_frame = self.inner.frame_counter();
         let mut encoder = device_handle
             .device
             .create_command_encoder(&CommandEncoderDescriptor {
@@ -425,9 +493,11 @@ impl DynamicTexturePool {
             });
         for blit in self.pending_blits.drain(..) {
             let slot = self.inner.slot(blit.width, blit.height, blit.index);
-            if let (Some(staging), Some(target_view)) = (&slot.staging, &slot.target_view) {
-                blitter.blit(&mut encoder, &staging.bind_group, target_view);
+            if let Some(target_view) = &slot.target_view {
+                blitter.blit(&mut encoder, &blit.staging.bind_group, target_view);
             }
+            self.staging_pool
+                .release(blit.width, blit.height, blit.staging, current_frame);
         }
         device_handle.queue.submit([encoder.finish()]);
     }
@@ -440,10 +510,12 @@ impl DynamicTexturePool {
     pub(crate) fn evict_stale(&mut self, renderer: &mut VelloRenderer) {
         self.inner
             .evict_stale(|entry| renderer.unregister_texture(entry.handle));
+        self.staging_pool.evict_stale(self.inner.frame_counter());
     }
 
     pub(crate) fn clear(&mut self, renderer: &mut VelloRenderer) {
         self.pending_blits.clear();
+        self.staging_pool.clear();
         self.blitter = None;
         self.inner
             .clear(|entry| renderer.unregister_texture(entry.handle));
@@ -766,5 +838,45 @@ mod tests {
         pool.clear(&mut lock(&renderer));
         assert!(pool.blitter.is_none());
         assert!(pool.pending_blits.is_empty());
+        assert!(pool.staging_pool.is_empty());
+    }
+
+    #[test]
+    fn staging_pool_reuses_concurrent_borrows_and_evicts_after_one_idle_frame() {
+        let mut pool: StagingPool<u32> = StagingPool::default();
+        assert_eq!(pool.take(1920, 1080), None);
+
+        // Two concurrent blits on frame 1 return two staging textures to the pool.
+        pool.release(1920, 1080, 1, 1);
+        pool.release(1920, 1080, 2, 1);
+        assert_eq!(pool.len(), 2);
+
+        // Frame 2: only one blit runs, reusing one staging texture and stamping it at frame 2.
+        let borrowed = pool.take(1920, 1080).expect("reuse pooled staging");
+        assert_eq!(borrowed, 2);
+        pool.release(1920, 1080, borrowed, 2);
+        // At frame 2, entry 1 is only 1 idle frame old (2 - 1 <= 1), so both remain.
+        pool.evict_stale(2);
+        assert_eq!(pool.len(), 2);
+
+        // Frame 3: no blits run. Entry 1 is now 2 frames idle (3 - 1 > 1) and is evicted;
+        // entry 2 is 1 frame idle (3 - 2 <= 1) and remains.
+        pool.evict_stale(3);
+        assert_eq!(pool.len(), 1);
+        assert_eq!(pool.take(1920, 1080), Some(2));
+        assert!(pool.is_empty());
+
+        // Frame 4: returned at frame 3, unused at frame 4 (kept), unused at frame 5 (evicted).
+        pool.release(1920, 1080, 2, 3);
+        pool.evict_stale(4);
+        assert_eq!(pool.len(), 1);
+        pool.evict_stale(5);
+        assert!(pool.is_empty());
+
+        // Clear drops immediately regardless of age.
+        pool.release(640, 480, 9, 5);
+        assert_eq!(pool.len(), 1);
+        pool.clear();
+        assert!(pool.is_empty());
     }
 }

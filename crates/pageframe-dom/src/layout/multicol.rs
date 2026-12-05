@@ -910,7 +910,9 @@ impl LayoutPassState<'_> {
         let output =
             finish_multicol_output(flow, &columns, metrics, geometry.width, content_height);
         if inputs.run_mode == RunMode::PerformLayout {
-            self.nodes[node_id].layout_data_mut().columns = Some(Box::new(columns));
+            self.nodes[node_id]
+                .layout_data_mut()
+                .set_columns(Some(Box::new(columns)));
         }
         output
     }

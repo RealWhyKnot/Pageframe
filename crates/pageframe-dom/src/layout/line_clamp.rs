@@ -80,10 +80,10 @@ impl BaseDocument {
                 .element_data_mut()
                 .and_then(|element| element.inline_layout_data.as_mut())
             {
-                text_layout.line_budget = Some(LineBudget {
+                text_layout.set_line_budget(Some(LineBudget {
                     container: node_id,
                     lines: cut.lines,
-                });
+                }));
             }
             for (box_id, height) in walk.cut_boxes {
                 self.nodes[box_id].unrounded_layout_mut().size.height = height;
@@ -104,10 +104,10 @@ impl BaseDocument {
             .and_then(|element| element.inline_layout_data.as_mut())
             && walk.keeps_result
             && text_layout
-                .line_budget
+                .line_budget()
                 .is_some_and(|budget| budget.container == walk.container)
         {
-            text_layout.line_budget = None;
+            text_layout.set_line_budget(None);
         }
     }
 

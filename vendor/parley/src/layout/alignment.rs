@@ -74,11 +74,17 @@ pub(crate) fn align<B: Brush>(
 ) {
     layout.alignment = Some(alignment);
 
+    let paragraph_levels = layout
+        .cold
+        .as_deref()
+        .map_or(&[][..], |cold| cold.paragraph_levels.as_slice());
+    let base_level = layout.base_level;
+
     // Apply alignment to line items
     for line in &mut layout.lines {
         let is_rtl = super::data::paragraph_level_at(
-            &layout.paragraph_levels,
-            layout.base_level,
+            paragraph_levels,
+            base_level,
             line.text_range.start,
         )
         .is_rtl();

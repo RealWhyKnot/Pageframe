@@ -212,6 +212,25 @@ impl PageframeDomPainter<'_, '_> {
         clip_rect: Rect,
         projection: &Projection,
     ) {
+        let prev = self.in_projection.replace(true);
+        self.render_projected_element_inner(
+            scene,
+            node_id,
+            parent_style_transform,
+            clip_rect,
+            projection,
+        );
+        self.in_projection.set(prev);
+    }
+
+    fn render_projected_element_inner(
+        &self,
+        scene: &mut impl PaintScene,
+        node_id: NodeId,
+        parent_style_transform: Affine,
+        clip_rect: Rect,
+        projection: &Projection,
+    ) {
         let node = &self.dom.as_ref().tree()[node_id];
         let size = node.final_layout().size;
         let border_box = Rect::new(

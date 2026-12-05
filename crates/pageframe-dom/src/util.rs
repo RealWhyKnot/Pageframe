@@ -381,7 +381,7 @@ pub fn inherited_clamp_line(node: &crate::Node) -> Option<usize> {
         .element_data()?
         .inline_layout_data
         .as_ref()?
-        .line_budget?;
+        .line_budget()?;
     let mut ancestor = node.parent;
     while let Some(ancestor_id) = ancestor {
         let ancestor_node = node.tree().get(ancestor_id)?;

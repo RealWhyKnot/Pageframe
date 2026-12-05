@@ -64,10 +64,13 @@ pub(crate) fn shape_text<'a, B: Brush>(
     // Do nothing if there is no text or styles (there should always be a default style)
     if text.is_empty() || styles.is_empty() {
         // Process any remaining inline boxes whose index is greater than the length of the text
-        for box_idx in 0..inline_boxes.len() {
-            // Push the box to the list of items
-            layout.data.push_inline_box(box_idx, BidiLevel::new(0));
-        }
+        layout.data.items = (0..inline_boxes.len())
+            .map(|box_idx| crate::layout::LayoutItem {
+                kind: crate::layout::LayoutItemKind::InlineBox,
+                index: box_idx,
+                bidi_level: BidiLevel::new(0),
+            })
+            .collect();
         return;
     }
 
@@ -222,9 +225,11 @@ pub(crate) fn shape_text<'a, B: Brush>(
             .iter()
             .any(|run| run.bidi_level.is_rtl())
         {
-            layout
+            let data = &mut layout.data;
+            data.cold
+                .get_or_insert_default()
                 .rtl_item_ends
-                .extend(layout.data.shaped_text.text_item_ends());
+                .extend(data.shaped_text.text_item_ends());
         }
     }
 
@@ -243,7 +248,10 @@ pub(crate) fn shape_text<'a, B: Brush>(
         .map(|b| &b.inline_box)
         .enumerate()
         .peekable();
-    for shaped_run_idx in 0..layout.data.shaped_text.runs().len() {
+    let shaped_run_count = layout.data.shaped_text.runs().len();
+    let mut runs = Vec::with_capacity(shaped_run_count);
+    let mut items = Vec::with_capacity(shaped_run_count + inline_boxes.len());
+    for shaped_run_idx in 0..shaped_run_count {
         let shaped_run = &layout.data.shaped_text.runs()[shaped_run_idx];
         let run_text_byte_start = shaped_run.range.byte_range.start;
         let run_style_index = char_style_indices[shaped_run.range.char_range.start];
@@ -252,22 +260,24 @@ pub(crate) fn shape_text<'a, B: Brush>(
         // Push inline boxes positioned before the start of this item. In-flow boxes take the level
         // bidi analysis resolved for them as U+FFFC; other boxes take the previous run's level.
         let prev_bidi_level = if shaped_run_idx > 0 {
-            layout.data.shaped_text.runs()[&shaped_run_idx - 1].bidi_level
+            layout.data.shaped_text.runs()[shaped_run_idx - 1].bidi_level
         } else {
             BidiLevel::new(0)
         };
         while let Some((box_idx, inline_box)) = inline_box_iter.peek() {
             if inline_box.index <= run_text_byte_start {
-                layout
-                    .data
-                    .push_inline_box(*box_idx, box_level(inline_box, prev_bidi_level));
+                items.push(crate::layout::LayoutItem {
+                    kind: crate::layout::LayoutItemKind::InlineBox,
+                    index: *box_idx,
+                    bidi_level: box_level(inline_box, prev_bidi_level),
+                });
                 inline_box_iter.next();
             } else {
                 break;
             }
         }
 
-        layout.data.process_shaped_run(
+        let (run, bidi_level) = layout.data.build_run_data(
             shaped_run_idx,
             // TODO: should we get the *item's* style here?
             //
@@ -278,6 +288,13 @@ pub(crate) fn shape_text<'a, B: Brush>(
             Spacing::new(run_style.word_spacing, run_style.letter_spacing),
             char_style_indices,
         );
+        let run_index = runs.len();
+        runs.push(run);
+        items.push(crate::layout::LayoutItem {
+            kind: crate::layout::LayoutItemKind::TextRun,
+            index: run_index,
+            bidi_level,
+        });
     }
 
     // Process any remaining inline boxes whose index is greater than the length of the text
@@ -292,10 +309,14 @@ pub(crate) fn shape_text<'a, B: Brush>(
         .map(|r| r.bidi_level)
         .unwrap_or(BidiLevel::new(0));
     for (box_idx, inline_box) in inline_box_iter {
-        layout
-            .data
-            .push_inline_box(box_idx, box_level(inline_box, bidi_level));
+        items.push(crate::layout::LayoutItem {
+            kind: crate::layout::LayoutItemKind::InlineBox,
+            index: box_idx,
+            bidi_level: box_level(inline_box, bidi_level),
+        });
     }
+    layout.data.runs = runs.into_boxed_slice();
+    layout.data.items = items.into_boxed_slice();
 }
 
 /// The font to use if a font query doesn't return any font candidates at all.

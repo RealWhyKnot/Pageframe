@@ -267,6 +267,9 @@ impl BaseDocument {
         }
 
         let has_changed = remainder != delta;
+        if has_changed {
+            self.invalidate_paint_epochs_for_node(node_id);
+        }
 
         if remainder != Point::ZERO
             && let Some(next) = self.next_scroller_in_chain(ScrollTarget::Node(node_id))
@@ -353,15 +356,16 @@ impl BaseDocument {
                 };
 
                 let initial = *node.scroll_offset();
-                *node.scroll_offset_mut() = offset;
                 if offset == initial {
                     return false;
                 }
+                *node.scroll_offset_mut() = offset;
 
                 let scroll_width = node.scroll_width();
                 let scroll_height = node.scroll_height();
                 let layout = *node.final_layout();
                 self.nodes.bump_geometry_generation();
+                self.invalidate_paint_epochs_for_node(node_id);
                 self.resolve_dirty = true;
                 let event = PageframeScrollEvent {
                     scroll_top: offset.y,

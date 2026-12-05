@@ -9,6 +9,7 @@
 //! subtree can never paint or hit-test a box where layout no longer puts it.
 
 use pageframe_traits::node_id::NodeId;
+use smallvec::SmallVec;
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use stylo_taffy::CopyStyleGetters;
@@ -228,6 +229,9 @@ pub struct StackingContext {
     pub children: ThinVec<HoistedPaintChild>,
     /// The number of hoisted point children with negative `z_index`
     pub negative_z_count: u32,
+    /// Monotonic paint epoch bumped whenever this stacking context or any
+    /// descendant painted inside it is modified or rebuilt.
+    pub paint_epoch: u64,
     /// `(geometry generation, bounding box of the hoisted children)`, see
     /// [`Self::hoisted_content_bbox`].
     hoisted_content_bbox: Cell<(u64, Rect<f32>)>,
@@ -235,10 +239,11 @@ pub struct StackingContext {
 
 impl StackingContext {
     /// Build a sorted stacking context from the hoisted entries collected for it.
-    fn from_children(children: ThinVec<HoistedPaintChild>) -> Self {
+    fn from_children(children: ThinVec<HoistedPaintChild>, paint_epoch: u64) -> Self {
         let mut sc = Self {
             children,
             negative_z_count: 0,
+            paint_epoch,
             hoisted_content_bbox: Cell::new((0, Rect::ZERO)),
         };
         sc.sort();
@@ -341,6 +346,102 @@ impl BaseDocument {
         self.build_paint_tree_impl(root_id, None);
     }
 
+    pub fn invalidate_paint_epochs_for_node(&mut self, node_id: NodeId) {
+        let epoch = self.next_paint_epoch();
+        self.stamp_ancestors_with_epoch(node_id, epoch, true);
+    }
+
+    pub(crate) fn stamp_damaged_stacking_contexts(&mut self, doc_node_id: NodeId) {
+        let batch_epoch = self.next_paint_epoch();
+        self.stamp_damaged_subtree(doc_node_id, batch_epoch);
+        let layout_changed = std::mem::take(&mut self.scratch.layout_changed_nodes);
+        for (node_id, interior_changed) in layout_changed {
+            self.stamp_ancestors_with_epoch(node_id, batch_epoch, interior_changed);
+        }
+    }
+
+    fn stamp_damaged_subtree(&mut self, node_id: NodeId, batch_epoch: u64) {
+        let Some(node) = self.nodes.get(node_id) else {
+            return;
+        };
+        let is_anonymous = node.is_anonymous();
+        let has_damage = node.damage().is_some_and(|damage| !damage.is_empty());
+        let has_damaged_descendants = node.has_damaged_descendants();
+        if !has_damage && !has_damaged_descendants && !is_anonymous {
+            return;
+        }
+        if has_damage {
+            self.stamp_ancestors_with_epoch(node_id, batch_epoch, true);
+        }
+        let node = &mut self.nodes[node_id];
+        let anonymous_blocks = node.take_anonymous_blocks();
+        let children = std::mem::take(&mut node.children);
+        let (before, after) = (node.before(), node.after());
+
+        for &anon_id in &anonymous_blocks {
+            self.stamp_damaged_subtree(anon_id, batch_epoch);
+        }
+        if !is_anonymous {
+            for &child_id in &children {
+                self.stamp_damaged_subtree(child_id, batch_epoch);
+            }
+        }
+        if let Some(before_id) = before {
+            self.stamp_damaged_subtree(before_id, batch_epoch);
+        }
+        if let Some(after_id) = after {
+            self.stamp_damaged_subtree(after_id, batch_epoch);
+        }
+
+        let node = &mut self.nodes[node_id];
+        node.set_anonymous_blocks(anonymous_blocks);
+        node.children = children;
+    }
+
+    fn stamp_ancestors_with_epoch(&mut self, start_id: NodeId, epoch: u64, include_self: bool) {
+        let mut stack: SmallVec<[NodeId; 16]> = SmallVec::new();
+        let mut visited: SmallVec<[NodeId; 16]> = SmallVec::new();
+        let push_unique = |stack: &mut SmallVec<[NodeId; 16]>,
+                           visited: &mut SmallVec<[NodeId; 16]>,
+                           id: NodeId| {
+            if !visited.contains(&id) {
+                visited.push(id);
+                stack.push(id);
+            }
+        };
+
+        if include_self {
+            push_unique(&mut stack, &mut visited, start_id);
+        } else if let Some(node) = self.nodes.get(start_id) {
+            if let Some(parent_id) = node.parent {
+                push_unique(&mut stack, &mut visited, parent_id);
+            }
+            if let Some(cb_id) = node.containing_block() {
+                push_unique(&mut stack, &mut visited, cb_id);
+            }
+        }
+
+        while let Some(current_id) = stack.pop() {
+            let Some(node) = self.nodes.get_mut(current_id) else {
+                continue;
+            };
+            if let Some(sc) = node.stacking_context_mut() {
+                if sc.paint_epoch == epoch {
+                    continue;
+                }
+                sc.paint_epoch = epoch;
+            }
+            let parent_id = node.parent;
+            let cb_id = node.containing_block();
+            if let Some(parent_id) = parent_id {
+                push_unique(&mut stack, &mut visited, parent_id);
+            }
+            if let Some(cb_id) = cb_id {
+                push_unique(&mut stack, &mut visited, cb_id);
+            }
+        }
+    }
+
     /// `stacking_context` is the entry list of the nearest ancestor stacking
     /// context, or `None` when `node_id` is itself a stacking-context root.
     fn build_paint_tree_impl(
@@ -415,14 +516,19 @@ impl BaseDocument {
             self.nodes[node_id].set_layout_children(Some(children));
         }
 
-        let node = &mut self.nodes[node_id];
         if let Some(stacking_context) = stacking_context {
+            let node = &mut self.nodes[node_id];
             node.set_stacking_context(None);
             stacking_context.extend(entries.iter().cloned());
             node.set_sc_contribution_cache(entries);
         } else {
+            let paint_epoch = self.next_paint_epoch();
+            let node = &mut self.nodes[node_id];
             node.set_sc_contribution_cache(ThinVec::new());
-            node.set_stacking_context(Some(Box::new(StackingContext::from_children(entries))));
+            node.set_stacking_context(Some(Box::new(StackingContext::from_children(
+                entries,
+                paint_epoch,
+            ))));
         }
     }
 

@@ -253,8 +253,12 @@ impl BaseDocument {
         // Drop scrollbar-activity entries whose fade-out has finished.
         if !self.scrollbar_activity.is_empty() {
             use crate::node::scrollbar::{FADE_DELAY, FADE_DURATION};
+            let before_len = self.scrollbar_activity.len();
             self.scrollbar_activity
                 .retain(|_, last| last.elapsed() < FADE_DELAY + FADE_DURATION);
+            if self.scrollbar_activity.len() != before_len {
+                self.bump_global_paint_epoch();
+            }
         }
 
         self.canvas_dirty = false;
@@ -268,6 +272,9 @@ impl BaseDocument {
         debug_timer!(timer, feature = "log-phase-times");
 
         let device_changed = !self.pending_device_changes.is_empty();
+        if device_changed {
+            self.bump_global_paint_epoch();
+        }
         self.flush_pending_device_changes();
 
         let style_traversed = self.resolve_stylist_inner(current_time_for_animations);
@@ -331,6 +338,7 @@ impl BaseDocument {
         timer.record_time("paint_tree");
 
         let doc_node_id = self.root_node().id;
+        self.stamp_damaged_stacking_contexts(doc_node_id);
         self.clear_damage_and_dirty_flags(doc_node_id);
         self.has_resolved_once = true;
         self.resolve_dirty = false;
@@ -422,7 +430,9 @@ impl BaseDocument {
         *self.nodes[node_id].scrollable_overflow_mut() = overflow;
         if self.nodes[node_id].flags.is_inline_root() {
             let reach = self.nodes[node_id].inline_hit_reach();
-            self.nodes[node_id].layout_data_mut().inline_hit_reach = reach;
+            self.nodes[node_id]
+                .layout_data_mut()
+                .set_inline_hit_reach(reach);
         }
         self.nodes[node_id].set_layout_children(layout_children);
 

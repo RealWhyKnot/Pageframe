@@ -184,6 +184,7 @@ impl BaseDocument {
         element.set_range_value(value);
         let changed = (element.range_value() - before).abs() > f64::EPSILON;
         self.nodes[node_id].mark_ancestors_dirty();
+        self.invalidate_paint_epochs_for_node(node_id);
         self.shell_provider.request_redraw();
         changed
     }

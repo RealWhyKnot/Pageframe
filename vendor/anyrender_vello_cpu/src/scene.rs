@@ -3,6 +3,9 @@ use std::sync::Arc;
 use anyrender::{Filter, NormalizedCoord, Paint, PaintRef, PaintScene, RenderContext};
 use glifo::FontEmbolden;
 use kurbo::{Affine, Diagonal2, Rect, Shape, Stroke};
+use pageframe_traits::scene_fragment::{
+    RetainedFragment, RetainedFragmentProbe, replay_scene_ref,
+};
 use peniko::{BlendMode, Color, Fill, FontData, ImageBrush, StyleRef};
 use vello_cpu::{PaintType, Pixmap};
 
@@ -187,9 +190,20 @@ impl PaintScene for VelloCpuScenePainter {
         brush_transform: Option<Affine>,
         shape: &impl Shape,
     ) {
+        let paint = paint.into();
+        if let Paint::Custom(custom) = paint {
+            if let Some(probe) = custom.downcast_ref::<RetainedFragmentProbe>() {
+                probe.mark_supported();
+                return;
+            }
+            if let Some(fragment) = custom.downcast_ref::<RetainedFragment>() {
+                replay_scene_ref(fragment.commands(), self, transform);
+                return;
+            }
+        }
         self.render_ctx.set_transform(transform);
         self.render_ctx.set_fill_rule(style);
-        let paint = self.convert_paint(paint.into());
+        let paint = self.convert_paint(paint);
         self.render_ctx.set_paint(paint);
         self.render_ctx
             .set_paint_transform(brush_transform.unwrap_or(Affine::IDENTITY));

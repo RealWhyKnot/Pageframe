@@ -9,6 +9,10 @@ license.workspace = true
 categories.workspace = true
 edition.workspace = true
 
+[features]
+default = []
+retained-scene = ["dep:anyrender", "dep:kurbo", "dep:peniko"]
+
 [dependencies]
 atomic_refcell = { workspace = true }
 http = { workspace = true }
@@ -19,6 +23,9 @@ smol_str = { workspace = true }
 bitflags = { workspace = true }
 cursor-icon = { workspace = true }
 serde = { workspace = true }
+anyrender = { workspace = true, optional = true }
+kurbo = { workspace = true, optional = true }
+peniko = { workspace = true, optional = true }
 
 [lints]
 workspace = true

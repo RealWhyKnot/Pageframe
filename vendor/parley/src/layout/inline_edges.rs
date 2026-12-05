@@ -25,7 +25,7 @@ fn lies_within<B: Brush>(layout: &Layout<B>, item: &LineItemData, edge_box: &Edg
                 && edge_box.end.is_none_or(|end| item.text_range.end <= end)
         }
         LayoutItemKind::InlineBox => {
-            let index = layout.data.inline_boxes[item.index].inline_box.index;
+            let index = layout.data.inline_boxes()[item.index].inline_box.index;
             edge_box.start.is_none_or(|start| start < index)
                 && edge_box.end.is_none_or(|end| index < end)
         }

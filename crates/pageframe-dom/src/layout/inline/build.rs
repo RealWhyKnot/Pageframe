@@ -414,10 +414,8 @@ pub(crate) fn build_inline_layout_into(
     );
 
     text_layout.text = builder.build_into(&mut text_layout.layout);
-    text_layout.bidi_controls.clear();
-    text_layout
-        .bidi_controls
-        .extend_from_slice(layout_ctx.bidi_control_offsets());
+    text_layout.text.shrink_to_fit();
+    text_layout.set_bidi_controls(layout_ctx.bidi_control_offsets());
     for inline_box in text_layout.layout.inline_boxes_mut() {
         if let parley::BaselineShift::Length(length) = inline_box.vertical_align.shift {
             inline_box.vertical_align.shift = parley::BaselineShift::Length(length * scale);

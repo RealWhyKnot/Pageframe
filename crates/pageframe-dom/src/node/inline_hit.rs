@@ -418,7 +418,7 @@ impl Node {
         let inline_layout = self.element_data()?.inline_layout_data.as_ref()?;
         let layout = &inline_layout.layout;
         let geometry = self.span_geometry()?;
-        let reach = self.layout_data().inline_hit_reach * geometry.scale;
+        let reach = self.layout_data().inline_hit_reach() * geometry.scale;
         let (_, block) = self.inline_layout_point(
             geometry.block_offset,
             x_pos - geometry.inset.left,

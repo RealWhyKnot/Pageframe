@@ -1,14 +1,19 @@
+use std::any::Any;
 use std::sync::{Arc, Mutex};
 
+use anyrender::recording::RenderCommand;
 use anyrender::{Filter, NormalizedCoord, Paint, PaintRef, PaintScene, RenderContext, ResourceId};
 use kurbo::{Affine, Rect, Shape, Stroke};
+use pageframe_traits::scene_fragment::{
+    RetainedFragment, RetainedFragmentProbe, replay_scene_ref,
+};
 use peniko::{BlendMode, BrushRef, Color, Fill, FontData, ImageBrush, ImageData, StyleRef};
 use rustc_hash::{FxHashMap, FxHashSet};
 use vello::Renderer as VelloRenderer;
 use wgpu::Texture;
 use wgpu_context::DeviceHandle;
 
-use crate::dynamic_textures::DynamicTexturePool;
+use crate::dynamic_textures::{DynamicTexturePool, MIN_DYNAMIC_DIM};
 use crate::shared::lock;
 
 pub struct VelloScenePainter<'r, 's> {
@@ -81,6 +86,53 @@ impl VelloScenePainter<'_, '_> {
             dirty.insert(resource_id);
         }
     }
+
+    fn append_retained_fragment(&mut self, fragment: &RetainedFragment, transform: Affine) {
+        let cached = fragment
+            .gpu_scene()
+            .get_or_init(|| compile_retained_gpu_scene(fragment.commands()));
+        if let Some(compiled) = cached
+            .as_deref()
+            .and_then(|scene_any| scene_any.downcast_ref::<vello::Scene>())
+        {
+            self.inner.append(compiled, Some(transform));
+        } else {
+            replay_scene_ref(fragment.commands(), self, transform);
+        }
+    }
+}
+
+fn paint_prevents_gpu_scene_cache(paint: &Paint) -> bool {
+    match paint {
+        Paint::Resource(_) | Paint::Custom(_) => true,
+        Paint::Image(image) => {
+            image.image.format == peniko::ImageFormat::Bgra8
+                || (image.image.width >= MIN_DYNAMIC_DIM && image.image.height >= MIN_DYNAMIC_DIM)
+        }
+        Paint::Solid(_) | Paint::Gradient(_) => false,
+    }
+}
+
+fn fragment_uses_dynamic_or_resource_paint(scene: &anyrender::Scene) -> bool {
+    scene.commands.iter().any(|cmd| match cmd {
+        RenderCommand::Stroke(stroke) => paint_prevents_gpu_scene_cache(&stroke.brush),
+        RenderCommand::Fill(fill) => paint_prevents_gpu_scene_cache(&fill.brush),
+        RenderCommand::GlyphRun(glyph_run) => paint_prevents_gpu_scene_cache(&glyph_run.brush),
+        RenderCommand::PushLayer(_)
+        | RenderCommand::PushClipLayer(_)
+        | RenderCommand::PopLayer
+        | RenderCommand::BoxShadow(_) => false,
+    })
+}
+
+fn compile_retained_gpu_scene(scene: &anyrender::Scene) -> Option<Box<dyn Any + Send + Sync>> {
+    if fragment_uses_dynamic_or_resource_paint(scene) {
+        return None;
+    }
+    let mut compiled = vello::Scene::new();
+    let mut painter = VelloScenePainter::new(&mut compiled);
+    replay_scene_ref(scene, &mut painter, Affine::IDENTITY);
+    Some(Box::new(compiled))
 }
 
 impl PaintScene for VelloScenePainter<'_, '_> {
@@ -135,6 +187,16 @@ impl PaintScene for VelloScenePainter<'_, '_> {
         shape: &impl Shape,
     ) {
         let paint: PaintRef<'_> = paint.into();
+        if let Paint::Custom(custom) = paint {
+            if let Some(probe) = custom.downcast_ref::<RetainedFragmentProbe>() {
+                probe.mark_supported();
+                return;
+            }
+            if let Some(fragment) = custom.downcast_ref::<RetainedFragment>() {
+                self.append_retained_fragment(fragment, transform);
+                return;
+            }
+        }
         let brush_ref: BrushRef<'_> = match paint {
             Paint::Solid(color) => BrushRef::Solid(color),
             Paint::Gradient(gradient) => BrushRef::Gradient(gradient),

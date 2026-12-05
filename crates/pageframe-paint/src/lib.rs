@@ -10,8 +10,11 @@ mod image_cache;
 mod kurbo_css;
 mod layers;
 mod render;
+mod retained;
 mod sizing;
 mod text;
+
+pub use retained::{RetainedSceneCacheStats, retained_scene_cache_stats};
 
 use std::collections::HashMap;
 

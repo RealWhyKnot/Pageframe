@@ -24,6 +24,15 @@ impl ElementCx<'_, '_> {
             return;
         }
         let offset = (outline.outline_offset.to_f64_px() * self.scale).round();
+        let outset = offset + self.frame.outline_width;
+        if outset > 0.0
+            && self.context.poison_if_escapes_retained_capture(|| {
+                self.transform
+                    .transform_rect_bbox(self.frame.border_box.inflate(outset, outset))
+            })
+        {
+            return;
+        }
         if style == BorderStyle::Solid {
             let path = self.frame.outline(offset);
             scene.fill(Fill::EvenOdd, self.transform, color, None, &path);

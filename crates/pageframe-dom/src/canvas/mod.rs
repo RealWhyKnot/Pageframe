@@ -326,6 +326,7 @@ pub fn present(doc: &mut BaseDocument, node_id: NodeId, canvas: &Canvas2D) {
         node.clear_layout_cache();
         node.insert_damage(ALL_DAMAGE);
     }
+    doc.invalidate_paint_epochs_for_node(node_id);
     doc.canvas_dirty = true;
     doc.shell_provider.request_redraw();
 }

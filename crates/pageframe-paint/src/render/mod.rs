@@ -25,6 +25,7 @@ use pageframe_dom::WritingModeExt as _;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::kurbo_css::CssBox;
 use crate::blend::convert_blend_mode;
@@ -33,6 +34,12 @@ use crate::debug_overlay::render_debug_overlay;
 use crate::filters::{FilterOutput, filter_reach, filtered_image, pixel_filters};
 use crate::kurbo_css::{NonUniformRoundedRectRadii, flatten_quarter_arcs};
 use crate::layers::LayerManager;
+use crate::retained::{
+    CacheLookup, CaptureState, LOCAL_CLIP_MARGIN, MAX_FULL_RECORD_EXTENT, MIN_CACHED_COMMANDS,
+    RetainedCacheKey, RetainedFragmentCache, RetainedRecorder, SCROLL_BAND_MARGIN,
+    canonical_f64_bits, decompose_retained_transform, rect_contains_rect,
+    scene_supports_directwrite,
+};
 use crate::sizing::compute_object_fit;
 use crate::text::{DrawTextContext, LineEllipsis, TextPaintOptions};
 use crate::{CustomWidgetSceneMap, SELECTION_COLOR};
@@ -44,6 +51,9 @@ use pageframe_dom::node::{
 };
 use pageframe_dom::{BaseDocument, ElementData, HoistedPaintChild, Node, NodeId};
 use pageframe_traits::devtools::DevtoolSettings;
+use pageframe_traits::scene_fragment::{
+    RetainedFragment, replay_scene_ref, scene_supports_retained_fragments, submit_retained_fragment,
+};
 
 use num_traits::ToPrimitive as _;
 use style::values::computed::{BorderCornerRadius, BorderStyle, ColorOrAuto};
@@ -115,6 +125,8 @@ pub(crate) struct PageframeDomPainter<'dom, 'a> {
     backdrop_depth: usize,
     backdrops: Rc<RefCell<HashMap<NodeId, Option<backdrop::Backdrop>>>>,
     top_layer_node: Cell<Option<NodeId>>,
+    pub(super) capture_state: Cell<Option<CaptureState>>,
+    pub(super) in_projection: Cell<bool>,
 }
 
 impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
@@ -165,6 +177,8 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
             backdrop_depth: 0,
             backdrops: Rc::default(),
             top_layer_node: Cell::new(None),
+            capture_state: Cell::new(None),
+            in_projection: Cell::new(false),
         }
     }
 
@@ -484,6 +498,27 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
     ///
     /// Text is drawn from its container element, so its styles are already at hand and we
     /// never walk back up to the parent or pass styles down.
+    pub(super) fn poison_retained_capture(&self) {
+        if let Some(mut state) = self.capture_state.get() {
+            state.poisoned = true;
+            self.capture_state.set(Some(state));
+        }
+    }
+
+    pub(super) fn poison_if_escapes_retained_capture(&self, bounds: impl FnOnce() -> Rect) -> bool {
+        if let Some(capture) = self.capture_state.get()
+            && !rect_contains_rect(capture.viewport, bounds())
+        {
+            self.poison_retained_capture();
+            return true;
+        }
+        false
+    }
+
+    fn capture_is_poisoned(&self) -> bool {
+        self.capture_state.get().is_some_and(|state| state.poisoned)
+    }
+
     fn render_element(
         &self,
         scene: &mut impl PaintScene,
@@ -493,13 +528,19 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
     ) {
         let node = &self.dom.as_ref().tree()[node_id];
         match self.projection(node) {
-            Some(projection) => self.render_projected_element(
-                scene,
-                node_id,
-                parent_style_transform,
-                clip_rect,
-                &projection,
-            ),
+            Some(projection) => {
+                if self.capture_state.get().is_some() {
+                    self.poison_retained_capture();
+                    return;
+                }
+                self.render_projected_element(
+                    scene,
+                    node_id,
+                    parent_style_transform,
+                    clip_rect,
+                    &projection,
+                );
+            }
             None => {
                 self.render_element_with(scene, node_id, parent_style_transform, clip_rect, None);
             }
@@ -517,7 +558,7 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
         if self.backdrop_stop == Some(node_id) {
             self.backdrop_reached.set(true);
         }
-        if self.backdrop_reached.get() {
+        if self.backdrop_reached.get() || self.capture_is_poisoned() {
             return;
         }
         if self.top_layer_node.get() != Some(node_id) && self.dom.as_ref().is_in_top_layer(node_id)
@@ -535,6 +576,12 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
         let Some(styles) = node.primary_styles() else {
             return;
         };
+        if self.capture_state.get().is_some()
+            && self.node_poisons_retained_capture(node, &styles, is_backdrop_root)
+        {
+            self.poison_retained_capture();
+            return;
+        }
         if node.local_name() == "input"
             && node
                 .element_data()
@@ -672,10 +719,14 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
             Some(own) => self.node_position(node, parent_style_transform) * own,
             None => self.node_transform(node, parent_style_transform),
         };
-        let screen_transform = Affine::translate(Vec2 {
-            x: -self.initial_x,
-            y: -self.initial_y,
-        }) * transform;
+        let screen_transform = if self.capture_state.get().is_some() {
+            transform
+        } else {
+            Affine::translate(Vec2 {
+                x: -self.initial_x,
+                y: -self.initial_y,
+            }) * transform
+        };
         let screen_bbox = screen_transform.transform_rect_bbox(overflow.union(border_box));
         let reach = filter_reach(filters);
         let screen_bbox = Rect::new(
@@ -685,6 +736,9 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
             screen_bbox.y1 + reach.y1,
         );
         if is_culled_or_unrepresentable(screen_bbox, clip_rect) {
+            return None;
+        }
+        if !filters.is_empty() && self.poison_if_escapes_retained_capture(|| screen_bbox) {
             return None;
         }
         let clip_area = content_box_size.width * content_box_size.height;
@@ -949,7 +1003,13 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
                         cx.draw_box_shadow_under_legend(scene);
                     }
                     self.draw_backdrop(scene, cx, backdrop);
-                    self.paint_effect_body(cx, scene, body);
+                    self.paint_effect_body_or_retained(
+                        cx,
+                        scene,
+                        body,
+                        options,
+                        backdrop.is_some(),
+                    );
                     cx.transform = unscrolled_transform;
                     if !options.hidden {
                         cx.draw_outline(scene);
@@ -1040,12 +1100,331 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
     }
 
     fn viewport_rect(&self) -> Rect {
+        if let Some(capture) = self.capture_state.get() {
+            return capture.viewport;
+        }
         Rect::new(
             self.initial_x,
             self.initial_y,
             self.initial_x + f64::from(self.width),
             self.initial_y + f64::from(self.height),
         )
+    }
+
+    fn node_poisons_retained_capture(
+        &self,
+        node: &Node,
+        styles: &ComputedValues,
+        is_backdrop_root: bool,
+    ) -> bool {
+        let local_name = node.local_name();
+        let element = node.element_data();
+        let effects = styles.get_effects();
+        let has_blend = convert_blend_mode(effects.mix_blend_mode) != BlendMode::default();
+        let is_dynamic_media = local_name == "video"
+            || local_name == "canvas"
+            || element.is_some_and(|el| {
+                el.sub_doc_data().is_some()
+                    || (node.is_focussed() && el.text_input_data().is_some())
+            });
+        #[cfg(feature = "custom-widget")]
+        let is_custom_widget = self
+            .custom_widget_scenes
+            .contains_key(&(self.dom.id(), node.id))
+            || element.is_some_and(|el| el.custom_widget_data().is_some());
+        #[cfg(not(feature = "custom-widget"))]
+        let is_custom_widget = false;
+
+        is_backdrop_root
+            || !effects.backdrop_filter.0.is_empty()
+            || has_blend
+            || is_dynamic_media
+            || is_custom_widget
+    }
+
+    fn sc_root_is_ineligible(&self, cx: &ElementCx<'_, '_>) -> bool {
+        use style::properties::generated::longhands::background_attachment::single_value::computed_value::T as BackgroundAttachment;
+
+        let local_name = cx.node.local_name();
+        let has_fixed_bg = cx
+            .style
+            .get_background()
+            .background_attachment
+            .0
+            .contains(&BackgroundAttachment::Fixed);
+        #[cfg(feature = "custom-widget")]
+        let is_custom_widget =
+            cx.custom_widget_scene.is_some() || cx.element.custom_widget_data().is_some();
+        #[cfg(not(feature = "custom-widget"))]
+        let is_custom_widget = false;
+        #[cfg(feature = "scrollbars")]
+        let has_visible_scrollbar = self.dom.scrollbar_opacity(cx.node.id) > 0.0;
+        #[cfg(not(feature = "scrollbars"))]
+        let has_visible_scrollbar = false;
+
+        local_name == "video"
+            || local_name == "canvas"
+            || is_custom_widget
+            || cx.element.sub_doc_data().is_some()
+            || (cx.text_input.is_some() && cx.node.is_focussed())
+            || has_fixed_bg
+            || !cx.style.get_effects().backdrop_filter.0.is_empty()
+            || has_visible_scrollbar
+    }
+
+    fn compute_retained_sc_clips(
+        &self,
+        cx: &ElementCx<'_, '_>,
+        body: &EffectBody<'_>,
+        decomposed: crate::retained::DecomposedTransform,
+    ) -> Option<(Rect, Rect, Rect)> {
+        let layout = cx.node.final_layout();
+        let border_box = Rect::from_origin_size(
+            Point::ORIGIN,
+            Size::new(
+                f64::from(layout.size.width) * self.scale,
+                f64::from(layout.size.height) * self.scale,
+            ),
+        );
+        let mut sc_local_bbox = decomposed
+            .local_transform
+            .transform_rect_bbox(cx.node.scrollable_overflow().union(border_box));
+        if let Some(stacking_context) = cx.node.stacking_context()
+            && !stacking_context.children.is_empty()
+        {
+            let hoisted = stacking_context.hoisted_content_bbox(
+                self.dom.as_ref().tree(),
+                cx.node.id,
+                self.scale,
+            );
+            let hoisted_scaled = Rect::new(
+                f64::from(hoisted.left) * self.scale,
+                f64::from(hoisted.top) * self.scale,
+                f64::from(hoisted.right) * self.scale,
+                f64::from(hoisted.bottom) * self.scale,
+            );
+            let hoisted_local = self
+                .scrolled_transform(cx.node, decomposed.local_transform)
+                .transform_rect_bbox(hoisted_scaled);
+            sc_local_bbox = sc_local_bbox.union(hoisted_local);
+        }
+        if !sc_local_bbox.is_finite() {
+            return None;
+        }
+        let screen_to_local = Vec2::new(
+            self.initial_x - decomposed.replay_offset.x,
+            self.initial_y - decomposed.replay_offset.y,
+        );
+        let current_local_clip = body.child_clip_rect + screen_to_local;
+        let sc_expanded_bbox = sc_local_bbox.inflate(LOCAL_CLIP_MARGIN, LOCAL_CLIP_MARGIN);
+        let required_local_clip = current_local_clip.intersect(sc_expanded_bbox);
+        Some((current_local_clip, sc_expanded_bbox, required_local_clip))
+    }
+
+    fn record_bypass_and_paint(
+        &self,
+        cx: &mut ElementCx<'_, '_>,
+        scene: &mut impl PaintScene,
+        body: &EffectBody<'_>,
+    ) {
+        self.dom
+            .with_retained_scene_cache::<RetainedFragmentCache, _>(
+                RetainedFragmentCache::record_bypass,
+            );
+        self.paint_effect_body(cx, scene, body);
+    }
+
+    fn paint_effect_body_or_retained(
+        &self,
+        cx: &mut ElementCx<'_, '_>,
+        scene: &mut impl PaintScene,
+        body: &EffectBody<'_>,
+        options: &PaintLayerOptions<'_>,
+        has_backdrop: bool,
+    ) {
+        let Some(sc) = cx.node.stacking_context() else {
+            self.paint_effect_body(cx, scene, body);
+            return;
+        };
+        if self.root_element_id == Some(cx.node.id)
+            || cx.node.id == self.dom.root_node().id
+            || self.capture_state.get().is_some()
+            || self.backdrop_stop.is_some()
+            || !scene_supports_retained_fragments(scene)
+        {
+            self.paint_effect_body(cx, scene, body);
+            return;
+        }
+        if self.dom.devtools().show_layout
+            || !self.selection_ranges.is_empty()
+            || self.in_projection.get()
+            || options.is_backdrop_root
+            || options.hidden
+            || has_backdrop
+        {
+            self.record_bypass_and_paint(cx, scene, body);
+            return;
+        }
+        let Some(decomposed) = decompose_retained_transform(cx.transform) else {
+            self.record_bypass_and_paint(cx, scene, body);
+            return;
+        };
+        let Some((current_local_clip, sc_expanded_bbox, required_local_clip)) =
+            self.compute_retained_sc_clips(cx, body, decomposed)
+        else {
+            self.record_bypass_and_paint(cx, scene, body);
+            return;
+        };
+
+        let directwrite = scene_supports_directwrite(scene);
+        let key = RetainedCacheKey {
+            sc_node_id: cx.node.id,
+            paint_epoch: sc.paint_epoch,
+            global_paint_epoch: self.dom.global_paint_epoch(),
+            scale_bits: canonical_f64_bits(self.scale),
+            linear_2x2_bits: decomposed.linear_2x2_bits,
+            fract_phase_bits: decomposed.fract_phase_bits,
+            directwrite,
+        };
+        let lookup = self
+            .dom
+            .with_retained_scene_cache::<RetainedFragmentCache, _>(|cache| {
+                cache.lookup(&key, required_local_clip)
+            });
+        match lookup {
+            CacheLookup::Hit {
+                fragment,
+                layers_used_delta,
+            } if self.layer_manager.can_fit_layers(layers_used_delta) => {
+                self.dom
+                    .with_retained_scene_cache::<RetainedFragmentCache, _>(
+                        RetainedFragmentCache::record_hit,
+                    );
+                self.layer_manager.take(layers_used_delta);
+                submit_retained_fragment(
+                    scene,
+                    &fragment,
+                    Affine::translate(decomposed.replay_offset),
+                );
+            }
+            CacheLookup::Hit { .. } => {
+                self.record_bypass_and_paint(cx, scene, body);
+            }
+            CacheLookup::Ineligible => {
+                self.paint_effect_body(cx, scene, body);
+            }
+            CacheLookup::Miss => {
+                self.record_and_cache_sc_fragment(
+                    cx,
+                    scene,
+                    body,
+                    key,
+                    decomposed,
+                    (current_local_clip, sc_expanded_bbox, required_local_clip),
+                );
+            }
+        }
+    }
+
+    fn record_and_cache_sc_fragment(
+        &self,
+        cx: &mut ElementCx<'_, '_>,
+        scene: &mut impl PaintScene,
+        body: &EffectBody<'_>,
+        key: RetainedCacheKey,
+        decomposed: crate::retained::DecomposedTransform,
+        (current_local_clip, sc_expanded_bbox, required_local_clip): (Rect, Rect, Rect),
+    ) {
+        if self.sc_root_is_ineligible(cx) {
+            self.dom
+                .with_retained_scene_cache::<RetainedFragmentCache, _>(|cache| {
+                    cache.insert_ineligible(key);
+                    cache.record_bypass();
+                });
+            self.paint_effect_body(cx, scene, body);
+            return;
+        }
+        let recorded_local_clip = if sc_expanded_bbox.width() <= MAX_FULL_RECORD_EXTENT
+            && sc_expanded_bbox.height() <= MAX_FULL_RECORD_EXTENT
+        {
+            sc_expanded_bbox.union(required_local_clip)
+        } else {
+            current_local_clip
+                .inflate(SCROLL_BAND_MARGIN, SCROLL_BAND_MARGIN)
+                .intersect(sc_expanded_bbox)
+                .union(required_local_clip)
+        };
+        let local_body = EffectBody {
+            child_clip_rect: recorded_local_clip,
+            ..*body
+        };
+        let saved_transform = cx.transform;
+        let layer_snapshot = self.layer_manager.snapshot();
+        let deferred_base = self.deferred_paints.borrow().len();
+
+        cx.transform = decomposed.local_transform;
+        self.capture_state.set(Some(CaptureState {
+            viewport: recorded_local_clip,
+            poisoned: false,
+        }));
+        let recorded = if key.directwrite {
+            let mut recorder = RetainedRecorder::<true>::new();
+            self.paint_effect_body(cx, &mut recorder, &local_body);
+            recorder.into_scene()
+        } else {
+            let mut recorder = RetainedRecorder::<false>::new();
+            self.paint_effect_body(cx, &mut recorder, &local_body);
+            recorder.into_scene()
+        };
+        cx.transform = saved_transform;
+        let capture = self.capture_state.take();
+
+        let poisoned = capture.is_none_or(|state| state.poisoned);
+        let deferred_escaped = self.deferred_paints.borrow().len() != deferred_base;
+        let layers_used_delta = self
+            .layer_manager
+            .layers_used()
+            .saturating_sub(layer_snapshot.0);
+        let layers_wanted_delta = self
+            .layer_manager
+            .layers_wanted()
+            .saturating_sub(layer_snapshot.1);
+
+        if poisoned || deferred_escaped {
+            self.layer_manager.restore(layer_snapshot);
+            self.deferred_paints.borrow_mut().truncate(deferred_base);
+            self.dom
+                .with_retained_scene_cache::<RetainedFragmentCache, _>(|cache| {
+                    cache.insert_ineligible(key);
+                    cache.record_bypass();
+                });
+            self.paint_effect_body(cx, scene, body);
+            return;
+        }
+        let replay_transform = Affine::translate(decomposed.replay_offset);
+        if layers_used_delta != layers_wanted_delta {
+            replay_scene_ref(&recorded, scene, replay_transform);
+            return;
+        }
+        if recorded.commands.len() < MIN_CACHED_COMMANDS {
+            self.dom
+                .with_retained_scene_cache::<RetainedFragmentCache, _>(|cache| {
+                    cache.insert_ineligible(key);
+                });
+            replay_scene_ref(&recorded, scene, replay_transform);
+            return;
+        }
+        let fragment = Arc::new(RetainedFragment::new(Arc::new(recorded)));
+        self.dom
+            .with_retained_scene_cache::<RetainedFragmentCache, _>(|cache| {
+                cache.insert_ready(
+                    key,
+                    Arc::clone(&fragment),
+                    recorded_local_clip,
+                    layers_used_delta,
+                );
+            });
+        submit_retained_fragment(scene, &fragment, replay_transform);
     }
 
     fn paint_box_decorations(
@@ -1601,6 +1980,7 @@ struct PaintLayerOptions<'a> {
     has_own_transform: bool,
 }
 
+#[derive(Clone, Copy)]
 struct EffectBody<'n> {
     node: &'n Node,
     is_paint_scope: bool,
@@ -1694,6 +2074,7 @@ impl ElementCx<'_, '_> {
         if opacity == 0.0 {
             return;
         }
+        self.context.poison_retained_capture();
 
         // Default thumb palette for the used color scheme; thumbs paint as
         // fill plus a thin contrast stroke so they read over same-colored

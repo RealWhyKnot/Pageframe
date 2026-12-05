@@ -38,6 +38,7 @@ pub fn present_frame(
         node.clear_layout_cache();
         node.insert_damage(ALL_DAMAGE);
     }
+    doc.invalidate_paint_epochs_for_node(node_id);
 }
 
 pub fn clear_frame(doc: &mut BaseDocument, node_id: NodeId) {
@@ -53,4 +54,5 @@ pub fn clear_frame(doc: &mut BaseDocument, node_id: NodeId) {
     element.special_data = SpecialElementData::None;
     node.clear_layout_cache();
     node.insert_damage(ALL_DAMAGE);
+    doc.invalidate_paint_epochs_for_node(node_id);
 }

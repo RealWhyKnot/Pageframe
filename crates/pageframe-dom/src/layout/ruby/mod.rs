@@ -571,7 +571,7 @@ impl LayoutPassState<'_> {
     ) {
         self.node_from_id_mut(taffy_node_id(node_id))
             .layout_data_mut()
-            .ruby_baseline = baseline;
+            .set_ruby_baseline(baseline);
         for (order, placed) in bases.iter().chain(annotations).flatten().enumerate() {
             let child = placed.measured.node;
             let mut layout = Layout::with_order(u32::try_from(order).unwrap_or(u32::MAX));

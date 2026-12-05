@@ -6,6 +6,8 @@ pub mod events;
 pub mod navigation;
 pub mod net;
 pub mod node_id;
+#[cfg(feature = "retained-scene")]
+pub mod scene_fragment;
 pub mod shell;
 
 pub use node_id::NodeId;

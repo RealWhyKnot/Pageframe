@@ -26,7 +26,7 @@ scrollbars = ["pageframe-dom/scrollbars"]
 anyrender = { workspace = true }
 anyrender_vello_cpu = { workspace = true }
 anyrender_svg = { workspace = true, optional = true }
-pageframe-traits = { workspace = true }
+pageframe-traits = { workspace = true, features = ["retained-scene"] }
 pageframe-dom = { workspace = true }
 
 # Servo dependencies

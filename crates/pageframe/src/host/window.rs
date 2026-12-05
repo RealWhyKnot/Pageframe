@@ -31,8 +31,28 @@ pub struct PageframeHost<Window> {
     retry_redraw: Option<(Instant, RetryReason)>,
 }
 
+struct ClearPrewarmOnDrop;
+
+impl Drop for ClearPrewarmOnDrop {
+    fn drop(&mut self) {
+        clear_gpu_prewarm();
+    }
+}
+
+fn prewarm_gpu() {
+    #[cfg(feature = "gpu")]
+    Renderer::prewarm_default();
+}
+
+fn clear_gpu_prewarm() {
+    #[cfg(feature = "gpu")]
+    Renderer::clear_prewarm();
+}
+
 impl<Window: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static> PageframeHost<Window> {
     pub fn new(window: Arc<Window>, config: HostConfig) -> Result<Self, Error> {
+        prewarm_gpu();
+        let _clear_prewarm = ClearPrewarmOnDrop;
         let session = HostSession::new(config)?;
         #[cfg(feature = "gpu")]
         let mut renderer = Renderer::new();

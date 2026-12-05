@@ -13,6 +13,7 @@ use crate::{
 };
 use core::ops::Range;
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use parlance::BidiLevel;
 use parley_engine::shape::{Character, Whitespace};
@@ -210,6 +211,39 @@ pub(crate) struct LayoutItem {
     pub(crate) bidi_level: BidiLevel,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ColdLayoutData {
+    /// The byte offset where each bidi paragraph starts and its base level.
+    pub(crate) paragraph_levels: Vec<(usize, BidiLevel)>,
+    /// Byte offsets of the bidi controls pushed with `TreeBuilder::push_bidi_control`. They
+    /// order the text around them but, like Blink's opaque items, never make a line visible.
+    pub(crate) bidi_controls: Vec<usize>,
+    pub(crate) inline_end_marks: Vec<usize>,
+    pub(crate) zwsp_positions: Vec<(usize, ZwspPosition)>,
+    pub(crate) inline_boxes: Vec<LayoutInlineBox>,
+    /// Position of each aligned subtree rooted at a `vertical-align: top | bottom` style on each line.
+    /// The root aligned subtree of each line doesn't have an entry as its offset is trivially zero.
+    ///
+    /// Each line owns a contiguous slice ([`LineData::aligned_subtree_offsets`]).
+    pub(crate) aligned_subtree_offsets: Vec<AlignedSubtreeOffset>,
+    pub(crate) split_item_ceils: Vec<(usize, parley_engine::ClusterGrowth)>,
+    pub(crate) rtl_item_ends: Vec<(usize, f32)>,
+}
+
+impl ColdLayoutData {
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.paragraph_levels.is_empty()
+            && self.bidi_controls.is_empty()
+            && self.inline_end_marks.is_empty()
+            && self.zwsp_positions.is_empty()
+            && self.inline_boxes.is_empty()
+            && self.aligned_subtree_offsets.is_empty()
+            && self.split_item_ceils.is_empty()
+            && self.rtl_item_ends.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LayoutData<B: Brush> {
     // General settings (directly from the "builder")
@@ -219,36 +253,25 @@ pub(crate) struct LayoutData<B: Brush> {
     pub(crate) quantize: bool,
     /// The `BiDi` base level
     pub(crate) base_level: BidiLevel,
-    /// The byte offset where each bidi paragraph starts and its base level.
-    pub(crate) paragraph_levels: Vec<(usize, BidiLevel)>,
     /// The length of the text in the layout
     pub(crate) text_len: usize,
-    /// Byte offsets of the bidi controls pushed with `TreeBuilder::push_bidi_control`. They
-    /// order the text around them but, like Blink's opaque items, never make a line visible.
-    pub(crate) bidi_controls: Vec<usize>,
-    pub(crate) inline_end_marks: Vec<usize>,
-    pub(crate) zwsp_positions: Vec<(usize, ZwspPosition)>,
 
     // Output of style resolution (input to line breaking)
-    pub(crate) styles: Vec<Style<B>>,
-    pub(crate) style_metrics: Vec<StyleMetrics>,
-    pub(crate) inline_boxes: Vec<LayoutInlineBox>,
+    pub(crate) styles: Box<[Style<B>]>,
+    pub(crate) style_metrics: Box<[StyleMetrics]>,
 
     // Output of shaping (input to line breaking)
     pub(crate) shaped_text: ShapedText,
-    pub(crate) runs: Vec<RunData>,
-    pub(crate) items: Vec<LayoutItem>,
+    pub(crate) runs: Box<[RunData]>,
+    pub(crate) items: Box<[LayoutItem]>,
 
     // Output of line breaking
-    /// The lines in the
-    pub(crate) lines: Vec<LineData>,
+    /// The lines in the layout
+    pub(crate) lines: Box<[LineData]>,
     /// Items within each line
-    pub(crate) line_items: Vec<LineItemData>,
-    /// Position of each aligned subtree rooted at a `vertical-align: top | bottom` style on each line.
-    /// The root aligned subtree of each line doesn't have an entry as its offset is trivially zero.
-    ///
-    /// Each line owns a contiguous slice ([`LineData::aligned_subtree_offsets`]).
-    pub(crate) aligned_subtree_offsets: Vec<AlignedSubtreeOffset>,
+    pub(crate) line_items: Box<[LineItemData]>,
+    /// Cold/rare layout buffers allocated lazily on demand.
+    pub(crate) cold: Option<Box<ColdLayoutData>>,
     /// The width constraint that was used to line break the layout
     pub(crate) layout_max_advance: f32,
     /// The computed width of the layout excluding hanging whitespace
@@ -270,7 +293,6 @@ pub(crate) struct LayoutData<B: Brush> {
     /// Whether a line gets the root strut only once it holds text (the quirks mode line height
     /// rule). Span boxes then also stay off lines where they hold no text.
     pub(crate) strut_needs_text: bool,
-    pub(crate) split_item_ceils: Vec<(usize, parley_engine::ClusterGrowth)>,
 }
 
 impl<B: Brush> Default for LayoutData<B> {
@@ -279,30 +301,24 @@ impl<B: Brush> Default for LayoutData<B> {
             scale: 1.,
             quantize: true,
             base_level: BidiLevel::new(0),
-            paragraph_levels: Vec::new(),
             text_len: 0,
-            bidi_controls: Vec::new(),
-            inline_end_marks: Vec::new(),
-            zwsp_positions: Vec::new(),
             width: 0.,
             full_width: 0.,
             height: 0.,
-            styles: Vec::new(),
-            style_metrics: Vec::new(),
-            inline_boxes: Vec::new(),
+            styles: Box::default(),
+            style_metrics: Box::default(),
             shaped_text: ShapedText::new(),
-            runs: Vec::new(),
-            items: Vec::new(),
-            lines: Vec::new(),
-            line_items: Vec::new(),
-            aligned_subtree_offsets: Vec::new(),
+            runs: Box::default(),
+            items: Box::default(),
+            lines: Box::default(),
+            line_items: Box::default(),
+            cold: None,
             alignment: None,
             layout_max_advance: 0.0,
             indent_amount: 0.0,
             indent_options: IndentOptions::default(),
             empty_boxes_open_lines: false,
             strut_needs_text: false,
-            split_item_ceils: Vec::new(),
         }
     }
 }
@@ -329,23 +345,99 @@ pub(crate) enum ZwspPosition {
 }
 
 impl<B: Brush> LayoutData<B> {
+    #[inline]
+    pub(crate) fn cold_mut(&mut self) -> &mut ColdLayoutData {
+        self.cold.get_or_insert_default()
+    }
+
+    #[inline]
+    pub(crate) fn prune_cold_if_empty(&mut self) {
+        if self.cold.as_deref().is_some_and(ColdLayoutData::is_empty) {
+            self.cold = None;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn paragraph_levels(&self) -> &[(usize, BidiLevel)] {
+        self.cold
+            .as_deref()
+            .map_or(&[], |cold| cold.paragraph_levels.as_slice())
+    }
+
+    #[inline]
+    pub(crate) fn bidi_controls(&self) -> &[usize] {
+        self.cold
+            .as_deref()
+            .map_or(&[], |cold| cold.bidi_controls.as_slice())
+    }
+
+    #[inline]
+    pub(crate) fn inline_end_marks(&self) -> &[usize] {
+        self.cold
+            .as_deref()
+            .map_or(&[], |cold| cold.inline_end_marks.as_slice())
+    }
+
+    #[inline]
+    pub(crate) fn zwsp_positions(&self) -> &[(usize, ZwspPosition)] {
+        self.cold
+            .as_deref()
+            .map_or(&[], |cold| cold.zwsp_positions.as_slice())
+    }
+
+    #[inline]
+    pub(crate) fn inline_boxes(&self) -> &[LayoutInlineBox] {
+        self.cold
+            .as_deref()
+            .map_or(&[], |cold| cold.inline_boxes.as_slice())
+    }
+
+    #[inline]
+    pub(crate) fn inline_boxes_mut(&mut self) -> &mut [LayoutInlineBox] {
+        self.cold
+            .as_deref_mut()
+            .map_or(&mut [], |cold| cold.inline_boxes.as_mut_slice())
+    }
+
+    #[inline]
+    pub(crate) fn aligned_subtree_offsets(&self) -> &[AlignedSubtreeOffset] {
+        self.cold
+            .as_deref()
+            .map_or(&[], |cold| cold.aligned_subtree_offsets.as_slice())
+    }
+
+    #[inline]
+    pub(crate) fn split_item_ceils(&self) -> &[(usize, parley_engine::ClusterGrowth)] {
+        self.cold
+            .as_deref()
+            .map_or(&[], |cold| cold.split_item_ceils.as_slice())
+    }
+
+    #[inline]
+    pub(crate) fn rtl_item_ends(&self) -> &[(usize, f32)] {
+        self.cold
+            .as_deref()
+            .map_or(&[], |cold| cold.rtl_item_ends.as_slice())
+    }
+
     pub(crate) fn is_inline_end_mark(&self, characters: &[Character]) -> bool {
-        (!self.inline_end_marks.is_empty() || !self.bidi_controls.is_empty())
+        (!self.inline_end_marks().is_empty() || !self.bidi_controls().is_empty())
             && characters.iter().all(|character| {
                 self.is_inline_end_mark_at(character.text_byte_range().start)
             })
     }
 
     pub(crate) fn is_inline_end_mark_at(&self, offset: usize) -> bool {
-        self.inline_end_marks.binary_search(&offset).is_ok()
-            || self.bidi_controls.binary_search(&offset).is_ok()
+        self.inline_end_marks().binary_search(&offset).is_ok()
+            || self.bidi_controls().binary_search(&offset).is_ok()
     }
 
     fn zwsp_position(&self, offset: usize) -> Option<ZwspPosition> {
-        self.zwsp_positions
+        let positions = self.zwsp_positions();
+        positions
             .binary_search_by_key(&offset, |&(offset, _)| offset)
             .ok()
-            .map(|index| self.zwsp_positions[index].1)
+            .map(|index| positions[index].1)
     }
 
     pub(crate) fn is_author_zwsp(&self, character: &Character) -> bool {
@@ -364,11 +456,7 @@ impl<B: Brush> LayoutData<B> {
         self.scale = 1.;
         self.quantize = true;
         self.base_level = BidiLevel::new(0);
-        self.paragraph_levels.clear();
         self.text_len = 0;
-        self.bidi_controls.clear();
-        self.inline_end_marks.clear();
-        self.zwsp_positions.clear();
         self.width = 0.;
         self.full_width = 0.;
         self.height = 0.;
@@ -377,47 +465,37 @@ impl<B: Brush> LayoutData<B> {
         self.indent_options = IndentOptions::default();
         self.empty_boxes_open_lines = false;
         self.strut_needs_text = false;
-        self.split_item_ceils.clear();
-        self.styles.clear();
-        self.style_metrics.clear();
-        self.inline_boxes.clear();
+        self.styles = Box::default();
+        self.style_metrics = Box::default();
         self.shaped_text.clear();
-        self.runs.clear();
-        self.items.clear();
-        self.lines.clear();
-        self.line_items.clear();
-        self.aligned_subtree_offsets.clear();
+        self.runs = Box::default();
+        self.items = Box::default();
+        self.lines = Box::default();
+        self.line_items = Box::default();
+        self.cold = None;
         self.alignment = None;
     }
 
     /// The base level of the bidi paragraph holding the text at byte `index`.
     pub(crate) fn paragraph_level_at(&self, index: usize) -> BidiLevel {
-        paragraph_level_at(&self.paragraph_levels, self.base_level, index)
+        paragraph_level_at(self.paragraph_levels(), self.base_level, index)
     }
 
     pub(crate) fn matches_paragraph_level(&self, level: BidiLevel, text_start: usize) -> bool {
         level == self.paragraph_level_at(text_start)
     }
 
-    /// Push an inline box to the list of items
-    pub(crate) fn push_inline_box(&mut self, index: usize, bidi_level: BidiLevel) {
-        self.items.push(LayoutItem {
-            kind: LayoutItemKind::InlineBox,
-            index,
-            bidi_level,
-        });
-    }
     /// Processes a shaped run into [`RunData`] and a [`LayoutItem`].
     ///
     /// `char_styles` are the style indices of the text's characters.
     #[expect(clippy::cast_possible_truncation, reason = "deferred")]
-    pub(crate) fn process_shaped_run(
-        &mut self,
+    pub(crate) fn build_run_data(
+        &self,
         shaped_run_idx: usize,
         run_style: &ResolvedStyle<B>,
         spacing: Spacing,
         char_styles: &[u16],
-    ) {
+    ) -> (RunData, BidiLevel) {
         let shaped_run = &self.shaped_text.runs()[shaped_run_idx];
         debug_assert!(
             !shaped_run.shaped_clusters_range.is_empty(),
@@ -490,12 +568,7 @@ impl<B: Brush> LayoutData<B> {
             inline_edge: run_style.inline_edge,
         };
 
-        self.runs.push(run);
-        self.items.push(LayoutItem {
-            kind: LayoutItemKind::TextRun,
-            index: self.runs.len() - 1,
-            bidi_level: shaped_run.bidi_level,
-        });
+        (run, shaped_run.bidi_level)
     }
 
     /// Calculates the min- and max-content widths of the layout.
@@ -723,7 +796,7 @@ impl ContentWidthsMeasurer {
     #[inline(always)]
     fn measure<B: Brush>(mut self, layout_data: &LayoutData<B>) -> ContentWidths {
         self.line_growth = layout_data
-            .split_item_ceils
+            .split_item_ceils()
             .iter()
             .map(|(_, growth)| (growth.cluster(), growth.extra()))
             .collect();
@@ -764,11 +837,12 @@ impl ContentWidthsMeasurer {
                     }
                 }
                 LayoutItemKind::InlineBox => {
-                    let inline_box = &layout_data.inline_boxes[item.index].inline_box;
+                    let inline_boxes = layout_data.inline_boxes();
+                    let inline_box = &inline_boxes[item.index].inline_box;
                     if inline_box.kind == InlineBoxKind::InFlow {
                         let next = items.as_slice().iter().find(|next| {
                             next.kind == LayoutItemKind::TextRun
-                                || layout_data.inline_boxes[next.index].inline_box.kind
+                                || inline_boxes[next.index].inline_box.kind
                                     == InlineBoxKind::InFlow
                         });
                         // A forced break right after a box suppresses the box's soft wrap

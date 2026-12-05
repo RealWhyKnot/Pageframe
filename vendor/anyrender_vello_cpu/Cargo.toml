@@ -24,6 +24,7 @@ anyrender_directwrite = { path = "../../crates/anyrender_directwrite" }
 bytemuck = { version = "1", features = ["extern_crate_alloc"] }
 color = { version = "0.3", features = ["bytemuck"] }
 debug_timer = { path = "../../crates/debug_timer" }
+pageframe-traits = { path = "../../crates/pageframe-traits", features = ["retained-scene"] }
 kurbo = "0.13.1"
 peniko = "0.6"
 glifo = { version = "0.4" }

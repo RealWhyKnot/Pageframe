@@ -127,8 +127,8 @@ web-sys = "0.3.98"
 web-time = "1"
 
 # JavaScript engine (Boa)
-boa_engine = "0.22"
-boa_runtime = "0.22"
+boa_engine = { version = "0.22", default-features = false, features = ["float16", "xsum"] }
+boa_runtime = { version = "0.22", default-features = false, features = ["fetch", "url"] }
 boa_gc = "0.22"
 
 # Other dependencies
@@ -252,6 +252,8 @@ vello_common = { git = "https://github.com/DioxusLabs/vello", rev = "be500db2b3a
 vello_cpu = { git = "https://github.com/DioxusLabs/vello", rev = "be500db2b3a9cb3613de0e2c43f9358635c1f309" }
 parley_engine = { path = "./vendor/parley_engine" }
 parley = { path = "./vendor/parley" }
+vello = { path = "./vendor/vello" }
+vello_encoding = { path = "./vendor/vello_encoding" }
 
 [patch."https://github.com/DioxusLabs/anyrender"]
 anyrender_vello = { path = "./vendor/anyrender_vello" }

@@ -28,6 +28,20 @@ impl TextBrush {
 }
 
 #[derive(Clone, Default)]
+struct TextLayoutRare {
+    span_hoisted: Vec<taffy::NodeId>,
+    line_budget: Option<LineBudget>,
+    bidi_controls: Vec<usize>,
+}
+
+impl TextLayoutRare {
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.span_hoisted.is_empty() && self.line_budget.is_none() && self.bidi_controls.is_empty()
+    }
+}
+
+#[derive(Clone, Default)]
 pub struct TextLayout {
     pub text: String,
     pub content_widths: Option<ContentWidths>,
@@ -39,17 +53,15 @@ pub struct TextLayout {
     /// containing block (as `SPAN_*_CB` flags). The inline root claims those boxes in its place.
     /// Set by each `RunMode::PerformLayout` run of inline layout.
     pub span_cb_flags: stylo_taffy::StyleFlags,
-    pub span_hoisted: Vec<taffy::NodeId>,
     pub last_baseline: Option<f32>,
     /// Offset (in physical CSS px) of the unrounded content box origin from the rounded one in
     /// `final_layout`. Paint draws text from the unrounded origin so that it keeps its sub-pixel
     /// position while box edges stay snapped. Set by the `writing-mode` layout pass; zero otherwise.
     pub content_box_subpixel_offset: taffy::Point<f32>,
-    pub line_budget: Option<LineBudget>,
     pub percent_basis: f32,
     pub has_percent_edges: bool,
     pub has_clone_spans: bool,
-    pub bidi_controls: Vec<usize>,
+    rare: Option<Box<TextLayoutRare>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,10 +76,77 @@ impl TextLayout {
         TextLayout::default()
     }
 
+    #[inline]
+    fn prune_rare_if_empty(&mut self) {
+        if self.rare.as_deref().is_some_and(TextLayoutRare::is_empty) {
+            self.rare = None;
+        }
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn span_hoisted(&self) -> &[taffy::NodeId] {
+        self.rare
+            .as_deref()
+            .map_or(&[], |rare| rare.span_hoisted.as_slice())
+    }
+
+    #[inline]
+    pub fn set_span_hoisted(&mut self, hoisted: Vec<taffy::NodeId>) {
+        if hoisted.is_empty() {
+            if let Some(rare) = self.rare.as_deref_mut() {
+                rare.span_hoisted.clear();
+            }
+            self.prune_rare_if_empty();
+            return;
+        }
+        self.rare.get_or_insert_default().span_hoisted = hoisted;
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn line_budget(&self) -> Option<LineBudget> {
+        self.rare.as_deref().and_then(|rare| rare.line_budget)
+    }
+
+    #[inline]
+    pub fn set_line_budget(&mut self, budget: Option<LineBudget>) {
+        if budget.is_none() {
+            if let Some(rare) = self.rare.as_deref_mut() {
+                rare.line_budget = None;
+            }
+            self.prune_rare_if_empty();
+            return;
+        }
+        self.rare.get_or_insert_default().line_budget = budget;
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn bidi_controls(&self) -> &[usize] {
+        self.rare
+            .as_deref()
+            .map_or(&[], |rare| rare.bidi_controls.as_slice())
+    }
+
+    #[inline]
+    pub fn set_bidi_controls(&mut self, controls: &[usize]) {
+        if controls.is_empty() {
+            if let Some(rare) = self.rare.as_deref_mut() {
+                rare.bidi_controls.clear();
+            }
+            self.prune_rare_if_empty();
+            return;
+        }
+        let stored = &mut self.rare.get_or_insert_default().bidi_controls;
+        stored.clear();
+        stored.extend_from_slice(controls);
+    }
+
     #[must_use]
     pub fn is_generated_char(&self, offset: usize, ch: char) -> bool {
         if crate::util::is_bidi_control(ch) {
-            self.bidi_controls.binary_search(&offset).is_ok()
+            self.bidi_controls().binary_search(&offset).is_ok()
         } else {
             crate::util::is_inline_spacer(ch)
         }
@@ -75,7 +154,7 @@ impl TextLayout {
 
     pub fn has_text(&self) -> bool {
         let injected: usize = self
-            .bidi_controls
+            .bidi_controls()
             .iter()
             .filter_map(|&offset| self.text.get(offset..)?.chars().next())
             .map(char::len_utf8)

@@ -23,7 +23,7 @@ use style::{
 };
 use style_dom::ElementState;
 use style_traits::ParsingMode;
-use taffy::{Cache, prelude::Layout};
+use taffy::prelude::Layout;
 use thin_vec::ThinVec;
 use url::Url;
 
@@ -32,6 +32,7 @@ use super::stylo_data::StyloData;
 use super::svg::SvgImageData;
 use super::{Attribute, Attributes};
 use crate::Document;
+use crate::layout::cache::CompactLayoutCache;
 use crate::layout::paint_tree::{HoistedPaintChild, StackingContext};
 use crate::layout::table::TableContext;
 use crate::node::{TextBrush, TextInputData, TextLayout};
@@ -189,6 +190,30 @@ pub struct ElementData {
     pub rare: Option<Box<ElementRareData>>,
 }
 
+static ZERO_SCROLL_OFFSET: crate::Point<f64> = crate::Point::ZERO;
+
+/// Cold/rare per-node layout fields stored lazily behind `Option<Box<LayoutColdData>>`.
+#[derive(Debug, Clone)]
+pub struct LayoutColdData {
+    pub scroll_offset: crate::Point<f64>,
+    pub columns: Option<Box<crate::layout::multicol::ColumnLayout>>,
+    pub ruby_baseline: Option<f32>,
+    pub annotation: crate::layout::ruby::space::AnnotationSpace,
+    pub inline_hit_reach: f32,
+}
+
+impl Default for LayoutColdData {
+    fn default() -> Self {
+        Self {
+            scroll_offset: crate::Point::ZERO,
+            columns: None,
+            ruby_baseline: None,
+            annotation: crate::layout::ruby::space::AnnotationSpace::ZERO,
+            inline_hit_reach: 0.0,
+        }
+    }
+}
+
 /// Taffy layout output state (cache, layouts, scroll offset and overflow).
 ///
 /// Lazily boxed on [`ElementData`] / [`DocumentData`]: inline-level elements
@@ -196,16 +221,12 @@ pub struct ElementData {
 /// nodes on text-heavy pages never allocate one.
 #[derive(Debug, Clone)]
 pub struct LayoutData {
-    pub cache: Cache,
+    pub cache: CompactLayoutCache,
     pub unrounded_layout: Layout,
     pub final_layout: Layout,
-    pub scroll_offset: crate::Point<f64>,
     pub scrollable_overflow: KurboRect,
-    pub inline_hit_reach: f32,
-    pub columns: Option<Box<crate::layout::multicol::ColumnLayout>>,
     pub unsnapped: UnsnappedBox,
-    pub ruby_baseline: Option<f32>,
-    pub annotation: crate::layout::ruby::space::AnnotationSpace,
+    pub cold: Option<Box<LayoutColdData>>,
     /// The writing mode this node's layout algorithm ran in (the root takes it from `<body>`),
     /// recorded by the layout pass for CSSOM geometry lookups.
     #[cfg(feature = "writing-mode")]
@@ -216,19 +237,113 @@ impl LayoutData {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            cache: Cache::new(),
+            cache: CompactLayoutCache::new(),
             unrounded_layout: Layout::new(),
             final_layout: Layout::new(),
-            scroll_offset: crate::Point::ZERO,
             scrollable_overflow: KurboRect::ZERO,
-            inline_hit_reach: 0.0,
-            columns: None,
             unsnapped: UnsnappedBox::ZERO,
-            ruby_baseline: None,
-            annotation: crate::layout::ruby::space::AnnotationSpace::ZERO,
+            cold: None,
             #[cfg(feature = "writing-mode")]
             writing_mode: stylo_taffy::WritingMode::empty(),
         }
+    }
+
+    #[inline]
+    pub fn cold_mut(&mut self) -> &mut LayoutColdData {
+        self.cold.get_or_insert_default()
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn scroll_offset(&self) -> &crate::Point<f64> {
+        self.cold
+            .as_deref()
+            .map_or(&ZERO_SCROLL_OFFSET, |cold| &cold.scroll_offset)
+    }
+
+    #[inline]
+    pub fn scroll_offset_mut(&mut self) -> &mut crate::Point<f64> {
+        &mut self.cold_mut().scroll_offset
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn columns(&self) -> Option<&crate::layout::multicol::ColumnLayout> {
+        self.cold.as_deref()?.columns.as_deref()
+    }
+
+    #[inline]
+    pub fn set_columns(&mut self, columns: Option<Box<crate::layout::multicol::ColumnLayout>>) {
+        if columns.is_none() && self.cold.is_none() {
+            return;
+        }
+        self.cold_mut().columns = columns;
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn ruby_baseline(&self) -> Option<f32> {
+        self.cold.as_deref().and_then(|cold| cold.ruby_baseline)
+    }
+
+    #[inline]
+    pub fn set_ruby_baseline(&mut self, baseline: Option<f32>) {
+        if baseline.is_none() && self.cold.is_none() {
+            return;
+        }
+        self.cold_mut().ruby_baseline = baseline;
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn annotation(&self) -> crate::layout::ruby::space::AnnotationSpace {
+        self.cold
+            .as_deref()
+            .map_or(crate::layout::ruby::space::AnnotationSpace::ZERO, |cold| {
+                cold.annotation
+            })
+    }
+
+    #[inline]
+    pub fn set_annotation_extent(&mut self, rise: f32, under: f32) {
+        if rise == 0.0 && under == 0.0 && self.cold.is_none() {
+            return;
+        }
+        let annotation = &mut self.cold_mut().annotation;
+        annotation.rise = rise;
+        annotation.under = under;
+    }
+
+    #[inline]
+    pub fn set_annotation_borrow(&mut self, borrow: f32) {
+        if borrow == 0.0 && self.cold.is_none() {
+            return;
+        }
+        self.cold_mut().annotation.borrow = borrow;
+    }
+
+    #[inline]
+    pub fn set_annotation_block_end(&mut self, block_end: f32) {
+        if block_end == 0.0 && self.cold.is_none() {
+            return;
+        }
+        self.cold_mut().annotation.block_end = block_end;
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn inline_hit_reach(&self) -> f32 {
+        self.cold
+            .as_deref()
+            .map_or(0.0, |cold| cold.inline_hit_reach)
+    }
+
+    #[inline]
+    pub fn set_inline_hit_reach(&mut self, reach: f32) {
+        if reach == 0.0 && self.cold.is_none() {
+            return;
+        }
+        self.cold_mut().inline_hit_reach = reach;
     }
 }
 

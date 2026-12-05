@@ -707,3 +707,476 @@ fn positioned_descendant_of_static_box_paints_above_earlier_positioned_sibling()
         assert_eq!(hit(&doc, 22.0, 25.0), before, "{incremental}");
     }
 }
+
+fn render_rgba(doc: &mut HtmlDocument, scale: f64, width: u32, height: u32) -> Vec<u8> {
+    anyrender::render_to_buffer::<anyrender_vello_cpu::VelloCpuImageRenderer, _>(
+        |scene| pageframe_paint::paint_scene(scene, doc.as_mut(), scale, width, height, 0, 0),
+        width,
+        height,
+    )
+}
+
+fn pixel_rgb(buffer: &[u8], width: usize, pos_x: usize, pos_y: usize) -> [u8; 3] {
+    let offset = (pos_y * width + pos_x) * 4;
+    [buffer[offset], buffer[offset + 1], buffer[offset + 2]]
+}
+
+fn style_qname() -> markup5ever::QualName {
+    markup5ever::QualName::new(None, markup5ever::ns!(), markup5ever::local_name!("style"))
+}
+
+fn sc_paint_epoch(doc: &HtmlDocument, selector: &str) -> u64 {
+    let node_id = id(doc, selector);
+    doc.get_node(node_id)
+        .expect("node exists")
+        .stacking_context()
+        .expect("stacking context exists")
+        .paint_epoch
+}
+
+const RETAINED_CARD: &str = r#"<html><head><style>
+    body { margin: 0; height: 800px; background: white; }
+    #card {
+        position: relative;
+        z-index: 1;
+        margin-top: 20px;
+        margin-left: 16px;
+        width: 160px;
+        height: 120px;
+        background: rgb(240, 240, 240);
+        border: 2px solid rgb(30, 30, 30);
+    }
+    #bar1 { height: 20px; background: rgb(200, 40, 40); }
+    #bar2 { height: 20px; background: rgb(40, 140, 220); }
+    #bar3 { height: 20px; background: rgb(60, 180, 90); }
+    #label { font-size: 14px; color: rgb(20, 20, 20); }
+</style></head><body>
+    <div id="card">
+        <div id="bar1"></div>
+        <div id="bar2"></div>
+        <div id="bar3"></div>
+        <div id="label">Hello</div>
+    </div>
+</body></html>"#;
+
+#[test]
+fn retained_sc_hits_cache_with_bit_identical_pixels_across_frames_and_viewport_scroll() {
+    let mut doc = make_doc(RETAINED_CARD, true);
+    let frame1 = render_rgba(&mut doc, 1.0, 240, 200);
+    let stats1 = pageframe_paint::retained_scene_cache_stats(doc.as_ref());
+    assert_eq!(stats1.hits, 0);
+    assert!(stats1.misses >= 1);
+    assert!(stats1.entries >= 1);
+
+    let frame2 = render_rgba(&mut doc, 1.0, 240, 200);
+    let stats2 = pageframe_paint::retained_scene_cache_stats(doc.as_ref());
+    assert_eq!(stats2.hits, 1);
+    assert_eq!(stats2.misses, stats1.misses);
+    assert_eq!(frame1, frame2, "cached replay must be bit-identical");
+
+    doc.set_viewport_scroll(pageframe_dom::Point { x: 0.0, y: 12.0 });
+    let frame_scrolled_cached = render_rgba(&mut doc, 1.0, 240, 200);
+    let stats3 = pageframe_paint::retained_scene_cache_stats(doc.as_ref());
+    assert_eq!(
+        stats3.hits, 2,
+        "integer viewport scroll should reuse cached SC fragment"
+    );
+    assert_eq!(stats3.misses, stats2.misses);
+
+    doc.clear_retained_scene_cache();
+    let frame_scrolled_fresh = render_rgba(&mut doc, 1.0, 240, 200);
+    assert_eq!(
+        frame_scrolled_cached, frame_scrolled_fresh,
+        "scrolled cached replay must match fresh paint bit-for-bit"
+    );
+}
+
+#[test]
+fn retained_sc_invalidates_on_descendant_style_and_text_change() {
+    let mut doc = make_doc(RETAINED_CARD, true);
+    let _ = render_rgba(&mut doc, 1.0, 240, 200);
+    let frame_red = render_rgba(&mut doc, 1.0, 240, 200);
+    assert_eq!(pixel_rgb(&frame_red, 240, 30, 30), [200, 40, 40]);
+    let epoch_before = sc_paint_epoch(&doc, "#card");
+
+    let bar1 = id(&doc, "#bar1");
+    doc.mutate().set_attribute(
+        bar1,
+        style_qname(),
+        "height: 20px; background: rgb(10, 200, 50);",
+    );
+    doc.resolve(0.0);
+    let epoch_after_style = sc_paint_epoch(&doc, "#card");
+    assert_ne!(epoch_before, epoch_after_style);
+
+    let misses_before = pageframe_paint::retained_scene_cache_stats(doc.as_ref()).misses;
+    let frame_green = render_rgba(&mut doc, 1.0, 240, 200);
+    let stats_after_style = pageframe_paint::retained_scene_cache_stats(doc.as_ref());
+    assert_eq!(stats_after_style.misses, misses_before + 1);
+    assert_eq!(pixel_rgb(&frame_green, 240, 30, 30), [10, 200, 50]);
+
+    let label = id(&doc, "#label");
+    let text_node = doc
+        .get_node(label)
+        .expect("#label exists")
+        .children
+        .first()
+        .copied()
+        .expect("label text node");
+    doc.mutate().set_node_text(text_node, "Updated text!");
+    doc.resolve(0.0);
+    let epoch_after_text = sc_paint_epoch(&doc, "#card");
+    assert_ne!(epoch_after_style, epoch_after_text);
+
+    let frame_text = render_rgba(&mut doc, 1.0, 240, 200);
+    assert_ne!(
+        frame_green, frame_text,
+        "text mutation must invalidate retained SC fragment"
+    );
+    let hits_before = pageframe_paint::retained_scene_cache_stats(doc.as_ref()).hits;
+    let frame_text_cached = render_rgba(&mut doc, 1.0, 240, 200);
+    assert_eq!(
+        pageframe_paint::retained_scene_cache_stats(doc.as_ref()).hits,
+        hits_before + 1
+    );
+    assert_eq!(frame_text, frame_text_cached);
+}
+
+const RETAINED_INNER_SCROLL: &str = r#"<html><head><style>
+    body { margin: 0; background: white; }
+    #card {
+        position: relative;
+        z-index: 1;
+        width: 120px;
+        height: 120px;
+        background: rgb(230, 230, 230);
+        border: 2px solid black;
+    }
+    #scroller { overflow: auto; width: 100px; height: 40px; }
+    #top-band { height: 40px; background: rgb(220, 30, 30); }
+    #bot-band { height: 40px; background: rgb(30, 60, 220); }
+    #foot1 { height: 10px; background: rgb(100, 100, 100); }
+    #foot2 { height: 10px; background: rgb(150, 150, 150); }
+</style></head><body>
+    <div id="card">
+        <div id="scroller">
+            <div id="top-band"></div>
+            <div id="bot-band"></div>
+        </div>
+        <div id="foot1"></div>
+        <div id="foot2"></div>
+    </div>
+</body></html>"#;
+
+#[test]
+fn retained_sc_invalidates_on_element_scroll_inside_sc() {
+    let mut doc = make_doc(RETAINED_INNER_SCROLL, true);
+    let _ = render_rgba(&mut doc, 1.0, 160, 160);
+    let frame_top = render_rgba(&mut doc, 1.0, 160, 160);
+    assert_eq!(pixel_rgb(&frame_top, 160, 20, 20), [220, 30, 30]);
+    let epoch_before = sc_paint_epoch(&doc, "#card");
+
+    let scroller = id(&doc, "#scroller");
+    doc.scroll_node_by(scroller, 0.0, -40.0, |_| {});
+    assert_ne!(
+        epoch_before,
+        sc_paint_epoch(&doc, "#card"),
+        "element scroll must bump enclosing SC paint_epoch immediately"
+    );
+
+    let frame_scrolled = render_rgba(&mut doc, 1.0, 160, 160);
+    assert_eq!(pixel_rgb(&frame_scrolled, 160, 20, 20), [30, 60, 220]);
+}
+
+const RETAINED_IMG_AND_CANVAS: &str = r#"<html><head><style>
+    body { margin: 0; background: white; }
+    #img-card {
+        position: relative;
+        z-index: 1;
+        width: 100px;
+        height: 100px;
+        background: rgb(240, 240, 240);
+        border: 1px solid black;
+    }
+    #img-bar1 { height: 10px; background: rgb(100, 50, 50); }
+    #img-bar2 { height: 10px; background: rgb(50, 100, 50); }
+    #img-bar3 { height: 10px; background: rgb(50, 50, 100); }
+    #pic { display: block; width: 40px; height: 40px; }
+    #canvas-card {
+        position: relative;
+        z-index: 2;
+        width: 100px;
+        height: 80px;
+        background: rgb(220, 220, 220);
+        border: 1px solid black;
+    }
+    #cnv-bar1 { height: 10px; background: rgb(80, 80, 80); }
+    #cnv-bar2 { height: 10px; background: rgb(120, 120, 120); }
+    #cnv { display: block; width: 40px; height: 40px; }
+</style></head><body>
+    <div id="img-card">
+        <div id="img-bar1"></div>
+        <div id="img-bar2"></div>
+        <div id="img-bar3"></div>
+        <img id="pic" src="https://example.com/pic.png">
+    </div>
+    <div id="canvas-card">
+        <div id="cnv-bar1"></div>
+        <div id="cnv-bar2"></div>
+        <canvas id="cnv" width="40" height="40"></canvas>
+    </div>
+</body></html>"#;
+
+#[test]
+fn retained_sc_invalidates_on_canvas_present_and_async_img_load() {
+    let mut doc = make_doc(RETAINED_IMG_AND_CANVAS, true);
+    let _ = render_rgba(&mut doc, 1.0, 140, 220);
+    let _ = render_rgba(&mut doc, 1.0, 140, 220);
+    assert!(
+        pageframe_paint::retained_scene_cache_stats(doc.as_ref()).hits >= 1,
+        "img-card should hit cache before image loads"
+    );
+
+    let img_epoch_before = sc_paint_epoch(&doc, "#img-card");
+    let green_rgba: Vec<u8> = std::iter::repeat_n([20u8, 210, 40, 255], 40 * 40)
+        .flatten()
+        .collect();
+    doc.load_resource(pageframe_dom::net::ResourceLoadResponse {
+        request_id: 0,
+        node_id: None,
+        resolved_url: Some("https://example.com/pic.png".to_string()),
+        result: Ok(pageframe_dom::net::Resource::Image(
+            pageframe_dom::util::ImageType::Image,
+            40,
+            40,
+            Arc::new(green_rgba),
+        )),
+    });
+    doc.resolve(0.0);
+    assert_ne!(img_epoch_before, sc_paint_epoch(&doc, "#img-card"));
+
+    let frame_img = render_rgba(&mut doc, 1.0, 140, 220);
+    assert_eq!(pixel_rgb(&frame_img, 140, 20, 50), [20, 210, 40]);
+
+    let canvas_id = id(&doc, "#cnv");
+    let canvas_epoch_0 = sc_paint_epoch(&doc, "#canvas-card");
+    let mut canvas = pageframe_dom::canvas::Canvas2D::new(40, 40);
+    canvas.state_mut().fill = pageframe_dom::canvas::Paint::Color(pageframe_dom::canvas::Rgba {
+        r: 1.0,
+        g: 0.0,
+        b: 0.0,
+        a: 1.0,
+    });
+    canvas.fill_rect(0.0, 0.0, 40.0, 40.0);
+    pageframe_dom::canvas::present(doc.as_mut(), canvas_id, &canvas);
+    let canvas_epoch_1 = sc_paint_epoch(&doc, "#canvas-card");
+    assert_ne!(canvas_epoch_0, canvas_epoch_1);
+    let frame_red = render_rgba(&mut doc, 1.0, 140, 220);
+    assert_eq!(pixel_rgb(&frame_red, 140, 20, 145), [255, 0, 0]);
+
+    canvas.state_mut().fill = pageframe_dom::canvas::Paint::Color(pageframe_dom::canvas::Rgba {
+        r: 0.0,
+        g: 0.0,
+        b: 1.0,
+        a: 1.0,
+    });
+    canvas.fill_rect(0.0, 0.0, 40.0, 40.0);
+    pageframe_dom::canvas::present(doc.as_mut(), canvas_id, &canvas);
+    assert_ne!(canvas_epoch_1, sc_paint_epoch(&doc, "#canvas-card"));
+    let frame_blue = render_rgba(&mut doc, 1.0, 140, 220);
+    assert_eq!(pixel_rgb(&frame_blue, 140, 20, 145), [0, 0, 255]);
+}
+
+#[test]
+fn retained_sc_invalidates_on_scale_and_subpixel_phase_change() {
+    let mut doc = make_doc(RETAINED_CARD, true);
+    let _ = render_rgba(&mut doc, 1.0, 240, 200);
+    let _ = render_rgba(&mut doc, 1.0, 240, 200);
+    let stats_scale1 = pageframe_paint::retained_scene_cache_stats(doc.as_ref());
+    assert_eq!(stats_scale1.hits, 1);
+
+    let _ = render_rgba(&mut doc, 2.0, 480, 400);
+    let stats_scale2_miss = pageframe_paint::retained_scene_cache_stats(doc.as_ref());
+    assert_eq!(stats_scale2_miss.misses, stats_scale1.misses + 1);
+    let _ = render_rgba(&mut doc, 2.0, 480, 400);
+    let stats_scale2_hit = pageframe_paint::retained_scene_cache_stats(doc.as_ref());
+    assert_eq!(stats_scale2_hit.hits, stats_scale2_miss.hits + 1);
+
+    let _ = render_rgba(&mut doc, 1.0, 240, 200);
+    let misses_at_zero = pageframe_paint::retained_scene_cache_stats(doc.as_ref()).misses;
+    doc.set_viewport_scroll(pageframe_dom::Point { x: 0.0, y: 0.5 });
+    let _ = render_rgba(&mut doc, 1.0, 240, 200);
+    let stats_half = pageframe_paint::retained_scene_cache_stats(doc.as_ref());
+    assert_eq!(
+        stats_half.misses,
+        misses_at_zero + 1,
+        "subpixel phase shift 0.0 -> 0.5 must miss cache"
+    );
+
+    doc.set_viewport_scroll(pageframe_dom::Point { x: 0.0, y: 1.5 });
+    let _ = render_rgba(&mut doc, 1.0, 240, 200);
+    let stats_one_half = pageframe_paint::retained_scene_cache_stats(doc.as_ref());
+    assert_eq!(
+        stats_one_half.hits,
+        stats_half.hits + 1,
+        "same 0.5 fractional phase after integer scroll must hit cache"
+    );
+}
+
+const RETAINED_BYPASS_CASES: &str = r#"<html><head><style>
+    body { margin: 0; background: rgb(250, 250, 250); }
+    #backdrop-card {
+        position: relative;
+        z-index: 1;
+        width: 100px;
+        height: 60px;
+        backdrop-filter: blur(2px);
+        background: rgba(255, 255, 255, 0.5);
+    }
+    #fixed-card {
+        position: relative;
+        z-index: 2;
+        width: 100px;
+        height: 60px;
+        background-color: rgb(220, 220, 220);
+        background-attachment: fixed;
+    }
+    .bar { height: 10px; background: rgb(40, 90, 180); }
+</style></head><body>
+    <div id="backdrop-card">
+        <div class="bar"></div>
+        <div class="bar"></div>
+        <div class="bar"></div>
+        <div class="bar"></div>
+    </div>
+    <div id="fixed-card">
+        <div class="bar"></div>
+        <div class="bar"></div>
+        <div class="bar"></div>
+        <div class="bar"></div>
+    </div>
+</body></html>"#;
+
+#[test]
+fn retained_sc_bypasses_backdrop_filter_fixed_bg_and_active_selection() {
+    let mut bypass_doc = make_doc(RETAINED_BYPASS_CASES, true);
+    let _ = render_rgba(&mut bypass_doc, 1.0, 160, 160);
+    let _ = render_rgba(&mut bypass_doc, 1.0, 160, 160);
+    let bypass_stats = pageframe_paint::retained_scene_cache_stats(bypass_doc.as_ref());
+    assert_eq!(
+        bypass_stats.hits, 0,
+        "backdrop-filter and background-attachment: fixed must never hit retained cache"
+    );
+    assert!(bypass_stats.bypasses >= 2);
+
+    let mut sel_doc = make_doc(RETAINED_CARD, true);
+    let _ = render_rgba(&mut sel_doc, 1.0, 240, 200);
+    let _ = render_rgba(&mut sel_doc, 1.0, 240, 200);
+    let before_sel = pageframe_paint::retained_scene_cache_stats(sel_doc.as_ref());
+    assert_eq!(before_sel.hits, 1);
+
+    let label = id(&sel_doc, "#label");
+    sel_doc.set_text_selection(label, 0, label, 5);
+    let _ = render_rgba(&mut sel_doc, 1.0, 240, 200);
+    let during_sel = pageframe_paint::retained_scene_cache_stats(sel_doc.as_ref());
+    assert_eq!(
+        during_sel.hits, before_sel.hits,
+        "active text selection must bypass retained SC cache"
+    );
+    assert!(during_sel.bypasses > before_sel.bypasses);
+
+    sel_doc.clear_text_selection();
+    let _ = render_rgba(&mut sel_doc, 1.0, 240, 200);
+    let _ = render_rgba(&mut sel_doc, 1.0, 240, 200);
+    let after_sel = pageframe_paint::retained_scene_cache_stats(sel_doc.as_ref());
+    assert_eq!(
+        after_sel.hits,
+        during_sel.hits + 1,
+        "clearing selection should resume retained SC caching"
+    );
+}
+
+const RETAINED_FORM_CONTROLS: &str = r#"<html><head><style>
+    body { margin: 0; background: white; }
+    #form-card {
+        position: relative;
+        z-index: 1;
+        width: 200px;
+        height: 120px;
+        padding: 8px;
+        background: rgb(240, 240, 240);
+        border: 2px solid rgb(40, 40, 40);
+    }
+    .bar { height: 8px; margin-bottom: 4px; background: rgb(60, 120, 200); }
+    #cb { width: 20px; height: 20px; }
+    #txt { width: 140px; height: 24px; }
+</style></head><body>
+    <div id="form-card">
+        <div class="bar"></div>
+        <div class="bar"></div>
+        <input id="cb" type="checkbox">
+        <input id="txt" type="text" value="AAA">
+    </div>
+</body></html>"#;
+
+#[test]
+fn retained_sc_invalidates_on_form_control_state_mutations_without_css_rules() {
+    let mut doc = make_doc(RETAINED_FORM_CONTROLS, true);
+    let _ = render_rgba(&mut doc, 1.0, 220, 140);
+    let frame_initial = render_rgba(&mut doc, 1.0, 220, 140);
+    assert!(
+        pageframe_paint::retained_scene_cache_stats(doc.as_ref()).hits >= 1,
+        "form-card should hit retained SC cache before mutations"
+    );
+
+    let checkbox = id(&doc, "#cb");
+    let text_input = id(&doc, "#txt");
+    let checked_attr = markup5ever::QualName::new(
+        None,
+        markup5ever::ns!(),
+        markup5ever::local_name!("checked"),
+    );
+    let value_attr =
+        markup5ever::QualName::new(None, markup5ever::ns!(), markup5ever::local_name!("value"));
+
+    let epoch_initial = sc_paint_epoch(&doc, "#form-card");
+    doc.mutate()
+        .set_attribute(checkbox, checked_attr.clone(), "true");
+    doc.resolve(0.0);
+    let epoch_checked = sc_paint_epoch(&doc, "#form-card");
+    assert_ne!(
+        epoch_initial, epoch_checked,
+        "checking a checkbox must invalidate ancestor SC paint_epoch"
+    );
+    let frame_checked = render_rgba(&mut doc, 1.0, 220, 140);
+    assert_ne!(
+        frame_initial, frame_checked,
+        "rendered pixels must reflect checked checkbox inside cached SC"
+    );
+
+    doc.mutate().clear_attribute(checkbox, checked_attr);
+    doc.resolve(0.0);
+    let epoch_unchecked = sc_paint_epoch(&doc, "#form-card");
+    assert_ne!(
+        epoch_checked, epoch_unchecked,
+        "clearing checked attribute must invalidate ancestor SC paint_epoch"
+    );
+    let frame_unchecked = render_rgba(&mut doc, 1.0, 220, 140);
+    assert_ne!(
+        frame_checked, frame_unchecked,
+        "rendered pixels must reflect unchecked checkbox inside cached SC"
+    );
+
+    doc.mutate().set_attribute(text_input, value_attr, "ZZZZZZ");
+    doc.resolve(0.0);
+    let epoch_value = sc_paint_epoch(&doc, "#form-card");
+    assert_ne!(
+        epoch_unchecked, epoch_value,
+        "updating unfocused input value must invalidate ancestor SC paint_epoch"
+    );
+    let frame_value = render_rgba(&mut doc, 1.0, 220, 140);
+    assert_ne!(
+        frame_unchecked, frame_value,
+        "rendered pixels must reflect updated unfocused input value inside cached SC"
+    );
+}

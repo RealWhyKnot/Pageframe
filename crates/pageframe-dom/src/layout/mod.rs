@@ -27,6 +27,7 @@ use taffy::{
 };
 
 mod aspect_ratio;
+pub(crate) mod cache;
 pub(crate) mod construct;
 pub(crate) mod counter_style;
 pub(crate) mod damage;
@@ -324,7 +325,7 @@ impl LayoutPassState<'_> {
             let span_hoisted = self.nodes[dom_node_id(node_id)]
                 .element_data()
                 .and_then(|element| element.inline_layout_data.as_deref())
-                .map_or_default(|layout| layout.span_hoisted.clone());
+                .map_or_default(|layout| layout.span_hoisted().to_vec());
             if !span_hoisted.is_empty() {
                 self.add_hoisted_children(node_id, &span_hoisted);
             }
@@ -677,7 +678,7 @@ impl LayoutPassState<'_> {
     ) -> taffy::tree::LayoutOutput {
         let dom_id = dom_node_id(node_id);
         if let Some(layout_data) = self.nodes[dom_id].try_layout_data_mut() {
-            layout_data.columns = None;
+            layout_data.set_columns(None);
         }
         if self.nodes[dom_id].is_out_of_flow() {
             // The space available to an absolutely positioned table never exceeds
@@ -795,7 +796,7 @@ impl LayoutPassState<'_> {
             && (node.flags.is_inline_root()
                 || matches!(node.taffy_display(), Display::Block | Display::FlowRoot));
         if !is_multicol && let Some(layout_data) = node.try_layout_data_mut() {
-            layout_data.columns = None;
+            layout_data.set_columns(None);
         }
         if node.flags.is_inline_root() {
             if is_multicol {
@@ -1360,11 +1361,25 @@ impl RoundTree for LayoutPassState<'_> {
     }
 
     fn set_final_layout(&mut self, node_id: NodeId, layout: &Layout) {
+        let dom_id = dom_node_id(node_id);
         let node = self.node_from_id_mut(node_id);
         if node.display_constructed_as().is_none() && node.try_layout_data_mut().is_none() {
             return;
         }
+        let previous = *node.final_layout();
         *node.final_layout_mut() = *layout;
+        if previous != *layout {
+            let interior_changed = previous.size != layout.size
+                || previous.scrollable_overflow_rect != layout.scrollable_overflow_rect
+                || previous.border != layout.border
+                || previous.padding != layout.padding
+                || previous.scrollbar_size != layout.scrollbar_size
+                || previous.order != layout.order;
+            self.doc
+                .scratch
+                .layout_changed_nodes
+                .push((dom_id, interior_changed));
+        }
     }
 
     fn is_out_of_flow(&self, node_id: NodeId) -> bool {

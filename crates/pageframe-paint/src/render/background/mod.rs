@@ -165,6 +165,13 @@ impl ElementCx<'_, '_> {
         }
         self.draw_lifted_cell_tracks(scene);
         let bg_styles = &self.style.get_background();
+        if bg_styles
+            .background_attachment
+            .0
+            .contains(&StyloBackgroundAttachment::Fixed)
+        {
+            self.context.poison_retained_capture();
+        }
         let image_data = self.element.background_images();
         let layer_count = bg_styles.background_image.0.len();
 
@@ -272,6 +279,13 @@ impl ElementCx<'_, '_> {
 
     fn draw_canvas_layers(&self, scene: &mut impl PaintScene, canvas: Rect) {
         let bg_styles = &self.style.get_background();
+        if bg_styles
+            .background_attachment
+            .0
+            .contains(&StyloBackgroundAttachment::Fixed)
+        {
+            self.context.poison_retained_capture();
+        }
         let image_data = self.element.background_images();
         for idx in (0..bg_styles.background_image.0.len()).rev() {
             let layer = ImageLayerStyles::from_background(bg_styles, image_data, idx);
@@ -588,6 +602,7 @@ impl ElementCx<'_, '_> {
     /// space to the scene for a fixed layer: the viewport, unaffected by any
     /// scrolling.
     fn fixed_positioning_area(&self) -> (Rect, Affine) {
+        self.context.poison_retained_capture();
         let viewport_rect = Rect::new(
             0.0,
             0.0,

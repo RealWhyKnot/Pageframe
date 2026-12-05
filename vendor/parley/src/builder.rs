@@ -365,14 +365,18 @@ impl<'b, B: Brush> TreeBuilder<'b, B> {
 
         // Call generic layout builder method
         build_into_layout(layout, &text, self.lcx, self.fcx, self.options, true);
-        layout
-            .data
-            .bidi_controls
-            .extend_from_slice(self.lcx.tree_style_builder.control_offsets());
-        layout
-            .data
-            .inline_end_marks
-            .extend_from_slice(self.lcx.tree_style_builder.inline_end_mark_offsets());
+        let controls = self.lcx.tree_style_builder.control_offsets();
+        if !controls.is_empty() {
+            layout.data.cold_mut().bidi_controls.extend_from_slice(controls);
+        }
+        let inline_end_marks = self.lcx.tree_style_builder.inline_end_mark_offsets();
+        if !inline_end_marks.is_empty() {
+            layout
+                .data
+                .cold_mut()
+                .inline_end_marks
+                .extend_from_slice(inline_end_marks);
+        }
 
         text
     }
@@ -427,20 +431,30 @@ fn build_into_layout<B: Brush>(
     } else {
         (&[][..], &[][..])
     };
-    crate::analysis::collect_zwsp_positions(
-        &mut layout.data.zwsp_positions,
-        &lcx.analysis,
-        text,
-        inline_ends,
-        bidi_controls,
-    );
+    if text.contains('\u{200b}') {
+        crate::analysis::collect_zwsp_positions(
+            &mut layout.data.cold_mut().zwsp_positions,
+            &lcx.analysis,
+            text,
+            inline_ends,
+            bidi_controls,
+        );
+        layout.data.prune_cold_if_empty();
+    }
     layout.data.scale = options.scale;
     layout.data.quantize = options.quantize;
     layout.data.base_level = lcx.analysis.paragraph_level();
-    layout
-        .data
-        .paragraph_levels
-        .extend_from_slice(lcx.analysis.paragraph_levels());
+    let paragraph_levels = lcx.analysis.paragraph_levels();
+    if paragraph_levels
+        .iter()
+        .any(|&(_, level)| level != layout.data.base_level)
+    {
+        layout
+            .data
+            .cold_mut()
+            .paragraph_levels
+            .extend_from_slice(paragraph_levels);
+    }
     layout.data.text_len = text.len();
 
     // Characters not covered by any style run (e.g. the space substituted for empty text during
@@ -457,10 +471,11 @@ fn build_into_layout<B: Brush>(
     }
 
     // Copy the visual styles into the layout
-    layout
-        .data
-        .styles
-        .extend(lcx.style_table.iter().map(|s| s.as_layout_style()));
+    layout.data.styles = lcx
+        .style_table
+        .iter()
+        .map(ResolvedStyle::as_layout_style)
+        .collect();
 
     {
         super::shape::shape_text(
@@ -478,18 +493,24 @@ fn build_into_layout<B: Brush>(
     }
 
     // After shaping, so that the metrics of fonts used for shaping can be reused.
+    let mut style_metrics = alloc::vec::Vec::with_capacity(lcx.style_table.len());
     crate::layout::style_metrics::resolve_style_metrics(
         &lcx.rcx,
         fcx,
         &lcx.style_table,
         &layout.data.shaped_text,
         options.quantize,
-        &mut layout.data.style_metrics,
+        &mut style_metrics,
     );
+    layout.data.style_metrics = style_metrics.into_boxed_slice();
 
     // Move inline boxes into the layout
-    layout.data.inline_boxes.clear();
-    core::mem::swap(&mut layout.data.inline_boxes, &mut lcx.inline_boxes);
+    if !lcx.inline_boxes.is_empty() {
+        core::mem::swap(
+            &mut layout.data.cold_mut().inline_boxes,
+            &mut lcx.inline_boxes,
+        );
+    }
 }
 
 fn resolve_range(range: impl RangeBounds<usize>, len: usize) -> Range<usize> {

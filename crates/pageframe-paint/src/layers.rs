@@ -126,6 +126,31 @@ impl LayerManager {
         (LAYER_LIMIT + 1).saturating_sub(self.layers_used.get() + self.layers_reserved.get())
     }
 
+    pub(crate) fn layers_used(&self) -> u32 {
+        self.layers_used.get()
+    }
+
+    pub(crate) fn layers_wanted(&self) -> u32 {
+        self.layers_wanted.get()
+    }
+
+    pub(crate) fn can_fit_layers(&self, delta: u32) -> bool {
+        self.layers_used
+            .get()
+            .saturating_add(self.layers_reserved.get())
+            .saturating_add(delta)
+            <= LAYER_LIMIT
+    }
+
+    pub(crate) fn snapshot(&self) -> (u32, u32) {
+        (self.layers_used.get(), self.layers_wanted.get())
+    }
+
+    pub(crate) fn restore(&self, (used, wanted): (u32, u32)) {
+        self.layers_used.set(used);
+        self.layers_wanted.set(wanted);
+    }
+
     pub(crate) fn count_layers(&self, paint: impl FnOnce()) -> u32 {
         let used = self.layers_used.get();
         let wanted = self.layers_wanted.get();
@@ -138,6 +163,7 @@ impl LayerManager {
 
     pub(crate) fn take(&self, count: u32) {
         self.layers_used.update(|used| used + count);
+        self.layers_wanted.update(|wanted| wanted + count);
     }
 
     pub(crate) fn reserve(&self, count: u32) {

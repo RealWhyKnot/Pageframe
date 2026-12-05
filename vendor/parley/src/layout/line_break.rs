@@ -42,13 +42,29 @@ struct LineLayout {
 }
 
 impl LineLayout {
-    fn swap<B: Brush>(&mut self, layout: &mut LayoutData<B>) {
-        core::mem::swap(&mut self.lines, &mut layout.lines);
-        core::mem::swap(&mut self.line_items, &mut layout.line_items);
-        core::mem::swap(
-            &mut self.aligned_subtree_offsets,
-            &mut layout.aligned_subtree_offsets,
-        );
+    fn take_from<B: Brush>(&mut self, layout: &mut LayoutData<B>) {
+        self.lines = Vec::from(core::mem::take(&mut layout.lines));
+        self.lines.clear();
+        self.line_items = Vec::from(core::mem::take(&mut layout.line_items));
+        self.line_items.clear();
+        self.aligned_subtree_offsets = layout.cold.as_deref_mut().map_or_else(Vec::new, |cold| {
+            core::mem::take(&mut cold.aligned_subtree_offsets)
+        });
+        self.aligned_subtree_offsets.clear();
+    }
+
+    fn commit_into<B: Brush>(&mut self, layout: &mut LayoutData<B>) {
+        layout.lines = core::mem::take(&mut self.lines).into_boxed_slice();
+        layout.line_items = core::mem::take(&mut self.line_items).into_boxed_slice();
+        if self.aligned_subtree_offsets.is_empty() {
+            if let Some(cold) = layout.cold.as_deref_mut() {
+                cold.aligned_subtree_offsets.clear();
+            }
+            layout.prune_cold_if_empty();
+        } else {
+            layout.cold_mut().aligned_subtree_offsets =
+                core::mem::take(&mut self.aligned_subtree_offsets);
+        }
     }
 
     /// Drops the lines from `len` onwards, along with their aligned subtree offsets.
@@ -404,10 +420,11 @@ impl LineBoxMetrics {
         contributed: &mut Vec<u16>,
         subtrees: &mut SubtreeHistory,
     ) {
-        if !data.bidi_controls.is_empty()
+        let bidi_controls = data.bidi_controls();
+        if !bidi_controls.is_empty()
             && !characters.is_empty()
             && characters.iter().all(|character| {
-                data.bidi_controls
+                bidi_controls
                     .binary_search(&character.text_byte_range().start)
                     .is_ok()
             })
@@ -912,16 +929,18 @@ pub struct BreakLines<'a, B: Brush> {
 
 impl<'a, B: Brush> BreakLines<'a, B> {
     pub(crate) fn new(layout: &'a mut Layout<B>) -> Self {
-        for (_, growth) in layout.data.split_item_ceils.drain(..).rev() {
-            layout.data.shaped_text.undo_cluster_growth(growth);
+        {
+            let data = &mut layout.data;
+            if let Some(cold) = data.cold.as_deref_mut() {
+                for (_, growth) in cold.split_item_ceils.drain(..).rev() {
+                    data.shaped_text.undo_cluster_growth(growth);
+                }
+            }
         }
         layout.data.width = 0.;
         layout.data.height = 0.;
         let mut lines = LineLayout::default();
-        lines.swap(&mut layout.data);
-        lines.lines.clear();
-        lines.line_items.clear();
-        lines.aligned_subtree_offsets.clear();
+        lines.take_from(&mut layout.data);
         let mut this = Self {
             layout,
             lines,
@@ -958,32 +977,37 @@ impl<'a, B: Brush> BreakLines<'a, B> {
     /// nothing to the line's metrics.
     fn append_layout_inline_box(&mut self, index: usize, next_x: f32) {
         let quantize = self.layout.data.quantize;
-        if self.layout.data.inline_boxes[index].inline_box.kind == InlineBoxKind::InFlow {
+        if self.layout.data.inline_boxes()[index].inline_box.kind == InlineBoxKind::InFlow {
             self.state.line.box_metrics.flush_space(
                 &self.layout.data,
                 &mut self.state.contributed,
                 &mut self.state.subtrees,
             );
         }
-        let layout_box = &mut self.layout.data.inline_boxes[index];
+        let data = &mut self.layout.data;
+        let layout_box = &mut data
+            .cold
+            .as_deref_mut()
+            .expect("inline box item requires cold layout data")
+            .inline_boxes[index];
         let inline_box = &layout_box.inline_box;
         if inline_box.kind == InlineBoxKind::InFlow {
             let placement = inline_box_placement(
                 inline_box,
                 layout_box.parent_style_index,
-                &self.layout.data.style_metrics,
+                &data.style_metrics,
                 quantize,
             );
             layout_box.baseline_offset = placement.baseline_offset;
             let parent_style_index = layout_box.parent_style_index;
-            if self.layout.data.empty_boxes_open_lines {
+            if data.empty_boxes_open_lines {
                 self.state.line.box_metrics.has_content = true;
             }
-            if !self.layout.data.strut_needs_text {
+            if !data.strut_needs_text {
                 self.state.line.box_metrics.add_style(
                     parent_style_index,
                     true,
-                    &self.layout.data.style_metrics,
+                    &data.style_metrics,
                     &mut self.state.contributed,
                     &mut self.state.subtrees,
                 );
@@ -991,11 +1015,11 @@ impl<'a, B: Brush> BreakLines<'a, B> {
             self.state
                 .append_aligned_inline_box_to_line(next_x, inline_box, placement, quantize);
         } else {
-            if inline_box.kind == InlineBoxKind::EmptySpan && !self.layout.data.strut_needs_text {
+            if inline_box.kind == InlineBoxKind::EmptySpan && !data.strut_needs_text {
                 self.state.line.box_metrics.add_style(
                     layout_box.parent_style_index,
                     true,
-                    &self.layout.data.style_metrics,
+                    &data.style_metrics,
                     &mut self.state.contributed,
                     &mut self.state.subtrees,
                 );
@@ -1036,7 +1060,11 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                 });
             for growth in growths.into_iter().chain([hung]).flatten() {
                 self.state.line.x += growth.extra();
-                self.layout.data.split_item_ceils.push((line, growth));
+                self.layout
+                    .data
+                    .cold_mut()
+                    .split_item_ceils
+                    .push((line, growth));
             }
         }
         commit_line(
@@ -1136,11 +1164,14 @@ impl<'a, B: Brush> BreakLines<'a, B> {
 
     /// Reverts the to an externally saved state.
     pub fn revert_to(&mut self, state: BreakerState) {
-        while let Some(&(line, growth)) = self.layout.data.split_item_ceils.last()
-            && line >= state.lines
-        {
-            self.layout.data.shaped_text.undo_cluster_growth(growth);
-            self.layout.data.split_item_ceils.pop();
+        let data = &mut self.layout.data;
+        if let Some(cold) = data.cold.as_deref_mut() {
+            while let Some(&(line, growth)) = cold.split_item_ceils.last()
+                && line >= state.lines
+            {
+                data.shaped_text.undo_cluster_growth(growth);
+                cold.split_item_ceils.pop();
+            }
         }
         self.state = state;
         self.lines.truncate(self.state.lines);
@@ -1191,7 +1222,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         // HACK: ignore max_advance for empty layouts
         // Prevents crash when width is too small (https://github.com/linebender/parley/issues/186)
         let max_advance =
-            if self.layout.data.text_len == 0 && self.layout.data.inline_boxes.is_empty() {
+            if self.layout.data.text_len == 0 && self.layout.data.inline_boxes().is_empty() {
                 f32::MAX
             } else {
                 self.state.line_max_advance
@@ -1213,7 +1244,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
 
             match item.kind {
                 LayoutItemKind::InlineBox => {
-                    let inline_box = &self.layout.data.inline_boxes[item.index].inline_box;
+                    let inline_box = &self.layout.data.inline_boxes()[item.index].inline_box;
 
                     // In-flow boxes are aligned relative to their containing style's span box
                     // (see `append_aligned_inline_box_to_line`). Out-of-flow boxes are not in-flow
@@ -1515,7 +1546,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
 
             match item.kind {
                 LayoutItemKind::InlineBox => {
-                    let inline_box = &self.layout.data.inline_boxes[item.index].inline_box;
+                    let inline_box = &self.layout.data.inline_boxes()[item.index].inline_box;
 
                     if inline_box.kind != InlineBoxKind::InFlow {
                         self.append_layout_inline_box(item.index, self.state.line.x);
@@ -1863,7 +1894,7 @@ impl<B: Brush> Drop for BreakLines<'_, B> {
         self.layout.data.layout_max_advance = self.state.layout_max_advance;
 
         // Save the computed lines to the layout
-        self.lines.swap(&mut self.layout.data);
+        self.lines.commit_into(&mut self.layout.data);
     }
 }
 
@@ -2083,7 +2114,7 @@ fn spaces_before_inline_end<B: Brush>(
         .rev()
     {
         if item.kind == LayoutItemKind::InlineBox {
-            if layout.data.inline_boxes[item.index].inline_box.kind == InlineBoxKind::InFlow {
+            if layout.data.inline_boxes()[item.index].inline_box.kind == InlineBoxKind::InFlow {
                 break;
             }
             continue;
@@ -2250,7 +2281,7 @@ fn last_cluster_before_trailing_spaces<B: Brush>(
     let mut hangs = false;
     for item in layout.data.items.get(items)?.iter().rev() {
         if item.kind == LayoutItemKind::InlineBox {
-            let inline_box = &layout.data.inline_boxes.get(item.index)?.inline_box;
+            let inline_box = &layout.data.inline_boxes().get(item.index)?.inline_box;
             if inline_box.kind == InlineBoxKind::InFlow {
                 return None;
             }
@@ -2339,7 +2370,7 @@ fn hanging_whitespace<B: Brush>(
     'items: for line_item in line_items.iter().rev() {
         match line_item.kind {
             LayoutItemKind::InlineBox => {
-                let item = &layout.data.inline_boxes[line_item.index].inline_box;
+                let item = &layout.data.inline_boxes()[line_item.index].inline_box;
 
                 // Inline boxes don't hang.
                 if item.kind == InlineBoxKind::InFlow {

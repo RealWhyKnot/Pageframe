@@ -79,7 +79,7 @@ impl<'a, B: Brush> Line<'a, B> {
                 line_data: Some(item),
             }),
             LayoutItemKind::InlineBox => {
-                LineItem::InlineBox(&self.layout.data.inline_boxes.get(item.index)?.inline_box)
+                LineItem::InlineBox(&self.layout.data.inline_boxes().get(item.index)?.inline_box)
             }
         })
     }
@@ -90,14 +90,14 @@ impl<'a, B: Brush> Line<'a, B> {
         match self.layout.data.style_metrics.get(usize::from(style_index)) {
             Some(metrics) => self
                 .data
-                .style_baseline(&self.layout.data.aligned_subtree_offsets, metrics),
+                .style_baseline(self.layout.data.aligned_subtree_offsets(), metrics),
             None => self.data.metrics.baseline,
         }
     }
 
     /// Block-axis coordinate of the top edge of the layout's inline box `index`.
     pub(crate) fn inline_box_top(&self, index: usize) -> f32 {
-        let layout_box = &self.layout.data.inline_boxes[index];
+        let layout_box = &self.layout.data.inline_boxes()[index];
         let inline_box = &layout_box.inline_box;
         match inline_box.vertical_align.shift {
             BaselineShift::Top => self.data.metrics.block_min_coord,
@@ -114,7 +114,7 @@ impl<'a, B: Brush> Line<'a, B> {
                 let ascent = parent.inline_box_ascent(inline_box, self.layout.data.quantize);
                 self.data.metrics.baseline
                     - self.data.aligned_subtree_offset(
-                        &self.layout.data.aligned_subtree_offsets,
+                        self.layout.data.aligned_subtree_offsets(),
                         aligned_subtree_root,
                     )
                     - layout_box.baseline_offset
@@ -147,9 +147,9 @@ impl<'a, B: Brush> Line<'a, B> {
                     data: &copy.layout.data.runs[line_data.index],
                     line_data: Some(line_data),
                 }),
-                LayoutItemKind::InlineBox => {
-                    LineItem::InlineBox(&copy.layout.data.inline_boxes[line_data.index].inline_box)
-                }
+                LayoutItemKind::InlineBox => LineItem::InlineBox(
+                    &copy.layout.data.inline_boxes()[line_data.index].inline_box,
+                ),
             })
     }
 

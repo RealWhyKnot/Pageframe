@@ -710,7 +710,7 @@ impl LayoutPassState<'_> {
             .and_then(|element| element.inline_layout_data.as_deref_mut())
         {
             inline_layout.span_cb_flags = placed.fallback_flags;
-            inline_layout.span_hoisted = placed.hoisted;
+            inline_layout.set_span_hoisted(placed.hoisted);
         }
         placed.overflow
     }

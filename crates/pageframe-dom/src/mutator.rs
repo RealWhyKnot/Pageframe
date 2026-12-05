@@ -538,12 +538,20 @@ impl DocumentMutator<'_> {
         }
 
         if *attr == local_name!("value") {
+            let is_form_control = element.text_input_data().is_some()
+                || matches!(
+                    element.name.local,
+                    local_name!("input") | local_name!("progress") | local_name!("meter")
+                );
             if let Some(input_data) = element.text_input_data_mut() {
                 input_data.set_text(
                     &mut self.doc.font_ctx.lock().expect("font_ctx mutex poisoned"),
                     &mut self.doc.layout_ctx,
                     value,
                 );
+            }
+            if is_form_control && node_is_in_document {
+                self.doc.invalidate_paint_epochs_for_node(node_id);
             }
             return;
         }
@@ -602,7 +610,23 @@ impl DocumentMutator<'_> {
         if (tag, attr) == tag_and_attr!("input", "checked") {
             if !unchanged || element.checkbox_input_checked().is_some() {
                 set_input_checked_state(element, value);
+                self.doc.invalidate_paint_epochs_for_node(node_id);
             }
+        } else if !unchanged
+            && matches!(
+                *tag,
+                local_name!("input") | local_name!("progress") | local_name!("meter")
+            )
+            && matches!(
+                *attr,
+                local_name!("min")
+                    | local_name!("max")
+                    | local_name!("low")
+                    | local_name!("high")
+                    | local_name!("optimum")
+            )
+        {
+            self.doc.invalidate_paint_epochs_for_node(node_id);
         } else if (tag, attr) == tag_and_attr!("option", "selected") {
             self.picked_options.push(node_id);
         } else if (tag, attr) == tag_and_attr!("select", "multiple")
@@ -719,6 +743,12 @@ impl DocumentMutator<'_> {
         if *attr == local_name!("open") {
             element.flush_open_state();
         }
+        let is_form_value = *attr == local_name!("value")
+            && (element.text_input_data().is_some()
+                || matches!(
+                    element.name.local,
+                    local_name!("input") | local_name!("progress") | local_name!("meter")
+                ));
         if *attr == local_name!("value")
             && let Some(input_data) = element.text_input_data_mut()
         {
@@ -727,6 +757,9 @@ impl DocumentMutator<'_> {
                 &mut self.doc.layout_ctx,
                 "",
             );
+        }
+        if is_form_value && node_is_in_document {
+            self.doc.invalidate_paint_epochs_for_node(node_id);
         }
 
         self.apply_clear_attribute_side_effects(node_id, attr, node_is_in_document);
@@ -757,6 +790,24 @@ impl DocumentMutator<'_> {
             }
         } else if (tag, attr) == tag_and_attr!("input", "checked") {
             element.set_checkbox_input_checked(false);
+            if node_is_in_document {
+                self.doc.invalidate_paint_epochs_for_node(node_id);
+            }
+        } else if node_is_in_document
+            && matches!(
+                *tag,
+                local_name!("input") | local_name!("progress") | local_name!("meter")
+            )
+            && matches!(
+                *attr,
+                local_name!("min")
+                    | local_name!("max")
+                    | local_name!("low")
+                    | local_name!("high")
+                    | local_name!("optimum")
+            )
+        {
+            self.doc.invalidate_paint_epochs_for_node(node_id);
         } else if (tag, attr) == tag_and_attr!("select", "multiple")
             || (tag, attr) == tag_and_attr!("select", "size")
             || (tag, attr) == tag_and_attr!("option", "disabled")

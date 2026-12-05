@@ -15,7 +15,7 @@ use crate::{
     Analysis, CharInfo, ShapedText,
     itemize::{Item, Segment, TextRange},
     lru_cache::LruCache,
-    shape::{CharCluster, cache, han_kerning},
+    shape::{CharCluster, cache, han_kerning, shaped_text::ShapedTextScratch},
 };
 
 /// Shaping options for one item.
@@ -124,6 +124,7 @@ pub struct Shaper {
     plan_features: Vec<harfrust::Feature>,
     run_features: Vec<harfrust::Feature>,
     char_cluster: CharCluster,
+    scratch: ShapedTextScratch,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -148,6 +149,7 @@ impl Default for Shaper {
             plan_features: Vec::new(),
             run_features: Vec::new(),
             char_cluster: CharCluster::default(),
+            scratch: ShapedTextScratch::default(),
         }
     }
 }
@@ -193,9 +195,11 @@ impl Shaper {
         shaped_text: &mut ShapedText,
     ) {
         shaped_text.clear();
-        shaped_text.reserve(text.len());
 
         let char_count = analysis.char_info().len();
+        let mut scratch = mem::take(&mut self.scratch);
+        scratch.clear();
+        scratch.reserve(char_count);
         debug_assert_eq!(
             char_style_indices.len(),
             char_count,
@@ -231,13 +235,15 @@ impl Shaper {
                     &mut select_font,
                     analysis.char_info(),
                     char_style_indices,
-                    shaped_text,
+                    &mut scratch,
                 )
                 .is_err()
                 {
                     // Abort on error. This happens iff `FontSelector::select_font` failed to return a
                     // font. By aborting we ensure `ShapedText` covers the source text contiguously (as
                     // we need a font to construct `ShapedRun`).
+                    scratch.finish_into(shaped_text);
+                    self.scratch = scratch;
                     return;
                 };
 
@@ -252,6 +258,9 @@ impl Shaper {
 
             previous_item_end = item.char_end;
         }
+
+        scratch.finish_into(shaped_text);
+        self.scratch = scratch;
 
         assert_eq!(
             previous_item_end as usize, char_count,
@@ -277,7 +286,7 @@ fn shape_segment(
     select_font: &mut impl FontSelector,
     char_info: &[CharInfo],
     char_style_indices: &[u16],
-    shaped_text: &mut ShapedText,
+    shaped_text: &mut ShapedTextScratch,
 ) -> Result<(), ()> {
     select_font.begin_segment(segment, options);
 

@@ -38,8 +38,8 @@ fn canonicalize_layout_data<B: Brush>(layout_data: &LayoutData<B>) -> LayoutData
     }
 
     normalized.shaped_text.remap_styles(&remap);
-    normalized.styles = canonical_styles;
-    normalized.style_metrics = canonical_metrics;
+    normalized.styles = canonical_styles.into_boxed_slice();
+    normalized.style_metrics = canonical_metrics.into_boxed_slice();
     normalized
 }
 
@@ -73,7 +73,7 @@ pub(crate) fn assert_eq_layout_data<B: Brush>(a: &LayoutData<B>, b: &LayoutData<
         "{case} style_metrics mismatch"
     );
     assert_eq!(
-        a.inline_boxes, b.inline_boxes,
+        a.inline_boxes(), b.inline_boxes(),
         "{case} inline_boxes mismatch"
     );
 

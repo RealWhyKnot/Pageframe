@@ -25,18 +25,28 @@ impl ElementCx<'_, '_> {
         let bg_is_opaque = bg_color.components[3] >= 1.0;
         let needs_clip = opacity < 1.0 || !bg_is_opaque || self.covered_border_share().is_some();
 
-        let max_shadow_rect = box_shadow.iter().fold(Rect::ZERO, |prev, shadow| {
-            let offset_x = f64::from(shadow.base.horizontal.px()) * self.scale;
-            let offset_y = f64::from(shadow.base.vertical.px()) * self.scale;
-            let blur = f64::from(shadow.base.blur.px()) * self.scale;
-            let spread = f64::from(shadow.spread.px()) * self.scale;
-            let offset = spread + blur * 2.5;
+        let max_shadow_rect =
+            box_shadow
+                .iter()
+                .filter(|shadow| !shadow.inset)
+                .fold(Rect::ZERO, |prev, shadow| {
+                    let offset_x = f64::from(shadow.base.horizontal.px()) * self.scale;
+                    let offset_y = f64::from(shadow.base.vertical.px()) * self.scale;
+                    let blur = f64::from(shadow.base.blur.px()) * self.scale;
+                    let spread = f64::from(shadow.spread.px()) * self.scale;
+                    let offset = spread + blur * 2.5;
 
-            let rect =
-                self.frame.border_box.inflate(offset, offset) + Vec2::new(offset_x, offset_y);
+                    let rect = self.frame.border_box.inflate(offset, offset)
+                        + Vec2::new(offset_x, offset_y);
 
-            prev.union(rect)
-        });
+                    prev.union(rect)
+                });
+
+        if self.context.poison_if_escapes_retained_capture(|| {
+            self.transform.transform_rect_bbox(max_shadow_rect)
+        }) {
+            return;
+        }
 
         self.context.layer_manager.maybe_with_layer(
             scene,

@@ -493,6 +493,14 @@ pub struct BaseDocument {
     pub(crate) devtools_title: Option<String>,
     /// Reusable buffers for document-wide passes.
     pub(crate) scratch: DocumentScratch,
+    /// Monotonic counter for per-stacking-context `paint_epoch` stamps.
+    paint_epoch_counter: u64,
+    /// Document-wide paint epoch bumped on global visual state changes
+    /// (device/viewport changes, focus, selection, scrollbars, devtools, webfonts).
+    global_paint_epoch: u64,
+    /// Type-erased bounded LRU cache of retained stacking-context scene fragments
+    /// populated by `pageframe-paint` and dropped on navigation/teardown.
+    retained_scene_cache: RefCell<Option<Box<dyn Any + Send>>>,
 }
 
 /// Buffers reused across runs of document-wide passes to avoid reallocating
@@ -503,6 +511,11 @@ pub(crate) struct DocumentScratch {
     /// `(paint order, node)` pairs of the paint lists under construction in
     /// `build_paint_tree_impl`.
     pub(crate) keyed_children: Vec<((i32, i32), NodeId)>,
+    /// `(node_id, interior_changed)` pairs collected during `resolve_layout()`
+    /// when `final_layout` changes, drained to bump enclosing stacking contexts'
+    /// `paint_epoch` even when layout changed without `RestyleDamage` (e.g.
+    /// percentage-sized boxes after a parent or viewport resize).
+    pub(crate) layout_changed_nodes: Vec<(NodeId, bool)>,
 }
 
 static NEXT_DOCUMENT_ID: AtomicUsize = AtomicUsize::new(1);
@@ -701,6 +714,9 @@ impl BaseDocument {
             scroll_animation: ScrollAnimationState::None,
             text_selection: TextSelection::default(),
             scratch: DocumentScratch::default(),
+            paint_epoch_counter: 1,
+            global_paint_epoch: 1,
+            retained_scene_cache: RefCell::new(None),
         };
 
         doc.init_root_node(config.ua_stylesheets);
@@ -789,6 +805,41 @@ impl BaseDocument {
         self.url = DocumentUrl::from(Url::parse(url).expect("base URL must be valid"));
         self.local_files
             .store(may_read_local_files(&self.url), Ordering::Release);
+        self.clear_retained_scene_cache();
+        self.bump_global_paint_epoch();
+    }
+
+    pub(crate) fn next_paint_epoch(&mut self) -> u64 {
+        self.paint_epoch_counter = self.paint_epoch_counter.wrapping_add(1).max(1);
+        self.paint_epoch_counter
+    }
+
+    #[must_use]
+    pub fn global_paint_epoch(&self) -> u64 {
+        self.global_paint_epoch
+    }
+
+    pub fn bump_global_paint_epoch(&mut self) {
+        self.global_paint_epoch = self.global_paint_epoch.wrapping_add(1).max(1);
+    }
+
+    pub fn with_retained_scene_cache<Cache: Any + Send + Default + 'static, ResultType>(
+        &self,
+        visit: impl FnOnce(&mut Cache) -> ResultType,
+    ) -> ResultType {
+        let mut slot = self.retained_scene_cache.borrow_mut();
+        if !slot.as_deref().is_some_and(<dyn Any + Send>::is::<Cache>) {
+            *slot = Some(Box::new(Cache::default()));
+        }
+        let cache = slot
+            .as_deref_mut()
+            .and_then(|entry| entry.downcast_mut::<Cache>())
+            .unwrap_or_else(|| unreachable!("retained scene cache was just initialized"));
+        visit(cache)
+    }
+
+    pub fn clear_retained_scene_cache(&self) {
+        *self.retained_scene_cache.borrow_mut() = None;
     }
 
     /// The base url used for resolving linked resources (stylesheets, images, fonts, etc)
@@ -929,6 +980,7 @@ impl BaseDocument {
                 }
                 node.mark_ancestors_dirty();
             });
+            self.invalidate_paint_epochs_for_node(node_id);
         }
     }
 
@@ -1184,6 +1236,7 @@ impl BaseDocument {
             }
             self.focus_node_id = None;
             self.select_popup = None;
+            self.bump_global_paint_epoch();
         }
         if self.mousedown_node_id == Some(node_id) {
             self.mousedown_node_id = None;
@@ -1192,15 +1245,18 @@ impl BaseDocument {
             || self.text_selection.focus.node_or_parent == Some(node_id)
         {
             self.text_selection.clear();
+            self.bump_global_paint_epoch();
         }
         if self
             .hovered_scrollbar
             .is_some_and(|scrollbar| scrollbar.node_id == node_id)
         {
             self.hovered_scrollbar = None;
+            self.bump_global_paint_epoch();
         }
         if self.hovered_resizer == Some(node_id) {
             self.hovered_resizer = None;
+            self.bump_global_paint_epoch();
         }
         let drag_references_node = match &self.drag_mode {
             DragMode::Panning(state) => state.target == node_id,
@@ -1211,8 +1267,11 @@ impl BaseDocument {
         };
         if drag_references_node {
             self.drag_mode = DragMode::None;
+            self.bump_global_paint_epoch();
         }
-        self.scrollbar_activity.remove(&node_id);
+        if self.scrollbar_activity.remove(&node_id).is_some() {
+            self.bump_global_paint_epoch();
+        }
     }
 
     pub(crate) fn drop_node_ignoring_parent(&mut self, node_id: NodeId) -> Option<Node> {
@@ -1710,6 +1769,7 @@ impl BaseDocument {
 
         // TODO: see if we can only invalidate if resolved fonts may have changed
         self.invalidate_inline_contexts();
+        self.bump_global_paint_epoch();
     }
 
     /// Cache a loaded image and apply it to all nodes waiting on it
@@ -1764,6 +1824,7 @@ impl BaseDocument {
                     }
                 }
             }
+            self.invalidate_paint_epochs_for_node(node_id);
         }
     }
 
@@ -2036,6 +2097,7 @@ impl BaseDocument {
             }
             self.focus_node_id = None;
             self.select_popup = None;
+            self.bump_global_paint_epoch();
             self.shell_provider.request_redraw();
         }
     }
@@ -2097,6 +2159,7 @@ impl BaseDocument {
         self.select_popup = self
             .select_popup
             .filter(|popup| popup.is_for(focus_node_id));
+        self.bump_global_paint_epoch();
 
         // The focus is styled (:focus, :focus-visible, :focus-within), so
         // moving it changes what is on screen. Nothing else asks for the
@@ -2186,6 +2249,7 @@ impl BaseDocument {
     pub(crate) fn show_scrollbars(&mut self, node_id: NodeId) {
         if cfg!(feature = "scrollbars") {
             self.scrollbar_activity.insert(node_id, Instant::now());
+            self.bump_global_paint_epoch();
         }
     }
 
@@ -2236,6 +2300,7 @@ impl BaseDocument {
             Some(hit) => (Some(hit), None),
             None => self.hit_with_control(pos_x, pos_y),
         };
+        let prev_hovered_resizer = self.hovered_resizer;
         self.hovered_resizer = control.and_then(crate::node::OverflowControl::resizer);
         let hovered_scrollbar = control.and_then(crate::node::OverflowControl::scrollbar);
         // A faded-out thumb is not interactive: pointer moves never fade
@@ -2255,6 +2320,9 @@ impl BaseDocument {
             {
                 self.show_scrollbars(scrollbar.node_id);
             }
+        }
+        if scrollbar_changed || prev_hovered_resizer != self.hovered_resizer {
+            self.bump_global_paint_epoch();
         }
         self.hovered_scrollbar = hovered_scrollbar;
 
@@ -2442,6 +2510,7 @@ impl BaseDocument {
     }
 
     pub fn devtools_mut(&mut self) -> &mut DevtoolSettings {
+        self.bump_global_paint_epoch();
         &mut self.devtool_settings
     }
 
@@ -3265,6 +3334,7 @@ impl BaseDocument {
                 .focus
                 .set_anonymous(parent, idx, focus_offset);
         }
+        self.bump_global_paint_epoch();
     }
 
     /// Get the parent ID and sibling index for a node if it's an anonymous block.
@@ -3306,6 +3376,9 @@ impl BaseDocument {
 
     /// Clear the text selection
     pub fn clear_text_selection(&mut self) {
+        if self.text_selection.is_active() {
+            self.bump_global_paint_epoch();
+        }
         self.text_selection.clear();
     }
 
@@ -3319,6 +3392,7 @@ impl BaseDocument {
         } else {
             self.text_selection.set_focus(focus_node, focus_offset);
         }
+        self.bump_global_paint_epoch();
     }
 
     /// Extend text selection to the given point. Returns true if selection was updated.
@@ -3663,6 +3737,7 @@ fn is_style_image(msg: &DocumentEvent) -> bool {
 
 impl Drop for BaseDocument {
     fn drop(&mut self) {
+        self.clear_retained_scene_cache();
         #[cfg(feature = "devtools")]
         if let Some(provider) = &self.devtools_provider {
             provider.document_dropped();

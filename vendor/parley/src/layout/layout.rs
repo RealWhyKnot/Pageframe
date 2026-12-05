@@ -23,7 +23,6 @@ use core::fmt;
 #[derive(Clone)]
 pub struct Layout<B: Brush> {
     pub(crate) data: LayoutData<B>,
-    pub(crate) rtl_item_ends: alloc::vec::Vec<(usize, f32)>,
 }
 
 impl<B: Brush> fmt::Debug for Layout<B> {
@@ -55,7 +54,6 @@ impl<B: Brush> Layout<B> {
     /// prevent those fonts from being freed until dropping or reusing this layout.
     pub fn clear(&mut self) {
         self.data.clear();
-        self.rtl_item_ends.clear();
     }
 
     /// Returns the scale factor provided when creating the layout.
@@ -167,16 +165,19 @@ impl<B: Brush> Layout<B> {
 
     /// Iterator over inline boxes in text index order.
     pub fn inline_boxes(&self) -> impl ExactSizeIterator<Item = &InlineBox> + '_ {
-        self.data.inline_boxes.iter().map(|b| &b.inline_box)
+        self.data.inline_boxes().iter().map(|b| &b.inline_box)
     }
 
     /// Mutable iterator over the inline boxes in text index order.
     pub fn inline_boxes_mut(&mut self) -> impl ExactSizeIterator<Item = &mut InlineBox> + '_ {
-        self.data.inline_boxes.iter_mut().map(|b| &mut b.inline_box)
+        self.data
+            .inline_boxes_mut()
+            .iter_mut()
+            .map(|b| &mut b.inline_box)
     }
 
     pub fn break_candidate_positions(&self) -> impl Iterator<Item = (Line<'_, B>, f32, f32)> {
-        let mut growths = self.data.split_item_ceils.iter().peekable();
+        let mut growths = self.data.split_item_ceils().iter().peekable();
         let mut position = 0.0;
         let snap = |value: f32| {
             if self.data.quantize {
@@ -340,7 +341,6 @@ impl<B: Brush> Default for Layout<B> {
     fn default() -> Self {
         Self {
             data: LayoutData::default(),
-            rtl_item_ends: Default::default(),
         }
     }
 }

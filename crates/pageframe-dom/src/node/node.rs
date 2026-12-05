@@ -39,7 +39,7 @@ use style_dom::ElementState;
 use style_traits::values::ToCss;
 use stylo_taffy::CopyStyleGetters;
 use stylo_taffy::WritingModeExt;
-use taffy::{Cache, prelude::Layout};
+use taffy::prelude::Layout;
 use thin_vec::ThinVec;
 
 use super::stylo_data::{ComputedStyleRef, StyloData};
@@ -222,7 +222,7 @@ impl Node {
     pub fn columns(&self) -> Option<&crate::layout::multicol::ColumnLayout> {
         match &self.data {
             NodeData::Element(data) | NodeData::AnonymousBlock(data) => {
-                data.layout_data.as_deref()?.columns.as_deref()
+                data.layout_data.as_deref()?.columns()
             }
             _ => None,
         }
@@ -265,12 +265,12 @@ impl Node {
     }
 
     #[inline]
-    pub fn cache(&self) -> &Cache {
+    pub fn cache(&self) -> &crate::CompactLayoutCache {
         &self.layout_data().cache
     }
 
     #[inline]
-    pub fn cache_mut(&mut self) -> &mut Cache {
+    pub fn cache_mut(&mut self) -> &mut crate::CompactLayoutCache {
         &mut self.layout_data_mut().cache
     }
 
@@ -296,12 +296,12 @@ impl Node {
 
     #[inline]
     pub fn scroll_offset(&self) -> &crate::Point<f64> {
-        &self.layout_data().scroll_offset
+        self.layout_data().scroll_offset()
     }
 
     #[inline]
     pub fn scroll_offset_mut(&mut self) -> &mut crate::Point<f64> {
-        &mut self.layout_data_mut().scroll_offset
+        self.layout_data_mut().scroll_offset_mut()
     }
 
     #[inline]
@@ -581,6 +581,13 @@ impl Node {
     pub fn stacking_context(&self) -> Option<&StackingContext> {
         self.box_tree()
             .and_then(|tree| tree.stacking_context.as_deref())
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn stacking_context_mut(&mut self) -> Option<&mut StackingContext> {
+        self.try_box_tree_mut()
+            .and_then(|tree| tree.stacking_context.as_deref_mut())
     }
 
     #[inline]
@@ -2556,7 +2563,7 @@ impl Node {
                 .primary_styles()
                 .is_some_and(|style| !style.writing_mode.is_vertical());
         if is_inline {
-            self.layout_data().ruby_baseline
+            self.layout_data().ruby_baseline()
         } else {
             None
         }
@@ -3221,6 +3228,26 @@ mod test {
             std::mem::size_of::<crate::node::SpecialElementData>() <= 24,
             "SpecialElementData grew to {} bytes",
             std::mem::size_of::<crate::node::SpecialElementData>(),
+        );
+        assert!(
+            std::mem::size_of::<crate::CompactLayoutCache>() <= 80,
+            "CompactLayoutCache grew to {} bytes",
+            std::mem::size_of::<crate::CompactLayoutCache>(),
+        );
+        assert!(
+            std::mem::size_of::<crate::node::LayoutData>() <= 368,
+            "LayoutData grew to {} bytes",
+            std::mem::size_of::<crate::node::LayoutData>(),
+        );
+        assert!(
+            std::mem::size_of::<parley::layout::Layout<crate::node::TextBrush>>() <= 240,
+            "parley::Layout<TextBrush> grew to {} bytes",
+            std::mem::size_of::<parley::layout::Layout<crate::node::TextBrush>>(),
+        );
+        assert!(
+            std::mem::size_of::<crate::node::TextLayout>() <= 320,
+            "TextLayout grew to {} bytes",
+            std::mem::size_of::<crate::node::TextLayout>(),
         );
     }
 

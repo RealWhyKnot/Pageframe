@@ -94,18 +94,15 @@ impl LayoutPassState<'_> {
     ) -> Rect<f32> {
         let mut margin = self.ruby_line_margin(node_id, margin, parent_size);
         if self.is_line_ruby(node_id) {
-            margin.top -= self.nodes[node_id].layout_data().annotation.borrow;
+            margin.top -= self.nodes[node_id].layout_data().annotation().borrow;
         }
         margin
     }
 
     pub(super) fn record_annotation_extent(&mut self, node_id: NodeId, rise: f32, under: f32) {
-        let space = &mut self
-            .node_from_id_mut(taffy_node_id(node_id))
+        self.node_from_id_mut(taffy_node_id(node_id))
             .layout_data_mut()
-            .annotation;
-        space.rise = rise;
-        space.under = under;
+            .set_annotation_extent(rise, under);
     }
 
     pub(crate) fn borrow_annotation_space(
@@ -123,11 +120,10 @@ impl LayoutPassState<'_> {
                 rubies.push((index, id, 0.0_f32));
                 self.node_from_id_mut(taffy_node_id(id))
                     .layout_data_mut()
-                    .annotation
-                    .borrow = 0.0;
+                    .set_annotation_borrow(0.0);
             }
         }
-        let rises = |state: &Self, id: NodeId| state.nodes[id].layout_data().annotation.rise;
+        let rises = |state: &Self, id: NodeId| state.nodes[id].layout_data().annotation().rise;
         if rubies.iter().all(|&(_, id, _)| rises(self, id) <= 0.0) {
             return;
         }
@@ -155,8 +151,7 @@ impl LayoutPassState<'_> {
         for &(_, id, borrow) in &rubies {
             self.node_from_id_mut(taffy_node_id(id))
                 .layout_data_mut()
-                .annotation
-                .borrow = borrow / scale;
+                .set_annotation_borrow(borrow / scale);
         }
     }
 
@@ -181,8 +176,7 @@ impl LayoutPassState<'_> {
             };
         self.node_from_id_mut(taffy_node_id(node_id))
             .layout_data_mut()
-            .annotation
-            .block_end = block_end;
+            .set_annotation_block_end(block_end);
     }
 
     fn line_space_under(
@@ -211,7 +205,7 @@ impl LayoutPassState<'_> {
                     let id = NodeId::from_u64(placed.id);
                     over = over.min(placed.y);
                     under = under.max(if self.is_line_ruby(id) {
-                        let space = self.nodes[id].layout_data().annotation;
+                        let space = self.nodes[id].layout_data().annotation();
                         placed.y + (space.under - space.borrow) * scale
                     } else {
                         placed.y + placed.height
@@ -317,7 +311,7 @@ impl LayoutPassState<'_> {
     fn block_end_annotation_space(&self, node_id: NodeId) -> f32 {
         let node = &self.nodes[node_id];
         if node.flags.is_inline_root() {
-            return node.layout_data().annotation.block_end;
+            return node.layout_data().annotation().block_end;
         }
         let edges = self.edges(node_id, None);
         if edges.border.bottom != 0.0 || self.establishes_bfc(node_id) {

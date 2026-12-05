@@ -546,6 +546,7 @@ pub(crate) fn handle_pointerdown(
                     AbsoluteAxis::Vertical => page_y,
                 },
             });
+            doc.bump_global_paint_epoch();
             doc.shell_provider.request_redraw();
             return;
         }
@@ -716,6 +717,7 @@ fn handle_checkbox_click(
         }
         node.mark_ancestors_dirty();
     });
+    doc.invalidate_paint_epochs_for_node(node_id);
     let value = is_checked.to_string();
     dispatch_event(DomEvent::new(
         node_id,
@@ -746,6 +748,7 @@ fn handle_radio_click(
             }
             node.mark_ancestors_dirty();
         });
+        doc.invalidate_paint_epochs_for_node(node_id);
     }
     let value = String::from("true");
     dispatch_event(DomEvent::new(

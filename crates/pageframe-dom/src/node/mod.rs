@@ -26,7 +26,7 @@ pub use custom_widget::{
 };
 pub use element::{
     CanvasData, DateField, DateIndicator, DocumentData, ElementData, ElementRareData, GaugeRegion,
-    ImageData, ImageFallback, ImageResourceData, LayoutData, ListItemLayout,
+    ImageData, ImageFallback, ImageResourceData, LayoutColdData, LayoutData, ListItemLayout,
     ListItemLayoutPosition, Marker, MarkerShape, MarkerSymbol, NodeBoxTree, PixelFormat,
     RasterImageData, SpecialElementData, SpecialElementType, Status, UnsnappedBox,
 };
