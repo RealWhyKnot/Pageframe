@@ -516,6 +516,13 @@ pub(crate) fn call_js_helper(
 /// runtime bootstrap script) which maps camelCase property access
 /// (e.g. `style.gridTemplateColumns`) to `getPropertyValue`/`setProperty` calls.
 pub(crate) fn wrap_style_object(obj: JsObject, context: &mut Context) -> JsValue {
+    if let Ok(ctx) = dom_ctx(context) {
+        let _ = crate::runtime::bootstrap::ensure_lazy_module(
+            &ctx,
+            crate::runtime::bootstrap::MOD_STYLE,
+            context,
+        );
+    }
     let wrapper = context
         .global_object()
         .get(boa_engine::js_string!("__pageframe_wrap_style"), context)

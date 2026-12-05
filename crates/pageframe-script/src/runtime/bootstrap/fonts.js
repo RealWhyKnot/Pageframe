@@ -12,10 +12,16 @@
         },
     };
     fontFaceSet.ready = Promise.resolve(fontFaceSet);
-    Object.defineProperty(Object.getPrototypeOf(document), "fonts", {
-        get() {
-            return fontFaceSet;
-        },
-        enumerable: true,
-        configurable: true,
-    });
+    {
+        const docProto = Object.getPrototypeOf(document);
+        const canInstallProto = globalThis.__pageframe_can_install_proto;
+        if (!canInstallProto || canInstallProto(docProto, "fonts")) {
+            Object.defineProperty(docProto, "fonts", {
+                get() {
+                    return fontFaceSet;
+                },
+                enumerable: true,
+                configurable: true,
+            });
+        }
+    }

@@ -1,4 +1,4 @@
-    if (typeof globalThis.EventSource === "undefined") {
+    if (!Object.hasOwn(globalThis, "EventSource")) {
         const makeEvent = (target, type, init) => ({ type, target, currentTarget: target, ...init });
         class EventSource {
             static CONNECTING = 0;

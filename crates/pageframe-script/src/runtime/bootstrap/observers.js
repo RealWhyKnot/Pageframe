@@ -285,8 +285,8 @@
             }
         }
 
-        if (typeof globalThis.ResizeObserver === "undefined") globalThis.ResizeObserver = ResizeObserver;
-        if (typeof globalThis.ResizeObserverEntry === "undefined") globalThis.ResizeObserverEntry = ResizeObserverEntry;
-        if (typeof globalThis.IntersectionObserver === "undefined") globalThis.IntersectionObserver = IntersectionObserver;
-        if (typeof globalThis.IntersectionObserverEntry === "undefined") globalThis.IntersectionObserverEntry = IntersectionObserverEntry;
+        if (!Object.hasOwn(globalThis, "ResizeObserver")) globalThis.ResizeObserver = ResizeObserver;
+        if (!Object.hasOwn(globalThis, "ResizeObserverEntry")) globalThis.ResizeObserverEntry = ResizeObserverEntry;
+        if (!Object.hasOwn(globalThis, "IntersectionObserver")) globalThis.IntersectionObserver = IntersectionObserver;
+        if (!Object.hasOwn(globalThis, "IntersectionObserverEntry")) globalThis.IntersectionObserverEntry = IntersectionObserverEntry;
     }

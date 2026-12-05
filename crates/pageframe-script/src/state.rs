@@ -115,9 +115,13 @@ pub(crate) struct RuntimeState {
     pub canvas: crate::canvas::CanvasRegistry,
     pub media: crate::media::MediaRegistry,
     /// Bitmask of lazily-loaded JS bootstrap modules that have been evaluated.
-    pub loaded_modules: u8,
+    pub loaded_modules: u16,
     /// JS helper registered by core bootstrap to remove lazy placeholders before a module loads.
     pub lazy_cleanup: Option<JsObject>,
+    /// Core `Event` constructor cached right after core bootstrap (immune to user global overrides).
+    pub event_ctor: Option<JsObject>,
+    /// Core `EventTarget` constructor cached right after core bootstrap (immune to user global overrides).
+    pub event_target_ctor: Option<JsObject>,
     /// Detached subtree roots retained while JS wrappers or mutation records may reference them.
     pub detached_nodes: HashSet<NodeId>,
     /// Approximate external native heap bytes allocated since the last forced Boa GC.

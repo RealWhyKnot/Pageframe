@@ -1,3 +1,35 @@
+    const styleProto = globalThis.__pageframe_style_proto ?? null;
+    const computedStyleProto = globalThis.__pageframe_computed_style_proto ?? null;
+    const cssPropertyNames = __pageframe_css_property_names;
+    const cssPropertySupported = __pageframe_css_property_supported;
+    delete globalThis.__pageframe_style_proto;
+    delete globalThis.__pageframe_computed_style_proto;
+    delete globalThis.__pageframe_css_property_names;
+    delete globalThis.__pageframe_css_property_supported;
+
+    if (styleProto) {
+        const CSSStyleDeclaration = function CSSStyleDeclaration() {
+            throw new TypeError("Illegal constructor");
+        };
+        CSSStyleDeclaration.prototype = styleProto;
+        Object.defineProperty(styleProto, "constructor", {
+            value: CSSStyleDeclaration,
+            writable: true,
+            configurable: true,
+        });
+        Object.defineProperty(CSSStyleDeclaration, Symbol.hasInstance, {
+            value: (value) => {
+                if (typeof value !== "object" || value === null) return false;
+                return styleProto.isPrototypeOf(value)
+                    || (computedStyleProto !== null && computedStyleProto.isPrototypeOf(value));
+            },
+            configurable: true,
+        });
+        if (!Object.hasOwn(globalThis, "CSSStyleDeclaration")) {
+            globalThis.CSSStyleDeclaration = CSSStyleDeclaration;
+        }
+    }
+
     // A Proxy wrapper for CSSStyleDeclaration objects which maps camelCase
     // property access (e.g. `style.gridTemplateColumns`) onto
     // `getPropertyValue`/`setProperty` calls with kebab-case property names.
@@ -25,7 +57,7 @@
     const stylePrototypes = new WeakSet();
     const installStyleProperties = (proto) => {
         if (stylePrototypes.has(proto)) return;
-        for (const name of __pageframe_css_property_names()) {
+        for (const name of cssPropertyNames()) {
             const camel = name.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
             const attributes = [name, camel];
             if (name.startsWith("-webkit-")) {
@@ -83,7 +115,7 @@
                     if (prop === Symbol.iterator) return true;
                 }
                 return (
-                    isCssPropName(prop) && __pageframe_css_property_supported(toKebab(prop))
+                    isCssPropName(prop) && cssPropertySupported(toKebab(prop))
                 );
             },
             ownKeys(target) {

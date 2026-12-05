@@ -164,7 +164,7 @@
             ["MutationRecord", MutationRecord],
             ["WebKitMutationObserver", MutationObserver],
         ]) {
-            if (typeof globalThis[name] === "undefined") {
+            if (!Object.hasOwn(globalThis, name)) {
                 Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
             }
         }

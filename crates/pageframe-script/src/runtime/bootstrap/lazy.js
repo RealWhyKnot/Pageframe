@@ -64,30 +64,95 @@
             });
         };
 
+        const defineLazyGlobalAccessor = (name, moduleName) => {
+            if (Object.hasOwn(globalThis, name) || Object.hasOwn(lazyGlobalHost, name)) return;
+            const getter = function () {
+                nativeLoad(moduleName);
+                return globalThis[name];
+            };
+            const setter = function (value) {
+                nativeLoad(moduleName);
+                globalThis[name] = value;
+            };
+            Object.defineProperty(lazyGlobalHost, name, {
+                get: getter,
+                set: setter,
+                enumerable: false,
+                configurable: true,
+            });
+            addCleanup(moduleName, () => {
+                const desc = Object.getOwnPropertyDescriptor(lazyGlobalHost, name);
+                if (desc && desc.get === getter) {
+                    delete lazyGlobalHost[name];
+                }
+            });
+        };
+
         const defineLazyGlobals = (moduleName, names) => {
             for (const name of names) defineLazyGlobal(name, moduleName);
         };
 
-        const defineLazyProtoGetter = (proto, prop, moduleName) => {
+        const LAZY_TRAP = Symbol("pageframe.lazyTrap");
+        const restoredPrevious = new WeakMap();
+        const markRestoredPrevious = (target, prop) => {
+            let set = restoredPrevious.get(target);
+            if (!set) {
+                set = new Set();
+                restoredPrevious.set(target, set);
+            }
+            set.add(prop);
+        };
+        Object.defineProperty(globalThis, "__pageframe_can_install_proto", {
+            value: (target, prop) => {
+                const desc = Object.getOwnPropertyDescriptor(target, prop);
+                return (
+                    !desc ||
+                    Boolean(desc.get?.[LAZY_TRAP] || desc.value?.[LAZY_TRAP]) ||
+                    Boolean(restoredPrevious.get(target)?.has(prop))
+                );
+            },
+            configurable: true,
+        });
+
+        const defineLazyProtoAccessor = (proto, prop, moduleName, writable) => {
             if (!proto) return;
             const previous = Object.getOwnPropertyDescriptor(proto, prop);
             const getter = function () {
                 nativeLoad(moduleName);
+                const current = Object.getOwnPropertyDescriptor(proto, prop);
+                if (current && current.get === getter) return undefined;
                 return this[prop];
             };
-            Object.defineProperty(proto, prop, {
+            getter[LAZY_TRAP] = true;
+            const desc = {
                 get: getter,
                 enumerable: true,
                 configurable: true,
-            });
+            };
+            if (writable) {
+                const setter = function (value) {
+                    nativeLoad(moduleName);
+                    const current = Object.getOwnPropertyDescriptor(proto, prop);
+                    if (current && current.set === setter) return;
+                    this[prop] = value;
+                };
+                setter[LAZY_TRAP] = true;
+                desc.set = setter;
+            }
+            Object.defineProperty(proto, prop, desc);
             if (previous) {
                 addCleanup(moduleName, () => {
-                    const desc = Object.getOwnPropertyDescriptor(proto, prop);
-                    if (desc && desc.get === getter) {
+                    const current = Object.getOwnPropertyDescriptor(proto, prop);
+                    if (current && current.get === getter) {
                         Object.defineProperty(proto, prop, previous);
+                        markRestoredPrevious(proto, prop);
                     }
                 });
             }
+        };
+
+        const defineLazyProtoGetter = (proto, prop, moduleName) => {
+            defineLazyProtoAccessor(proto, prop, moduleName, false);
         };
 
         const defineLazyProtoMethod = (proto, prop, moduleName) => {
@@ -96,9 +161,11 @@
             const trampoline = {
                 [prop](...args) {
                     nativeLoad(moduleName);
+                    if (proto[prop] === trampoline) return undefined;
                     return proto[prop].apply(this, args);
                 },
             }[prop];
+            trampoline[LAZY_TRAP] = true;
             Object.defineProperty(proto, prop, {
                 value: trampoline,
                 writable: true,
@@ -110,12 +177,14 @@
                     const desc = Object.getOwnPropertyDescriptor(proto, prop);
                     if (desc && desc.value === trampoline) {
                         Object.defineProperty(proto, prop, previous);
+                        markRestoredPrevious(proto, prop);
                     }
                 });
             }
         };
 
         const elementProto = globalThis.Element ? globalThis.Element.prototype : null;
+        const documentProto = Object.getPrototypeOf(document);
 
         // 1. Geometry (geometry.js)
         defineLazyGlobals("geometry", [
@@ -152,7 +221,7 @@
             "CSSViewTransitionRule", "CSSAppearanceBaseRule", "CSSCustomMediaRule",
             "CSSKeyframeRule", "CSSKeyframesRule",
         ]);
-        defineLazyProtoGetter(Object.getPrototypeOf(document), "fonts", "stylesheets");
+        defineLazyProtoGetter(documentProto, "fonts", "stylesheets");
 
         // 4. Canvas (canvas.js + canvas::init_lazy)
         defineLazyGlobals("canvas", [
@@ -180,4 +249,52 @@
             "IntersectionObserver", "IntersectionObserverEntry",
             "MutationObserver", "MutationRecord", "WebKitMutationObserver",
         ]);
+
+        // 7. Web APIs (web_apis.js)
+        defineLazyGlobals("web_apis", [
+            "performance", "PerformanceEntry",
+            "Storage", "localStorage", "sessionStorage",
+            "MediaQueryList", "matchMedia",
+            "crypto",
+            "requestIdleCallback", "cancelIdleCallback",
+            "Blob", "File", "FileReader",
+            "Clipboard",
+        ]);
+        if (globalThis.navigator && typeof globalThis.navigator === "object") {
+            defineLazyProtoGetter(globalThis.navigator, "clipboard", "web_apis");
+        }
+
+        // 8. Location & History (location.js)
+        defineLazyGlobalAccessor("location", "location");
+        defineLazyGlobals("location", ["Location", "history", "History"]);
+        defineLazyProtoAccessor(documentProto, "location", "location", true);
+        for (const prop of ["URL", "documentURI", "baseURI", "visibilityState", "hidden"]) {
+            defineLazyProtoGetter(documentProto, prop, "location");
+        }
+
+        // 9. Style Proxy & CSSStyleDeclaration (style.js)
+        defineLazyGlobals("style", ["CSSStyleDeclaration", "__pageframe_wrap_style"]);
+
+        // 10. Extended Event subclasses (events_ext.js)
+        defineLazyGlobals("events_ext", [
+            "UIEvent", "MouseEvent", "PointerEvent", "WheelEvent",
+            "KeyboardEvent", "InputEvent", "FocusEvent", "CompositionEvent",
+            "TouchEvent", "CustomEvent", "MessageEvent", "ErrorEvent",
+            "HashChangeEvent", "PopStateEvent", "PageTransitionEvent",
+            "ProgressEvent", "MediaQueryListEvent", "PromiseRejectionEvent",
+            "SubmitEvent", "ToggleEvent", "AnimationEvent", "TransitionEvent",
+        ]);
+
+        // 11. Elements (elements.js: Image, <dialog>, pointer capture, click)
+        defineLazyGlobals("elements", ["Image"]);
+        defineLazyProtoAccessor(elementProto, "open", "elements", true);
+        defineLazyProtoAccessor(elementProto, "returnValue", "elements", true);
+        for (const method of [
+            "decode",
+            "show", "showModal", "close", "requestClose",
+            "setPointerCapture", "releasePointerCapture", "hasPointerCapture",
+            "click",
+        ]) {
+            defineLazyProtoMethod(elementProto, method, "elements");
+        }
     }

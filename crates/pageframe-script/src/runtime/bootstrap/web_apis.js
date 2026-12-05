@@ -1,6 +1,8 @@
-    if (typeof globalThis.performance !== "object") {
-        const now = __pageframe_performance_now;
-        const timeOrigin = Date.now() - now();
+    const BaseEventTarget = globalThis.__pageframe_base_event_target ?? globalThis.EventTarget;
+    delete globalThis.__pageframe_base_event_target;
+    const perfNow = __pageframe_performance_now;
+    {
+        const timeOrigin = Date.now() - perfNow();
         const entries = [];
         class PerformanceEntry {
             constructor(name, entryType, startTime, duration, detail) {
@@ -27,16 +29,16 @@
         };
         const performance = {
             timeOrigin,
-            now: () => now(),
+            now: () => perfNow(),
             mark(name, options) {
-                const entry = new PerformanceEntry(String(name), "mark", options?.startTime ?? now(), 0, options?.detail);
+                const entry = new PerformanceEntry(String(name), "mark", options?.startTime ?? perfNow(), 0, options?.detail);
                 entries.push(entry);
                 return entry;
             },
             measure(name, startOrOptions, endMark) {
                 const options = typeof startOrOptions === "object" && startOrOptions !== null ? startOrOptions : null;
                 const start = markTime(options ? options.start : startOrOptions) ?? 0;
-                const end = markTime(options ? options.end : endMark) ?? now();
+                const end = markTime(options ? options.end : endMark) ?? perfNow();
                 const entry = new PerformanceEntry(String(name), "measure", start, end - start, options?.detail);
                 entries.push(entry);
                 return entry;
@@ -57,8 +59,8 @@
             },
             toJSON() { return { timeOrigin }; },
         };
-        globalThis.PerformanceEntry = PerformanceEntry;
-        globalThis.performance = performance;
+        if (!Object.hasOwn(globalThis, "PerformanceEntry")) globalThis.PerformanceEntry = PerformanceEntry;
+        if (!Object.hasOwn(globalThis, "performance")) globalThis.performance = performance;
     }
 
     {
@@ -96,11 +98,13 @@
                 },
             });
         };
-        globalThis.Storage = function Storage() {
-            throw new TypeError("Illegal constructor");
-        };
-        if (typeof globalThis.localStorage === "undefined") globalThis.localStorage = makeStorage();
-        if (typeof globalThis.sessionStorage === "undefined") globalThis.sessionStorage = makeStorage();
+        if (!Object.hasOwn(globalThis, "Storage")) {
+            globalThis.Storage = function Storage() {
+                throw new TypeError("Illegal constructor");
+            };
+        }
+        if (!Object.hasOwn(globalThis, "localStorage")) globalThis.localStorage = makeStorage();
+        if (!Object.hasOwn(globalThis, "sessionStorage")) globalThis.sessionStorage = makeStorage();
     }
 
     {
@@ -198,7 +202,7 @@
             return String(query).split(",").some((part) => evaluateCondition(part, values));
         };
         const lists = new Set();
-        class MediaQueryList extends EventTarget {
+        class MediaQueryList extends BaseEventTarget {
             #media;
             #matches;
             onchange = null;
@@ -226,20 +230,23 @@
         }
         const refresh = MediaQueryList.prototype.refresh;
         delete MediaQueryList.prototype.refresh;
-        globalThis.MediaQueryList = MediaQueryList;
+        if (!Object.hasOwn(globalThis, "MediaQueryList")) globalThis.MediaQueryList = MediaQueryList;
         globalThis.__pageframe_media_changed = () => {
             for (const list of lists) refresh.call(list);
         };
-        globalThis.matchMedia = function matchMedia(query) {
-            if (arguments.length === 0) {
-                throw new TypeError("Failed to execute 'matchMedia' on 'Window': 1 argument required, but only 0 present.");
-            }
-            const media = String(query).trim().replace(/\s+/g, " ").toLowerCase();
-            return new MediaQueryList(media === "" ? "" : media);
-        };
+        if (!Object.hasOwn(globalThis, "matchMedia")) {
+            globalThis.matchMedia = function matchMedia(query) {
+                if (arguments.length === 0) {
+                    throw new TypeError("Failed to execute 'matchMedia' on 'Window': 1 argument required, but only 0 present.");
+                }
+                const media = String(query).trim().replace(/\s+/g, " ").toLowerCase();
+                return new MediaQueryList(media === "" ? "" : media);
+            };
+        }
     }
 
-    if (typeof globalThis.crypto !== "object") {
+    if (!Object.hasOwn(globalThis, "crypto")) {
+        const readRandomBytes = __pageframe_random_bytes;
         const fill = (array) => {
             if (!ArrayBuffer.isView(array) || array instanceof Float32Array || array instanceof Float64Array || array instanceof DataView) {
                 throw new DOMException("Failed to execute 'getRandomValues' on 'Crypto': The provided ArrayBufferView is of type '" + (array?.constructor?.name ?? typeof array) + "', which is not an integer array type.", "TypeMismatchError");
@@ -247,7 +254,7 @@
             if (array.byteLength > 65536) {
                 throw new DOMException("Failed to execute 'getRandomValues' on 'Crypto': The ArrayBufferView's byte length (" + array.byteLength + ") exceeds the number of bytes of entropy available via this API (65536).", "QuotaExceededError");
             }
-            const bytes = __pageframe_random_bytes(array.byteLength);
+            const bytes = readRandomBytes(array.byteLength);
             new Uint8Array(array.buffer, array.byteOffset, array.byteLength).set(bytes);
             return array;
         };
@@ -263,24 +270,26 @@
         };
     }
 
-    if (typeof globalThis.requestIdleCallback !== "function") {
+    if (!Object.hasOwn(globalThis, "requestIdleCallback")) {
         globalThis.requestIdleCallback = function requestIdleCallback(callback, options) {
             if (typeof callback !== "function") {
                 throw new TypeError("Failed to execute 'requestIdleCallback' on 'Window': parameter 1 is not of type 'IdleRequestCallback'.");
             }
             const timeout = Number(options?.timeout) || 0;
-            const start = performance.now();
+            const start = perfNow();
             return setTimeout(() => {
-                const didTimeout = timeout > 0 && performance.now() - start >= timeout;
-                callback({ didTimeout, timeRemaining: () => Math.max(0, 50 - (performance.now() - start - 1)) });
+                const didTimeout = timeout > 0 && perfNow() - start >= timeout;
+                callback({ didTimeout, timeRemaining: () => Math.max(0, 50 - (perfNow() - start - 1)) });
             }, 1);
         };
+    }
+    if (!Object.hasOwn(globalThis, "cancelIdleCallback")) {
         globalThis.cancelIdleCallback = function cancelIdleCallback(handle) {
             clearTimeout(handle);
         };
     }
 
-    if (typeof globalThis.Blob !== "function") {
+    {
         const blobBytes = new WeakMap();
         const partBytes = (part) => {
             if (part instanceof Blob) return blobBytes.get(part);
@@ -327,7 +336,7 @@
             get webkitRelativePath() { return ""; }
             get [Symbol.toStringTag]() { return "File"; }
         }
-        class FileReader extends EventTarget {
+        class FileReader extends BaseEventTarget {
             static EMPTY = 0;
             static LOADING = 1;
             static DONE = 2;
@@ -389,9 +398,9 @@
                 this.dispatchEvent(new ProgressEvent("loadend"));
             }
         }
-        globalThis.Blob = Blob;
-        globalThis.File = File;
-        globalThis.FileReader = FileReader;
+        if (!Object.hasOwn(globalThis, "Blob")) globalThis.Blob = Blob;
+        if (!Object.hasOwn(globalThis, "File")) globalThis.File = File;
+        if (!Object.hasOwn(globalThis, "FileReader")) globalThis.FileReader = FileReader;
         globalThis.__pageframe_blob_bytes = (blob) => blobBytes.get(blob);
     }
 
@@ -399,7 +408,7 @@
         const writeClipboardText = __pageframe_clipboard_write_text;
         delete globalThis.__pageframe_clipboard_write_text;
         const token = Symbol("Clipboard");
-        class Clipboard extends EventTarget {
+        class Clipboard extends BaseEventTarget {
             constructor(key) {
                 if (key !== token) throw new TypeError("Illegal constructor");
                 super();
@@ -424,10 +433,17 @@
             }
         }
         const clipboard = new Clipboard(token);
-        globalThis.Clipboard = Clipboard;
-        Object.defineProperty(navigator, "clipboard", {
-            get: () => clipboard,
-            enumerable: true,
-            configurable: true,
-        });
+        if (!Object.hasOwn(globalThis, "Clipboard")) globalThis.Clipboard = Clipboard;
+        const canInstallProto = globalThis.__pageframe_can_install_proto;
+        if (
+            globalThis.navigator
+            && typeof globalThis.navigator === "object"
+            && (!canInstallProto || canInstallProto(globalThis.navigator, "clipboard"))
+        ) {
+            Object.defineProperty(globalThis.navigator, "clipboard", {
+                get: () => clipboard,
+                enumerable: true,
+                configurable: true,
+            });
+        }
     }

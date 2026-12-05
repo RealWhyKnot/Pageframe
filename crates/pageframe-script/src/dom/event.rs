@@ -429,7 +429,15 @@ pub(crate) fn create_event_for_dom_event(
     context: &mut Context,
 ) -> JsObject {
     let event = create_event(ctx, data.name(), init, target, context);
-    adopt_interface(&event, interface_name(data), context);
+    let iface = interface_name(data);
+    if iface != "Event" {
+        let _ = crate::runtime::bootstrap::ensure_lazy_module(
+            ctx,
+            crate::runtime::bootstrap::MOD_EVENTS_EXT,
+            context,
+        );
+    }
+    adopt_interface(&event, iface, context);
     if let Some(pointer) = pointer_event_data(data) {
         add_pointer_identity(&event, pointer, context);
     }

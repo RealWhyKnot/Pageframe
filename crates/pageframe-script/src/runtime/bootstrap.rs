@@ -8,84 +8,56 @@ use super::{css, events, media, net, timers, window};
 use crate::dom::{dom_ctx, node_wrapper, to_rust_string};
 use crate::state::DomCtx;
 
-pub(crate) const MOD_GEOMETRY: u8 = 1 << 0;
-pub(crate) const MOD_MEDIA: u8 = 1 << 1;
-pub(crate) const MOD_STYLESHEETS: u8 = 1 << 2;
-pub(crate) const MOD_CANVAS: u8 = 1 << 3;
-pub(crate) const MOD_NETWORK: u8 = 1 << 4;
-pub(crate) const MOD_OBSERVERS: u8 = 1 << 5;
+pub(crate) const MOD_GEOMETRY: u16 = 1 << 0;
+pub(crate) const MOD_MEDIA: u16 = 1 << 1;
+pub(crate) const MOD_STYLESHEETS: u16 = 1 << 2;
+pub(crate) const MOD_CANVAS: u16 = 1 << 3;
+pub(crate) const MOD_NETWORK: u16 = 1 << 4;
+pub(crate) const MOD_OBSERVERS: u16 = 1 << 5;
+pub(crate) const MOD_WEB_APIS: u16 = 1 << 6;
+pub(crate) const MOD_LOCATION: u16 = 1 << 7;
+pub(crate) const MOD_STYLE: u16 = 1 << 8;
+pub(crate) const MOD_EVENTS_EXT: u16 = 1 << 9;
+pub(crate) const MOD_ELEMENTS: u16 = 1 << 10;
 
-const GEOMETRY_JS: &str = include_str!("../geometry.js");
+macro_rules! bootstrap_js {
+    ($rel:literal) => {
+        include_str!(concat!(env!("OUT_DIR"), "/runtime/bootstrap/", $rel))
+    };
+}
 
-const MEDIA_JS: &str = concat!(
-    "(function () {\n",
-    include_str!("bootstrap/media.js"),
-    "\n})();\n",
-);
+macro_rules! lazy_iife {
+    ($($rel:literal),+ $(,)?) => {
+        concat!("(function () {\n", $(bootstrap_js!($rel), "\n",)+ "})();\n")
+    };
+}
 
-const STYLESHEETS_JS: &str = concat!(
-    "(function () {\n",
-    include_str!("bootstrap/stylesheets.js"),
-    "\n",
-    include_str!("bootstrap/fonts.js"),
-    "\n})();\n",
-);
-
-const CANVAS_JS: &str = concat!(
-    "(function () {\n",
-    include_str!("bootstrap/canvas.js"),
-    "\n})();\n",
-);
-
-const NETWORK_JS: &str = concat!(
-    "(function () {\n",
-    include_str!("bootstrap/url_search_params.js"),
-    "\n",
-    include_str!("bootstrap/fetch.js"),
-    "\n",
-    include_str!("bootstrap/event_source.js"),
-    "\n})();\n",
-);
-
-const OBSERVERS_JS: &str = concat!(
-    "(function () {\n",
-    include_str!("bootstrap/observers.js"),
-    "\n",
-    include_str!("bootstrap/mutation_observer.js"),
-    "\n})();\n",
-);
+const GEOMETRY_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/geometry.js"));
+const MEDIA_JS: &str = lazy_iife!("media.js");
+const STYLESHEETS_JS: &str = lazy_iife!("stylesheets.js", "fonts.js");
+const CANVAS_JS: &str = lazy_iife!("canvas.js");
+const NETWORK_JS: &str = lazy_iife!("url_search_params.js", "fetch.js", "event_source.js");
+const OBSERVERS_JS: &str = lazy_iife!("observers.js", "mutation_observer.js");
+const WEB_APIS_JS: &str = lazy_iife!("web_apis.js");
+const LOCATION_JS: &str = lazy_iife!("location.js");
+const STYLE_JS: &str = lazy_iife!("style.js");
+const EVENTS_EXT_JS: &str = lazy_iife!("events_ext.js");
+const ELEMENTS_JS: &str = lazy_iife!("elements.js");
 
 // Lean core bootstrap evaluated eagerly on `ScriptRuntime::new`. Heavy feature
-// modules (geometry, media, stylesheets/fonts, canvas, network, observers) are
-// installed as lazy traps by `bootstrap/lazy.js` and evaluated on first access.
-pub(super) const CORE_BOOTSTRAP_JS: &str = concat!(
-    "\n(function () {\n",
-    include_str!("bootstrap/window.js"),
-    "\n",
-    include_str!("bootstrap/location.js"),
-    "\n",
-    include_str!("bootstrap/events.js"),
-    "\n",
-    include_str!("bootstrap/web_apis.js"),
-    "\n",
-    include_str!("bootstrap/dom_exception.js"),
-    "\n",
-    include_str!("bootstrap/style.js"),
-    "\n",
-    include_str!("bootstrap/interfaces.js"),
-    "\n",
-    include_str!("bootstrap/node_constants.js"),
-    "\n",
-    include_str!("bootstrap/element_interfaces.js"),
-    "\n",
-    include_str!("bootstrap/elements.js"),
-    "\n",
-    include_str!("bootstrap/ipc.js"),
-    "\n",
-    include_str!("bootstrap/css.js"),
-    "\n",
-    include_str!("bootstrap/lazy.js"),
-    "\n})();\n",
+// modules (geometry, media, stylesheets/fonts, canvas, network, observers,
+// web_apis, location, style, events_ext, elements) are installed as lazy traps
+// by `bootstrap/lazy.js` and evaluated on first access.
+pub(super) const CORE_BOOTSTRAP_JS: &str = lazy_iife!(
+    "window.js",
+    "events.js",
+    "dom_exception.js",
+    "interfaces.js",
+    "node_constants.js",
+    "element_interfaces.js",
+    "ipc.js",
+    "css.js",
+    "lazy.js",
 );
 
 pub(super) fn register_globals(ctx: &DomCtx, context: &mut Context) {
@@ -102,7 +74,7 @@ pub(super) fn register_globals(ctx: &DomCtx, context: &mut Context) {
     );
 }
 
-fn module_name_for_bit(module_bit: u8) -> &'static str {
+fn module_name_for_bit(module_bit: u16) -> &'static str {
     match module_bit {
         MOD_GEOMETRY => "geometry",
         MOD_MEDIA => "media",
@@ -110,11 +82,16 @@ fn module_name_for_bit(module_bit: u8) -> &'static str {
         MOD_CANVAS => "canvas",
         MOD_NETWORK => "network",
         MOD_OBSERVERS => "observers",
+        MOD_WEB_APIS => "web_apis",
+        MOD_LOCATION => "location",
+        MOD_STYLE => "style",
+        MOD_EVENTS_EXT => "events_ext",
+        MOD_ELEMENTS => "elements",
         _ => "",
     }
 }
 
-fn module_bit_for_name(name: &str) -> Option<u8> {
+fn module_bit_for_name(name: &str) -> Option<u16> {
     match name {
         "geometry" => Some(MOD_GEOMETRY),
         "media" => Some(MOD_MEDIA),
@@ -122,6 +99,11 @@ fn module_bit_for_name(name: &str) -> Option<u8> {
         "canvas" => Some(MOD_CANVAS),
         "network" => Some(MOD_NETWORK),
         "observers" => Some(MOD_OBSERVERS),
+        "web_apis" => Some(MOD_WEB_APIS),
+        "location" => Some(MOD_LOCATION),
+        "style" => Some(MOD_STYLE),
+        "events_ext" => Some(MOD_EVENTS_EXT),
+        "elements" => Some(MOD_ELEMENTS),
         _ => None,
     }
 }
@@ -131,7 +113,7 @@ fn module_bit_for_name(name: &str) -> Option<u8> {
 /// registering any native helpers it requires.
 pub(crate) fn ensure_lazy_module(
     ctx: &DomCtx,
-    module_bit: u8,
+    module_bit: u16,
     context: &mut Context,
 ) -> JsResult<()> {
     let cleanup = {
@@ -153,7 +135,15 @@ pub(crate) fn ensure_lazy_module(
     }
 
     let source = match module_bit {
-        MOD_GEOMETRY => GEOMETRY_JS,
+        MOD_GEOMETRY => {
+            register_global_fn(
+                context,
+                "__pageframe_parse_transform",
+                1,
+                css::parse_transform,
+            );
+            GEOMETRY_JS
+        }
         MOD_MEDIA => {
             crate::media::init(context);
             MEDIA_JS
@@ -173,6 +163,26 @@ pub(crate) fn ensure_lazy_module(
         MOD_OBSERVERS => {
             register_mutation_natives(context);
             OBSERVERS_JS
+        }
+        MOD_WEB_APIS => {
+            register_web_apis_natives(ctx, context);
+            WEB_APIS_JS
+        }
+        MOD_LOCATION => {
+            register_location_natives(ctx, context);
+            LOCATION_JS
+        }
+        MOD_STYLE => {
+            register_style_natives(ctx, context);
+            STYLE_JS
+        }
+        MOD_EVENTS_EXT => {
+            register_events_ext_natives(ctx, context);
+            EVENTS_EXT_JS
+        }
+        MOD_ELEMENTS => {
+            register_elements_natives(ctx, context);
+            ELEMENTS_JS
         }
         _ => return Ok(()),
     };
@@ -292,12 +302,35 @@ fn register_timer_and_event_globals(context: &mut Context) {
 }
 
 fn register_platform_globals(context: &mut Context) {
+    // Embedder message channel (see `ScriptDocument::take_messages`)
+    register_global_fn(context, "__pageframe_send_message", 1, window::send_message);
+    register_global_fn(context, "__pageframe_ipc_send", 3, crate::ipc::send);
+}
+
+fn register_web_apis_natives(ctx: &DomCtx, context: &mut Context) {
+    let event_target = ctx.state.borrow().event_target_ctor.clone();
+    if let Some(ctor) = event_target {
+        register_global(context, "__pageframe_base_event_target", ctor.into());
+    }
     register_global_fn(
         context,
         "__pageframe_performance_now",
         0,
         media::performance_now,
     );
+    register_global_fn(context, "__pageframe_media_env", 0, media::media_env);
+    register_global_fn(context, "__pageframe_random_bytes", 1, media::random_bytes);
+    register_global_fn(
+        context,
+        "__pageframe_clipboard_write_text",
+        1,
+        window::clipboard_write_text,
+    );
+}
+
+fn register_location_natives(ctx: &DomCtx, context: &mut Context) {
+    let doc_proto = ctx.state.borrow().protos().document.clone();
+    register_global(context, "__pageframe_document_proto", doc_proto.into());
     register_global_fn(context, "__pageframe_document_url", 0, media::document_url);
     register_global_fn(
         context,
@@ -306,23 +339,50 @@ fn register_platform_globals(context: &mut Context) {
         media::set_document_url,
     );
     register_global_fn(context, "__pageframe_navigate", 1, media::navigate);
-    register_global_fn(context, "__pageframe_media_env", 0, media::media_env);
-    register_global_fn(context, "__pageframe_random_bytes", 1, media::random_bytes);
-
-    // Embedder message channel (see `ScriptDocument::take_messages`)
-    register_global_fn(context, "__pageframe_send_message", 1, window::send_message);
     register_global_fn(
         context,
         "__pageframe_document_hidden",
         0,
         window::document_hidden,
     );
+}
+
+fn register_style_natives(ctx: &DomCtx, context: &mut Context) {
+    let (style_proto, computed_style_proto) = {
+        let state = ctx.state.borrow();
+        let protos = state.protos();
+        (protos.style.clone(), protos.computed_style.clone())
+    };
+    register_global(context, "__pageframe_style_proto", style_proto.into());
+    register_global(
+        context,
+        "__pageframe_computed_style_proto",
+        computed_style_proto.into(),
+    );
     register_global_fn(
         context,
-        "__pageframe_clipboard_write_text",
-        1,
-        window::clipboard_write_text,
+        "__pageframe_css_property_names",
+        0,
+        |_, _, context| Ok(css::css_property_names(context)),
     );
+    register_global_fn(
+        context,
+        "__pageframe_css_property_supported",
+        1,
+        css::css_property_supported,
+    );
+}
+
+fn register_events_ext_natives(ctx: &DomCtx, context: &mut Context) {
+    let event_ctor = ctx.state.borrow().event_ctor.clone();
+    if let Some(ctor) = event_ctor {
+        register_global(context, "__pageframe_base_event", ctor.into());
+    }
+}
+
+fn register_elements_natives(ctx: &DomCtx, context: &mut Context) {
+    let element_proto = ctx.state.borrow().protos().element.clone();
+    register_global(context, "__pageframe_element_proto", element_proto.into());
     register_global_fn(
         context,
         "__pageframe_dialog_set_modal",
@@ -336,7 +396,6 @@ fn register_platform_globals(context: &mut Context) {
         window::dialog_is_modal,
     );
     register_global_fn(context, "__pageframe_active_modal", 0, window::active_modal);
-    register_global_fn(context, "__pageframe_ipc_send", 3, crate::ipc::send);
 }
 
 fn register_network_natives(context: &mut Context) {
@@ -363,33 +422,13 @@ fn register_network_natives(context: &mut Context) {
 }
 
 fn register_css_and_viewport_globals(context: &mut Context) {
-    // CSS property support check, used by the style Proxy's `has` trap
-    register_global_fn(
-        context,
-        "__pageframe_css_property_names",
-        0,
-        |_, _, context| Ok(css::css_property_names(context)),
-    );
-    register_global_fn(
-        context,
-        "__pageframe_css_property_supported",
-        1,
-        css::css_property_supported,
-    );
-
-    // `getComputedStyle`
+    // `getComputedStyle` & `getSelection`
     register_global_fn(context, "getComputedStyle", 1, css::get_computed_style);
     register_global_fn(
         context,
         "getSelection",
         0,
         crate::dom::selection::get_selection,
-    );
-    register_global_fn(
-        context,
-        "__pageframe_parse_transform",
-        1,
-        css::parse_transform,
     );
 
     // Viewport dimensions

@@ -46,8 +46,7 @@
 
     for (const name of [
         "EventTarget", "CharacterData", "Text", "Comment", "DocumentFragment",
-        "Event", "CustomEvent", "UIEvent", "MouseEvent", "PointerEvent",
-        "KeyboardEvent", "InputEvent", "FocusEvent",
+        "Event",
     ]) {
         if (typeof globalThis[name] === "undefined") {
             globalThis[name] = makeInterface(name, {});

@@ -97,7 +97,7 @@ impl ScriptDocument {
     }
 
     #[cfg(test)]
-    pub(crate) fn loaded_modules(&self) -> u8 {
+    pub(crate) fn loaded_modules(&self) -> u16 {
         self.runtime
             .as_ref()
             .map_or(0, |runtime| runtime.ctx.state.borrow().loaded_modules)

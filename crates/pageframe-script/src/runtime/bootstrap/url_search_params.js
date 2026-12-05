@@ -117,7 +117,7 @@
     for (const key of Object.getOwnPropertyNames(URLSearchParams.prototype)) {
         if (key !== 'constructor') Object.defineProperty(URLSearchParams.prototype, key, { enumerable: true });
     }
-    if (typeof globalThis.URLSearchParams === "undefined") {
+    if (!Object.hasOwn(globalThis, "URLSearchParams")) {
         Object.defineProperty(globalThis, 'URLSearchParams', { value: URLSearchParams, writable: true, configurable: true });
     }
 
@@ -133,16 +133,19 @@
             }
         });
     }
-    Object.defineProperty(urlPrototype, 'searchParams', {
-        configurable: true, enumerable: true,
-        get() {
-            const search = this.search;
-            let params = urlParams.get(this);
-            if (!params) {
-                params = new URLSearchParams(search);
-                state(params).url = this;
-                urlParams.set(this, params);
+    const canInstallProto = globalThis.__pageframe_can_install_proto;
+    if (!canInstallProto || canInstallProto(urlPrototype, 'searchParams')) {
+        Object.defineProperty(urlPrototype, 'searchParams', {
+            configurable: true, enumerable: true,
+            get() {
+                const search = this.search;
+                let params = urlParams.get(this);
+                if (!params) {
+                    params = new URLSearchParams(search);
+                    state(params).url = this;
+                    urlParams.set(this, params);
+                }
+                return params;
             }
-            return params;
-        }
-    });
+        });
+    }

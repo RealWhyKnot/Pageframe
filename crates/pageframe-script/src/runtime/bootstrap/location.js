@@ -90,13 +90,15 @@
             valueOf() { return this; }
         }
         const location = new Location();
-        Object.defineProperty(globalThis, "location", {
-            configurable: true,
-            enumerable: true,
-            get() { return location; },
-            set(value) { location.href = value; },
-        });
-        globalThis.Location = Location;
+        if (!Object.hasOwn(globalThis, "location")) {
+            Object.defineProperty(globalThis, "location", {
+                configurable: true,
+                enumerable: true,
+                get() { return location; },
+                set(value) { location.href = value; },
+            });
+        }
+        if (!Object.hasOwn(globalThis, "Location")) globalThis.Location = Location;
         Object.defineProperty(globalThis, "__pageframe_follow_fragment", {
             value: (href) => {
                 const current = currentUrl();
@@ -170,16 +172,13 @@
             back() { this.go(-1); }
             forward() { this.go(1); }
         }
-        globalThis.History = History;
-        globalThis.history = new History();
+        if (!Object.hasOwn(globalThis, "History")) globalThis.History = History;
+        if (!Object.hasOwn(globalThis, "history")) globalThis.history = new History();
 
-        const documentProto = Object.getPrototypeOf(document);
+        const documentProto = globalThis.__pageframe_document_proto ?? Object.getPrototypeOf(document);
+        delete globalThis.__pageframe_document_proto;
         const documentHidden = __pageframe_document_hidden;
         delete globalThis.__pageframe_document_hidden;
-        Object.defineProperty(globalThis, "__pageframe_document_event", {
-            value: (name) => document.dispatchEvent(new Event(name, { bubbles: true })),
-            configurable: true,
-        });
         const documentAccessors = {
             location: { get() { return location; }, set(value) { location.href = value; } },
             URL: { get() { return currentUrl().href; } },
@@ -188,8 +187,9 @@
             visibilityState: { get() { return documentHidden() ? "hidden" : "visible"; } },
             hidden: { get() { return documentHidden(); } },
         };
+        const canInstallProto = globalThis.__pageframe_can_install_proto;
         for (const [name, accessor] of Object.entries(documentAccessors)) {
-            if (!(name in documentProto)) {
+            if (!canInstallProto || canInstallProto(documentProto, name)) {
                 Object.defineProperty(documentProto, name, { configurable: true, enumerable: true, ...accessor });
             }
         }

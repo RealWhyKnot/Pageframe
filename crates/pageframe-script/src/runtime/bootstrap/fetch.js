@@ -80,8 +80,8 @@
                     : reason);
             }
         }
-        if (typeof globalThis.AbortSignal === "undefined") globalThis.AbortSignal = AbortSignal;
-        if (typeof globalThis.AbortController === "undefined") globalThis.AbortController = AbortController;
+        if (!Object.hasOwn(globalThis, "AbortSignal")) globalThis.AbortSignal = AbortSignal;
+        if (!Object.hasOwn(globalThis, "AbortController")) globalThis.AbortController = AbortController;
     }
 
     {
@@ -250,7 +250,7 @@
             });
         };
 
-        if (typeof globalThis.Headers === "undefined") globalThis.Headers = Headers;
-        if (typeof globalThis.Response === "undefined") globalThis.Response = Response;
-        if (typeof globalThis.fetch === "undefined") globalThis.fetch = fetch;
+        if (!Object.hasOwn(globalThis, "Headers")) globalThis.Headers = Headers;
+        if (!Object.hasOwn(globalThis, "Response")) globalThis.Response = Response;
+        if (!Object.hasOwn(globalThis, "fetch")) globalThis.fetch = fetch;
     }

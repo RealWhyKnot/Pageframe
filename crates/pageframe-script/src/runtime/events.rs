@@ -235,6 +235,11 @@ impl ScriptRuntime {
                 fragment_link(&doc, chain)
             };
             if let Some(href) = fragment {
+                let _ = super::bootstrap::ensure_lazy_module(
+                    &self.ctx,
+                    super::bootstrap::MOD_LOCATION,
+                    &mut self.context,
+                );
                 crate::ipc::call_hook(
                     self,
                     "__pageframe_follow_fragment",

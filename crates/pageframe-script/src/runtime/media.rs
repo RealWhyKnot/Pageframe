@@ -90,6 +90,9 @@ impl ScriptRuntime {
         if previous.is_none_or(|previous| previous == snapshot) {
             return false;
         }
+        if self.ctx.state.borrow().loaded_modules & super::bootstrap::MOD_WEB_APIS == 0 {
+            return false;
+        }
         let global = self.context.global_object();
         let Ok(callback) = global.get(js_string!("__pageframe_media_changed"), &mut self.context)
         else {

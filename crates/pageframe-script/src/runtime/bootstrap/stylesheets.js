@@ -298,7 +298,7 @@
             }
             if (attrs) defineAttrs(cls, attrs);
             ruleClasses[name] = cls;
-            if (typeof globalThis[name] === "undefined") globalThis[name] = cls;
+            if (!Object.hasOwn(globalThis, name)) globalThis[name] = cls;
             return cls;
         };
         const str = (v) => (v === undefined ? "" : v);
@@ -536,10 +536,10 @@
             return indexedProxy(construct(StyleSheetList, (l) => internals.set(l, { sheets: list })));
         };
 
-        if (typeof globalThis.StyleSheet === "undefined") globalThis.StyleSheet = StyleSheet;
-        if (typeof globalThis.CSSStyleSheet === "undefined") globalThis.CSSStyleSheet = CSSStyleSheet;
-        if (typeof globalThis.StyleSheetList === "undefined") globalThis.StyleSheetList = StyleSheetList;
-        if (typeof globalThis.CSSRuleList === "undefined") globalThis.CSSRuleList = CSSRuleList;
-        if (typeof globalThis.CSSRule === "undefined") globalThis.CSSRule = CSSRule;
-        if (typeof globalThis.MediaList === "undefined") globalThis.MediaList = MediaList;
+        if (!Object.hasOwn(globalThis, "StyleSheet")) globalThis.StyleSheet = StyleSheet;
+        if (!Object.hasOwn(globalThis, "CSSStyleSheet")) globalThis.CSSStyleSheet = CSSStyleSheet;
+        if (!Object.hasOwn(globalThis, "StyleSheetList")) globalThis.StyleSheetList = StyleSheetList;
+        if (!Object.hasOwn(globalThis, "CSSRuleList")) globalThis.CSSRuleList = CSSRuleList;
+        if (!Object.hasOwn(globalThis, "CSSRule")) globalThis.CSSRule = CSSRule;
+        if (!Object.hasOwn(globalThis, "MediaList")) globalThis.MediaList = MediaList;
     }

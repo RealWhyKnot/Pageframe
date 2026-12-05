@@ -54,7 +54,7 @@
                 Object.defineProperty(MediaError, name, { value, enumerable: true });
                 Object.defineProperty(MediaError.prototype, name, { value, enumerable: true });
             }
-            if (typeof globalThis.MediaError === "undefined") globalThis.MediaError = MediaError;
+            if (!Object.hasOwn(globalThis, "MediaError")) globalThis.MediaError = MediaError;
             const mediaError = (code, message) => {
                 const error = Object.create(MediaError.prototype);
                 errorData.set(error, { code, message: String(message ?? "") });
@@ -81,7 +81,7 @@
                 }
             }
             const makeRanges = TimeRanges;
-            if (typeof globalThis.TimeRanges === "undefined") {
+            if (!Object.hasOwn(globalThis, "TimeRanges")) {
                 globalThis.TimeRanges = function TimeRanges() {
                     throw new TypeError("Illegal constructor");
                 };
@@ -472,7 +472,7 @@
                     },
                     configurable: true,
                 });
-                if (typeof globalThis[name] === "undefined") globalThis[name] = iface;
+                if (!Object.hasOwn(globalThis, name)) globalThis[name] = iface;
                 return iface;
             };
             const mediaCtor = defineMediaInterface("HTMLMediaElement", isMedia, elementProto);
@@ -761,7 +761,7 @@
                 return audio;
             }
             if (audioProto) Audio.prototype = audioProto;
-            if (typeof globalThis.Audio === "undefined") globalThis.Audio = Audio;
+            if (!Object.hasOwn(globalThis, "Audio")) globalThis.Audio = Audio;
 
             const internal = Symbol("internal");
             const illegal = (key) => {
@@ -1072,18 +1072,18 @@
                 }
             }
 
-            if (typeof globalThis.AudioParam === "undefined") {
+            if (!Object.hasOwn(globalThis, "AudioParam")) {
                 globalThis.AudioParam = function AudioParam() {
                     throw new TypeError("Illegal constructor");
                 };
                 globalThis.AudioParam.prototype = AudioParam.prototype;
             }
-            if (typeof globalThis.AudioNode === "undefined") globalThis.AudioNode = AudioNode;
-            if (typeof globalThis.AudioDestinationNode === "undefined") globalThis.AudioDestinationNode = AudioDestinationNode;
-            if (typeof globalThis.GainNode === "undefined") globalThis.GainNode = GainNode;
-            if (typeof globalThis.MediaElementAudioSourceNode === "undefined") globalThis.MediaElementAudioSourceNode = MediaElementAudioSourceNode;
-            if (typeof globalThis.BaseAudioContext === "undefined") globalThis.BaseAudioContext = BaseAudioContext;
-            if (typeof globalThis.AudioContext === "undefined") globalThis.AudioContext = AudioContext;
-            if (typeof globalThis.webkitAudioContext === "undefined") globalThis.webkitAudioContext = AudioContext;
+            if (!Object.hasOwn(globalThis, "AudioNode")) globalThis.AudioNode = AudioNode;
+            if (!Object.hasOwn(globalThis, "AudioDestinationNode")) globalThis.AudioDestinationNode = AudioDestinationNode;
+            if (!Object.hasOwn(globalThis, "GainNode")) globalThis.GainNode = GainNode;
+            if (!Object.hasOwn(globalThis, "MediaElementAudioSourceNode")) globalThis.MediaElementAudioSourceNode = MediaElementAudioSourceNode;
+            if (!Object.hasOwn(globalThis, "BaseAudioContext")) globalThis.BaseAudioContext = BaseAudioContext;
+            if (!Object.hasOwn(globalThis, "AudioContext")) globalThis.AudioContext = AudioContext;
+            if (!Object.hasOwn(globalThis, "webkitAudioContext")) globalThis.webkitAudioContext = AudioContext;
         }
     }

@@ -69,7 +69,7 @@
         makeEnumerable(Cls, ["length", "name", "prototype"]);
     };
     const exposeGlobal = (name, value) => {
-        if (typeof globalThis[name] !== "undefined") return;
+        if (Object.hasOwn(globalThis, name)) return;
         Object.defineProperty(globalThis, name, {
             value,
             writable: true,

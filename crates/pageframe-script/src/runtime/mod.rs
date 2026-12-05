@@ -166,6 +166,23 @@ impl ScriptRuntime {
         // Install lean core JavaScript APIs; heavy feature modules load on demand.
         runtime.eval_internal(CORE_BOOTSTRAP_JS, "<pageframe-bootstrap>");
 
+        // Cache core constructors right after bootstrap so lazy modules never
+        // depend on user-overridable globals when extending `Event` / `EventTarget`.
+        let global = runtime.context.global_object();
+        let event_ctor = global
+            .get(boa_engine::js_string!("Event"), &mut runtime.context)
+            .ok()
+            .and_then(|value| value.as_object());
+        let event_target_ctor = global
+            .get(boa_engine::js_string!("EventTarget"), &mut runtime.context)
+            .ok()
+            .and_then(|value| value.as_object());
+        {
+            let mut state = runtime.ctx.state.borrow_mut();
+            state.event_ctor = event_ctor;
+            state.event_target_ctor = event_target_ctor;
+        }
+
         runtime
     }
 

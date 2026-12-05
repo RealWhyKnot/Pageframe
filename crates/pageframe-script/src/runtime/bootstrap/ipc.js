@@ -53,6 +53,10 @@
             },
             configurable: true,
         });
+        Object.defineProperty(globalThis, "__pageframe_document_event", {
+            value: (name) => document.dispatchEvent(new Event(name, { bubbles: true })),
+            configurable: true,
+        });
         Object.defineProperty(globalThis, "__pageframe_window_event", {
             value: (name) => globalThis.dispatchEvent(new Event(name)),
             configurable: true,

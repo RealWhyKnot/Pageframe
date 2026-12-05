@@ -1,20 +1,24 @@
     const setDialogModal = __pageframe_dialog_set_modal;
     const isDialogModal = __pageframe_dialog_is_modal;
     const activeModal = __pageframe_active_modal;
+    const elementProto = globalThis.__pageframe_element_proto
+        ?? (document.documentElement ? Object.getPrototypeOf(document.documentElement) : null);
     delete globalThis.__pageframe_dialog_set_modal;
     delete globalThis.__pageframe_dialog_is_modal;
     delete globalThis.__pageframe_active_modal;
-    const elementProto = globalThis.Element?.prototype
-        ?? (document.documentElement ? Object.getPrototypeOf(document.documentElement) : null);
+    delete globalThis.__pageframe_element_proto;
     if (elementProto) {
         const isTag = (element, name) => element.localName === name && (element.namespaceURI ?? "http://www.w3.org/1999/xhtml") === "http://www.w3.org/1999/xhtml";
+        const canInstallProto = globalThis.__pageframe_can_install_proto;
         const method = (name, value) => {
-            if (name in elementProto) return;
-            Object.defineProperty(elementProto, name, { value, writable: true, configurable: true });
+            if (!canInstallProto || canInstallProto(elementProto, name)) {
+                Object.defineProperty(elementProto, name, { value, writable: true, configurable: true });
+            }
         };
         const accessor = (name, get, set) => {
-            if (name in elementProto) return;
-            Object.defineProperty(elementProto, name, { get, set, configurable: true, enumerable: true });
+            if (!canInstallProto || canInstallProto(elementProto, name)) {
+                Object.defineProperty(elementProto, name, { get, set, configurable: true, enumerable: true });
+            }
         };
         const invalidState = (operation, message) =>
             new DOMException("Failed to execute '" + operation + "' on 'HTMLDialogElement': " + message, "InvalidStateError");
@@ -28,8 +32,10 @@
             if (height !== undefined) image.height = height;
             return image;
         }
-        Image.prototype = globalThis.HTMLImageElement.prototype;
-        globalThis.Image = Image;
+        Image.prototype = (typeof globalThis.HTMLImageElement === "function" && globalThis.HTMLImageElement.prototype)
+            ? globalThis.HTMLImageElement.prototype
+            : elementProto;
+        if (!Object.hasOwn(globalThis, "Image")) globalThis.Image = Image;
 
         method("decode", function decode() {
             if (!isTag(this, "img")) return Promise.resolve();
