@@ -106,7 +106,7 @@ data-url = "0.3.1"
 # Media & Decoding
 image = { version = "0.25.6", default-features = false }
 wuff = "0.2"
-html-escape = "0.2.13"
+html-escape = "0.3.1"
 percent-encoding = "2.3.1"
 serde = "1"
 serde_json = "1"
