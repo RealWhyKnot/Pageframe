@@ -1,7 +1,7 @@
 //! Native CSS namespace, transform parsing, and computed-style bindings.
 
 use boa_engine::object::JsObject;
-use boa_engine::{Context, JsNativeError, JsResult, JsValue, js_string};
+use boa_engine::{Context, JsNativeError, JsResult, JsString, JsValue, js_string};
 
 use crate::dom::{NodeRef, dom_ctx, node_id_of_value, to_rust_string, wrap_style_object};
 
@@ -127,6 +127,51 @@ pub(super) fn css_register_property(
         }
     };
     Err(error.into())
+}
+
+pub(super) fn css_escape(
+    _: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let string = args
+        .first()
+        .unwrap_or(&JsValue::undefined())
+        .to_string(context)?;
+    let units: Vec<u16> = string.iter().collect();
+    if units.len() == 1 && units[0] == 0x2d {
+        return Ok(js_string!("\\-").into());
+    }
+    let first = units.first().copied().unwrap_or(0);
+    let mut out: Vec<u16> = Vec::with_capacity(units.len());
+    for (index, &code_unit) in units.iter().enumerate() {
+        if code_unit == 0x0000 {
+            out.push(0xfffd);
+        } else if (0x0001..=0x001f).contains(&code_unit)
+            || code_unit == 0x007f
+            || (index == 0 && (0x30..=0x39).contains(&code_unit))
+            || (index == 1 && (0x30..=0x39).contains(&code_unit) && first == 0x2d)
+        {
+            out.push(u16::from(b'\\'));
+            let hex = format!("{code_unit:x}");
+            for byte in hex.bytes() {
+                out.push(u16::from(byte));
+            }
+            out.push(u16::from(b' '));
+        } else if code_unit >= 0x0080
+            || code_unit == 0x2d
+            || code_unit == 0x5f
+            || (0x30..=0x39).contains(&code_unit)
+            || (0x41..=0x5a).contains(&code_unit)
+            || (0x61..=0x7a).contains(&code_unit)
+        {
+            out.push(code_unit);
+        } else {
+            out.push(u16::from(b'\\'));
+            out.push(code_unit);
+        }
+    }
+    Ok(JsString::from(out.as_slice()).into())
 }
 
 pub(super) fn get_computed_style(

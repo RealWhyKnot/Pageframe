@@ -1,10 +1,13 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use boa_engine::{Context, JsResult, JsString, JsValue};
+use boa_engine::{JsString, JsValue};
 
-use crate::dom::dom_ctx;
+use crate::dom::dispatch::{node_dispatch_event, window_dispatch_event};
+use crate::dom::node_wrapper;
 use crate::runtime::ScriptRuntime;
 use crate::runtime::events::report_js_error;
+use crate::runtime::native_bootstrap::events::{EventFlags, construct_event_object};
+use crate::runtime::native_bootstrap::ipc::{emit_ipc, settle_ipc};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IpcMessage {
@@ -18,29 +21,8 @@ pub enum IpcMessage {
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
-fn arg_string(args: &[JsValue], index: usize, context: &mut Context) -> JsResult<String> {
-    let value = args.get(index).cloned().unwrap_or_default();
-    Ok(value.to_string(context)?.to_std_string_lossy())
-}
-
-pub(crate) fn send(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let ctx = dom_ctx(context)?;
-    let kind = arg_string(args, 0, context)?;
-    let channel = arg_string(args, 1, context)?;
-    let payload = arg_string(args, 2, context)?;
-    let (message, reply) = if kind == "invoke" {
-        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let message = IpcMessage::Invoke {
-            id,
-            channel,
-            payload,
-        };
-        (message, JsValue::from(id))
-    } else {
-        (IpcMessage::Post(payload), JsValue::undefined())
-    };
-    ctx.state.borrow_mut().ipc_outbound.push(message);
-    Ok(reply)
+pub(crate) fn next_invoke_id() -> u64 {
+    NEXT_ID.fetch_add(1, Ordering::Relaxed)
 }
 
 pub(crate) fn call_hook(runtime: &mut ScriptRuntime, name: &str, args: &[JsValue]) {
@@ -59,29 +41,69 @@ pub(crate) fn call_hook(runtime: &mut ScriptRuntime, name: &str, args: &[JsValue
 }
 
 pub(crate) fn settle(runtime: &mut ScriptRuntime, id: u64, result: Result<&str, &str>) {
-    let (ok, value) = match result {
-        Ok(json) => (true, json),
-        Err(message) => (false, message),
-    };
-    let args = [
-        JsValue::from(id),
-        JsValue::from(ok),
-        JsString::from(value).into(),
-    ];
-    call_hook(runtime, "__pageframe_ipc_settle", &args);
+    if let Err(error) = settle_ipc(&runtime.ctx, id, result, &mut runtime.context) {
+        report_js_error(
+            &runtime.ctx,
+            &mut runtime.context,
+            "__pageframe_ipc_settle",
+            &error,
+        );
+    }
+    runtime.run_jobs("__pageframe_ipc_settle");
 }
 
 pub(crate) fn emit(runtime: &mut ScriptRuntime, channel: &str, json: &str) {
-    let args = [JsString::from(channel).into(), JsString::from(json).into()];
-    call_hook(runtime, "__pageframe_ipc_emit", &args);
+    if let Err(error) = emit_ipc(&runtime.ctx, channel, json, &mut runtime.context) {
+        report_js_error(
+            &runtime.ctx,
+            &mut runtime.context,
+            "__pageframe_ipc_emit",
+            &error,
+        );
+    }
+    runtime.run_jobs("__pageframe_ipc_emit");
 }
 
 pub(crate) fn dispatch_document_event(runtime: &mut ScriptRuntime, name: &str) {
-    let args = [JsString::from(name).into()];
-    call_hook(runtime, "__pageframe_document_event", &args);
+    let root_id = runtime.ctx.doc.borrow().root_node().id;
+    let doc_value: JsValue = node_wrapper(&runtime.ctx, root_id, &mut runtime.context).into();
+    let event = construct_event_object(
+        &runtime.ctx,
+        name,
+        EventFlags {
+            bubbles: true,
+            cancelable: false,
+            composed: false,
+        },
+        &mut runtime.context,
+    );
+    if let Err(error) = node_dispatch_event(&doc_value, &[event.into()], &mut runtime.context) {
+        report_js_error(
+            &runtime.ctx,
+            &mut runtime.context,
+            "__pageframe_document_event",
+            &error,
+        );
+    }
+    runtime.run_jobs("__pageframe_document_event");
 }
 
 pub(crate) fn dispatch_window_event(runtime: &mut ScriptRuntime, name: &str) {
-    let args = [JsString::from(name).into()];
-    call_hook(runtime, "__pageframe_window_event", &args);
+    let event = construct_event_object(
+        &runtime.ctx,
+        name,
+        EventFlags::default(),
+        &mut runtime.context,
+    );
+    if let Err(error) =
+        window_dispatch_event(&JsValue::undefined(), &[event.into()], &mut runtime.context)
+    {
+        report_js_error(
+            &runtime.ctx,
+            &mut runtime.context,
+            "__pageframe_window_event",
+            &error,
+        );
+    }
+    runtime.run_jobs("__pageframe_window_event");
 }

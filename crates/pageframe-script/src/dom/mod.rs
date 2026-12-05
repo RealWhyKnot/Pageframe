@@ -40,6 +40,10 @@ pub(crate) struct NodeRef {
     pub node_id: NodeId,
     /// Lazily-cached `CSSStyleDeclaration` proxy for `element.style`.
     pub style: Option<JsValue>,
+    /// Lazily-cached `DOMTokenList` wrapper for `element.classList`.
+    pub class_list: Option<JsObject>,
+    /// Lazily-cached `DOMStringMap` proxy for `element.dataset`.
+    pub dataset: Option<JsObject>,
 }
 
 impl NodeRef {
@@ -47,6 +51,8 @@ impl NodeRef {
         Self {
             node_id,
             style: None,
+            class_list: None,
+            dataset: None,
         }
     }
 }
@@ -486,7 +492,12 @@ pub(crate) fn dom_exception(
         .get(boa_engine::js_string!("DOMException"), context)
         .ok()
         .and_then(|value| value.as_object())
-        .filter(JsObject::is_constructor);
+        .filter(JsObject::is_constructor)
+        .or_else(|| {
+            dom_ctx(context)
+                .ok()
+                .and_then(|ctx| ctx.state.borrow().dom_exception_ctor.clone())
+        });
     if let Some(constructor) = constructor
         && let Ok(exception) =
             constructor.construct(&[js_str(message), js_str(name)], None, context)

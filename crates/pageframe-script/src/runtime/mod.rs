@@ -19,7 +19,6 @@ use crate::clock::ScriptClock;
 use crate::dom::dom_ctx;
 use crate::fetch::ScriptFetcher;
 use crate::state::{DomCtx, ReadyState};
-use bootstrap::CORE_BOOTSTRAP_JS;
 use events::report_js_error;
 use modules::PageframeModuleLoader;
 
@@ -28,6 +27,7 @@ mod css;
 pub(crate) mod events;
 mod media;
 mod modules;
+pub(crate) mod native_bootstrap;
 mod net;
 mod timers;
 mod window;
@@ -156,34 +156,13 @@ impl ScriptRuntime {
         crate::dom::init_protos(&ctx, &mut context);
 
         bootstrap::register_globals(&ctx, &mut context);
+        native_bootstrap::install(&ctx, &mut context);
 
-        let mut runtime = Self {
+        Self {
             context,
             ctx,
             module_loader,
-        };
-
-        // Install lean core JavaScript APIs; heavy feature modules load on demand.
-        runtime.eval_internal(CORE_BOOTSTRAP_JS, "<pageframe-bootstrap>");
-
-        // Cache core constructors right after bootstrap so lazy modules never
-        // depend on user-overridable globals when extending `Event` / `EventTarget`.
-        let global = runtime.context.global_object();
-        let event_ctor = global
-            .get(boa_engine::js_string!("Event"), &mut runtime.context)
-            .ok()
-            .and_then(|value| value.as_object());
-        let event_target_ctor = global
-            .get(boa_engine::js_string!("EventTarget"), &mut runtime.context)
-            .ok()
-            .and_then(|value| value.as_object());
-        {
-            let mut state = runtime.ctx.state.borrow_mut();
-            state.event_ctor = event_ctor;
-            state.event_target_ctor = event_target_ctor;
         }
-
-        runtime
     }
 
     /// Evaluate a script, logging (but not propagating) any uncaught errors,

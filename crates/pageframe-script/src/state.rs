@@ -116,8 +116,14 @@ pub(crate) struct RuntimeState {
     pub media: crate::media::MediaRegistry,
     /// Bitmask of lazily-loaded JS bootstrap modules that have been evaluated.
     pub loaded_modules: u16,
-    /// JS helper registered by core bootstrap to remove lazy placeholders before a module loads.
-    pub lazy_cleanup: Option<JsObject>,
+    /// Native lazy-bootstrap trap state and cleanup entries.
+    pub lazy: crate::runtime::native_bootstrap::lazy::LazyState,
+    /// Native IPC pending requests and channel subscriptions.
+    pub ipc: crate::runtime::native_bootstrap::ipc::IpcState,
+    /// Shared prototype for `Element.prototype.classList` (`DOMTokenList`) objects.
+    pub token_list_proto: Option<JsObject>,
+    /// Core `DOMException` constructor cached during native bootstrap.
+    pub dom_exception_ctor: Option<JsObject>,
     /// Core `Event` constructor cached right after core bootstrap (immune to user global overrides).
     pub event_ctor: Option<JsObject>,
     /// Core `EventTarget` constructor cached right after core bootstrap (immune to user global overrides).

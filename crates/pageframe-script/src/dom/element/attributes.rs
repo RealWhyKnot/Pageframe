@@ -58,7 +58,7 @@ pub(crate) fn store_attr(ctx: &DomCtx, node_id: NodeId, name: &str, value: &str)
     crate::media::note_attribute(ctx, node_id, name);
 }
 
-pub(super) fn clear_attr(context: &mut Context, ctx: &DomCtx, node_id: NodeId, name: &str) {
+pub(crate) fn clear_attr(context: &mut Context, ctx: &DomCtx, node_id: NodeId, name: &str) {
     let old = read_attr(ctx, node_id, name);
     {
         let mut doc = ctx.doc.borrow_mut();

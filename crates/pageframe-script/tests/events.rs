@@ -220,3 +220,25 @@ fn host_input_bubbles_through_the_document_to_the_window() {
         "document:true,window:keydown:3,button:click:2,document:click:3,window:click:3"
     );
 }
+
+#[test]
+fn event_target_instanceof_respects_subclasses() {
+    let (text, errors) = run(r#"<div id="out"></div><script>
+            class Sub extends EventTarget {}
+            const sub = new Sub();
+            const base = new EventTarget();
+            document.getElementById("out").textContent = [
+                document instanceof EventTarget,
+                window instanceof EventTarget,
+                base instanceof EventTarget,
+                sub instanceof Sub,
+                sub instanceof EventTarget,
+                base instanceof Sub,
+                document instanceof Sub,
+                window instanceof Sub,
+                document instanceof FileReader,
+            ].join(",");
+        </script>"#);
+    assert_eq!(errors, Vec::<String>::new());
+    assert_eq!(text, "true,true,true,true,true,false,false,false,false");
+}

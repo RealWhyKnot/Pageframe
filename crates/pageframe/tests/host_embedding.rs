@@ -261,18 +261,7 @@ document.getElementById("go").addEventListener("click", (event) => {
     session.poll();
     session.take_redraw();
     assert!(!session.handle_input(HostInputEvent::ModifiersChanged(Modifiers::default())));
-    let down = HostInputEvent::PointerDown {
-        x: 100.0,
-        y: 40.0,
-        button: MouseEventButton::Main,
-    };
-    let up = HostInputEvent::PointerUp {
-        x: 100.0,
-        y: 40.0,
-        button: MouseEventButton::Main,
-    };
-    session.handle_input(down);
-    assert!(session.handle_input(up));
+    assert!(click(&mut session, 100.0, 40.0));
     assert_eq!(taken(&posts), ["click:50,20"]);
     session.eval(r#"ipc.postMessage(document.getElementById("go").textContent)"#);
     assert_eq!(taken(&posts), ["Done"]);
@@ -324,27 +313,9 @@ addEventListener("hashchange", () => ipc.postMessage("hash:" + location.hash + "
 </script></body>"##;
     let mut session = HostSession::new(HostConfig::html(html, Some(base))).unwrap();
     let posts = collect_posts(&mut session);
-    let navigations = Rc::new(Cell::new(0));
-    let count = Rc::clone(&navigations);
-    session.on_navigation(move |_| {
-        count.set(count.get() + 1);
-        true
-    });
+    let navigations = count_navigations(&mut session);
     session.poll();
-    for event in [
-        HostInputEvent::PointerDown {
-            x: 10.0,
-            y: 10.0,
-            button: MouseEventButton::Main,
-        },
-        HostInputEvent::PointerUp {
-            x: 10.0,
-            y: 10.0,
-            button: MouseEventButton::Main,
-        },
-    ] {
-        session.handle_input(event);
-    }
+    click(&mut session, 10.0, 10.0);
     session.poll();
     let deadline = session.next_wake().unwrap_or_else(Instant::now);
     std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
@@ -441,7 +412,7 @@ fn repeated_state_events_are_coalesced() {
     assert_eq!(titles, [&HostEvent::TitleChanged(String::from("t999"))]);
 }
 
-fn click(session: &mut HostSession, left: f64, top: f64) {
+fn click(session: &mut HostSession, left: f64, top: f64) -> bool {
     let button = MouseEventButton::Main;
     session.handle_input(HostInputEvent::PointerDown {
         x: left,
@@ -452,7 +423,17 @@ fn click(session: &mut HostSession, left: f64, top: f64) {
         x: left,
         y: top,
         button,
+    })
+}
+
+fn count_navigations(session: &mut HostSession) -> Rc<Cell<usize>> {
+    let navigations = Rc::new(Cell::new(0));
+    let count = Rc::clone(&navigations);
+    session.on_navigation(move |_| {
+        count.set(count.get() + 1);
+        true
     });
+    navigations
 }
 
 fn url_changes(session: &mut HostSession) -> Vec<Url> {
@@ -473,12 +454,7 @@ fn same_document_url_changes_are_reported() {
 <a id="link" href="#/settings" style="display:block;width:100px;height:30px">Settings</a>
 </body>"##;
     let mut session = HostSession::new(HostConfig::html(html, Some(base.clone()))).unwrap();
-    let navigations = Rc::new(Cell::new(0));
-    let count = Rc::clone(&navigations);
-    session.on_navigation(move |_| {
-        count.set(count.get() + 1);
-        true
-    });
+    let navigations = count_navigations(&mut session);
     session.poll();
     session.take_events();
     click(&mut session, 10.0, 10.0);
@@ -490,18 +466,31 @@ fn same_document_url_changes_are_reported() {
     session.eval(r#"history.replaceState(null, "", "/library");"#);
     let expected = ["#about", "/library?tab=2", "/library"].map(|path| base.join(path).unwrap());
     assert_eq!(url_changes(&mut session), expected);
-    session.eval(
-        r#"__pageframe_ipc_send("invoke", "__pageframe_url_changed", "https://evil.test/");"#,
-    );
-    session.eval(r#"__pageframe_ipc_send("invoke", "__pageframe_url_changed", "not a url");"#);
-    assert_eq!(url_changes(&mut session), Vec::<Url>::new());
-    assert_eq!(session.url(), Some(&expected[2]));
     let posts = collect_posts(&mut session);
+    session.eval(r#"ipc.postMessage("internal:" + typeof __pageframe_ipc_send);"#);
+    session.eval(
+        r#"ipc.invoke("__pageframe_url_changed", "https://evil.test/")
+            .catch(() => ipc.postMessage("rejected:evil"));"#,
+    );
+    session.eval(
+        r#"ipc.invoke("__pageframe_url_changed", "not a url")
+            .catch(() => ipc.postMessage("rejected:invalid"));"#,
+    );
     session.eval(
         r#"ipc.invoke("__pageframe_url_changed", "/x").catch(() => ipc.postMessage("rejected"));"#,
     );
     session.poll();
-    assert_eq!(taken(&posts), ["rejected"]);
+    assert_eq!(url_changes(&mut session), Vec::<Url>::new());
+    assert_eq!(session.url(), Some(&expected[2]));
+    assert_eq!(
+        taken(&posts),
+        [
+            "internal:undefined",
+            "rejected:evil",
+            "rejected:invalid",
+            "rejected",
+        ]
+    );
     assert_eq!(navigations.get(), 0);
     assert_clean(&mut session);
 }

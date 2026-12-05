@@ -6,28 +6,19 @@ use std::path::{Path, PathBuf};
 const JS_FILES: &[&str] = &[
     "geometry.js",
     "runtime/bootstrap/canvas.js",
-    "runtime/bootstrap/css.js",
-    "runtime/bootstrap/dom_exception.js",
-    "runtime/bootstrap/element_interfaces.js",
     "runtime/bootstrap/elements.js",
     "runtime/bootstrap/event_source.js",
-    "runtime/bootstrap/events.js",
     "runtime/bootstrap/events_ext.js",
     "runtime/bootstrap/fetch.js",
     "runtime/bootstrap/fonts.js",
-    "runtime/bootstrap/interfaces.js",
-    "runtime/bootstrap/ipc.js",
-    "runtime/bootstrap/lazy.js",
     "runtime/bootstrap/location.js",
     "runtime/bootstrap/media.js",
     "runtime/bootstrap/mutation_observer.js",
-    "runtime/bootstrap/node_constants.js",
     "runtime/bootstrap/observers.js",
     "runtime/bootstrap/style.js",
     "runtime/bootstrap/stylesheets.js",
     "runtime/bootstrap/url_search_params.js",
     "runtime/bootstrap/web_apis.js",
-    "runtime/bootstrap/window.js",
 ];
 
 fn main() {

@@ -1,11 +1,11 @@
-//! Global registration, lean core JavaScript bootstrap, and on-demand lazy modules.
+//! Global registration and on-demand lazy JavaScript modules.
 
-use boa_engine::object::{JsObject, ObjectInitializer};
+use boa_engine::object::ObjectInitializer;
 use boa_engine::property::Attribute;
 use boa_engine::{Context, JsResult, JsString, JsValue, NativeFunction, Source, js_string};
 
 use super::{css, events, media, net, timers, window};
-use crate::dom::{dom_ctx, node_wrapper, to_rust_string};
+use crate::dom::node_wrapper;
 use crate::state::DomCtx;
 
 pub(crate) const MOD_GEOMETRY: u16 = 1 << 0;
@@ -44,68 +44,11 @@ const STYLE_JS: &str = lazy_iife!("style.js");
 const EVENTS_EXT_JS: &str = lazy_iife!("events_ext.js");
 const ELEMENTS_JS: &str = lazy_iife!("elements.js");
 
-// Lean core bootstrap evaluated eagerly on `ScriptRuntime::new`. Heavy feature
-// modules (geometry, media, stylesheets/fonts, canvas, network, observers,
-// web_apis, location, style, events_ext, elements) are installed as lazy traps
-// by `bootstrap/lazy.js` and evaluated on first access.
-pub(super) const CORE_BOOTSTRAP_JS: &str = lazy_iife!(
-    "window.js",
-    "events.js",
-    "dom_exception.js",
-    "interfaces.js",
-    "node_constants.js",
-    "element_interfaces.js",
-    "ipc.js",
-    "css.js",
-    "lazy.js",
-);
-
 pub(super) fn register_globals(ctx: &DomCtx, context: &mut Context) {
     register_window_globals(ctx, context);
     register_timer_and_event_globals(context);
     register_platform_globals(context);
     register_css_and_viewport_globals(context);
-    register_global_fn(context, "__pageframe_load_module", 1, load_module_js);
-    register_global_fn(
-        context,
-        "__pageframe_register_lazy_cleanup",
-        1,
-        register_lazy_cleanup,
-    );
-}
-
-fn module_name_for_bit(module_bit: u16) -> &'static str {
-    match module_bit {
-        MOD_GEOMETRY => "geometry",
-        MOD_MEDIA => "media",
-        MOD_STYLESHEETS => "stylesheets",
-        MOD_CANVAS => "canvas",
-        MOD_NETWORK => "network",
-        MOD_OBSERVERS => "observers",
-        MOD_WEB_APIS => "web_apis",
-        MOD_LOCATION => "location",
-        MOD_STYLE => "style",
-        MOD_EVENTS_EXT => "events_ext",
-        MOD_ELEMENTS => "elements",
-        _ => "",
-    }
-}
-
-fn module_bit_for_name(name: &str) -> Option<u16> {
-    match name {
-        "geometry" => Some(MOD_GEOMETRY),
-        "media" => Some(MOD_MEDIA),
-        "stylesheets" => Some(MOD_STYLESHEETS),
-        "canvas" => Some(MOD_CANVAS),
-        "network" => Some(MOD_NETWORK),
-        "observers" => Some(MOD_OBSERVERS),
-        "web_apis" => Some(MOD_WEB_APIS),
-        "location" => Some(MOD_LOCATION),
-        "style" => Some(MOD_STYLE),
-        "events_ext" => Some(MOD_EVENTS_EXT),
-        "elements" => Some(MOD_ELEMENTS),
-        _ => None,
-    }
 }
 
 /// Ensure the lazy bootstrap module identified by `module_bit` has been loaded
@@ -116,23 +59,15 @@ pub(crate) fn ensure_lazy_module(
     module_bit: u16,
     context: &mut Context,
 ) -> JsResult<()> {
-    let cleanup = {
+    {
         let mut state = ctx.state.borrow_mut();
         if state.loaded_modules & module_bit != 0 {
             return Ok(());
         }
         state.loaded_modules |= module_bit;
-        state.lazy_cleanup.clone()
-    };
-
-    let name = module_name_for_bit(module_bit);
-    if let Some(cleanup) = cleanup {
-        cleanup.call(
-            &JsValue::undefined(),
-            &[JsString::from(name).into()],
-            context,
-        )?;
     }
+
+    super::native_bootstrap::lazy::run_cleanup(ctx, module_bit, context);
 
     let source = match module_bit {
         MOD_GEOMETRY => {
@@ -191,52 +126,15 @@ pub(crate) fn ensure_lazy_module(
     Ok(())
 }
 
-fn load_module_js(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let ctx = dom_ctx(context)?;
-    let name = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
-    if let Some(module_bit) = module_bit_for_name(&name) {
-        ensure_lazy_module(&ctx, module_bit, context)?;
-    }
-    Ok(JsValue::undefined())
-}
-
-fn register_lazy_cleanup(
-    _: &JsValue,
-    args: &[JsValue],
-    context: &mut Context,
-) -> JsResult<JsValue> {
-    let ctx = dom_ctx(context)?;
-    let cleanup = args
-        .first()
-        .and_then(JsValue::as_object)
-        .filter(JsObject::is_callable);
-    ctx.state.borrow_mut().lazy_cleanup = cleanup;
-    Ok(JsValue::undefined())
-}
-
 fn register_window_globals(ctx: &DomCtx, context: &mut Context) {
     // `document`
     let root_id = ctx.doc.borrow().root_node().id;
     let document_wrapper = node_wrapper(ctx, root_id, context);
     register_global(context, "document", document_wrapper.into());
 
-    let (node_proto, element_proto, character_data_proto) = {
-        let state = ctx.state.borrow();
-        let protos = state.protos();
-        (
-            protos.node.clone(),
-            protos.element.clone(),
-            protos.character_data.clone(),
-        )
-    };
+    let node_proto = ctx.state.borrow().protos().node.clone();
     let window_obj = context.global_object();
     crate::dom::listeners::install_shared_handler_accessors(&node_proto, &window_obj, context);
-    register_global(context, "__pageframe_element_proto", element_proto.into());
-    register_global(
-        context,
-        "__pageframe_character_data_proto",
-        character_data_proto.into(),
-    );
 
     // `window` and friends (aliases for the global object)
     let global: JsValue = window_obj.into();
@@ -290,21 +188,11 @@ fn register_timer_and_event_globals(context: &mut Context) {
         1,
         crate::dom::dispatch::window_dispatch_event,
     );
-    register_global_fn(
-        context,
-        "__pageframe_new_event",
-        4,
-        crate::dom::event::new_event,
-    );
-    register_global_fn(context, "__pageframe_event_flags", 1, |_, args, _| {
-        Ok(crate::dom::event::event_flags(args))
-    });
 }
 
 fn register_platform_globals(context: &mut Context) {
     // Embedder message channel (see `ScriptDocument::take_messages`)
     register_global_fn(context, "__pageframe_send_message", 1, window::send_message);
-    register_global_fn(context, "__pageframe_ipc_send", 3, crate::ipc::send);
 }
 
 fn register_web_apis_natives(ctx: &DomCtx, context: &mut Context) {
@@ -447,7 +335,6 @@ fn register_css_and_viewport_globals(context: &mut Context) {
     register_global_fn(context, "scrollTo", 2, window::window_scroll_to);
     register_global_fn(context, "scrollBy", 2, window::window_scroll_by);
 
-    // The `CSS` namespace object. `CSS.escape` is defined in the JS bootstrap.
     let css_namespace = ObjectInitializer::new(context)
         .function(
             NativeFunction::from_fn_ptr(css::css_supports),
@@ -457,6 +344,11 @@ fn register_css_and_viewport_globals(context: &mut Context) {
         .function(
             NativeFunction::from_fn_ptr(css::css_register_property),
             js_string!("registerProperty"),
+            1,
+        )
+        .function(
+            NativeFunction::from_fn_ptr(css::css_escape),
+            js_string!("escape"),
             1,
         )
         .build();

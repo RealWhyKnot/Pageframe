@@ -165,36 +165,6 @@ fn composed_path(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResu
     Ok(JsArray::from_iter(path, context).into())
 }
 
-pub(crate) fn new_event(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let ctx = super::dom_ctx(context)?;
-    let event_type = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
-    let flag = |index: usize| args.get(index).is_some_and(JsValue::to_boolean);
-    let init = EventInit {
-        bubbles: flag(1),
-        cancelable: flag(2),
-    };
-    let event = create_event(&ctx, &event_type, init, &JsValue::null(), context);
-    if let Some(state) = event.downcast_ref::<EventRef>() {
-        state.cancelable.set(flag(2));
-    }
-    define_value(&event, "composed", JsValue::from(flag(3)), context);
-    define_value(&event, "isTrusted", JsValue::from(false), context);
-    define_value(&event, "eventPhase", JsValue::from(0), context);
-    Ok(event.into())
-}
-
-pub(crate) fn event_flags(args: &[JsValue]) -> JsValue {
-    let value = args.first().cloned().unwrap_or_default();
-    let bits = event_ref(&value, |event| {
-        u8::from(event.prevented.get())
-            | (u8::from(event.stopped.get()) << 1)
-            | (u8::from(event.stopped_immediate.get()) << 2)
-            | (u8::from(event.dispatching.get()) << 3)
-    })
-    .unwrap_or(0);
-    JsValue::from(bits)
-}
-
 pub(crate) fn adopt_interface(event: &JsObject, name: &str, context: &mut Context) {
     let proto = context
         .global_object()
