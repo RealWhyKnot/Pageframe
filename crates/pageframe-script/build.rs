@@ -81,11 +81,6 @@ impl ScanState {
     }
 }
 
-/// Compact embedded JavaScript safely line by line: drop blank lines, drop
-/// full-line `//` comments, and trim leading/trailing horizontal whitespace
-/// outside multi-line template literals, string continuations, and nested
-/// template expressions. Never modifies code tokens, strings, or regex
-/// literals.
 fn compact_js(rel_path: &str, source: &str) -> String {
     let mut compacted = String::with_capacity(source.len());
     let mut state = ScanState::new();

@@ -161,7 +161,6 @@ impl BaseDocument {
             let node = &mut self.nodes[node_id];
             let size = node.final_layout().size;
             if let Some(mut sub_doc) = node.subdoc_mut().map(|doc| doc.inner_mut()) {
-                // viewport_mut handles change detection. So we just unconditionally set the values;
                 let mut sub_viewport = sub_doc.viewport_mut();
                 sub_viewport.hidpi_scale = self.viewport.hidpi_scale;
                 sub_viewport.zoom = self.viewport.zoom;
@@ -241,16 +240,12 @@ impl BaseDocument {
         // Process messages that have been sent to our message channel (e.g. loaded resource)
         self.handle_messages();
 
-        // While render-blocking resources (e.g. stylesheets linked from the `<head>`) are
-        // still loading, don't resolve styles or layout (matching how browsers block
-        // rendering). See issue #689.
         if self.has_pending_critical_resources() {
             return;
         }
 
         self.resolve_scroll_animation();
 
-        // Drop scrollbar-activity entries whose fade-out has finished.
         if !self.scrollbar_activity.is_empty() {
             use crate::node::scrollbar::{FADE_DELAY, FADE_DURATION};
             let before_len = self.scrollbar_activity.len();

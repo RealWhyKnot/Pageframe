@@ -229,8 +229,6 @@ pub struct StackingContext {
     pub children: ThinVec<HoistedPaintChild>,
     /// The number of hoisted point children with negative `z_index`
     pub negative_z_count: u32,
-    /// Monotonic paint epoch bumped whenever this stacking context or any
-    /// descendant painted inside it is modified or rebuilt.
     pub paint_epoch: u64,
     /// `(geometry generation, bounding box of the hoisted children)`, see
     /// [`Self::hoisted_content_bbox`].

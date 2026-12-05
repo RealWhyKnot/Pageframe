@@ -1,5 +1,3 @@
-//! Global registration and on-demand lazy JavaScript modules.
-
 use boa_engine::object::ObjectInitializer;
 use boa_engine::property::Attribute;
 use boa_engine::{Context, JsResult, JsString, JsValue, NativeFunction, Source, js_string};
@@ -51,9 +49,6 @@ pub(super) fn register_globals(ctx: &DomCtx, context: &mut Context) {
     register_css_and_viewport_globals(context);
 }
 
-/// Ensure the lazy bootstrap module identified by `module_bit` has been loaded
-/// (at most once per runtime), cleaning up its lazy placeholders first and
-/// registering any native helpers it requires.
 pub(crate) fn ensure_lazy_module(
     ctx: &DomCtx,
     module_bit: u16,
@@ -191,7 +186,6 @@ fn register_timer_and_event_globals(context: &mut Context) {
 }
 
 fn register_platform_globals(context: &mut Context) {
-    // Embedder message channel (see `ScriptDocument::take_messages`)
     register_global_fn(context, "__pageframe_send_message", 1, window::send_message);
 }
 
@@ -310,7 +304,6 @@ fn register_network_natives(context: &mut Context) {
 }
 
 fn register_css_and_viewport_globals(context: &mut Context) {
-    // `getComputedStyle` & `getSelection`
     register_global_fn(context, "getComputedStyle", 1, css::get_computed_style);
     register_global_fn(
         context,

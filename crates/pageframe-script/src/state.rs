@@ -75,8 +75,6 @@ pub(crate) struct RuntimeState {
     pub selection: Option<JsObject>,
     /// Event listeners registered on nodes, keyed by node id then event type.
     pub node_listeners: HashMap<NodeId, ListenerMap>,
-    /// Inline `on<event>` HTML attributes explicitly suppressed via `el.on<event> = null`
-    /// (or a non-callable value), so stale DOM attributes are not re-compiled.
     pub cleared_inline_handlers: HashMap<NodeId, HashSet<String>>,
     /// Event listeners registered on `window`.
     pub window_listeners: ListenerMap,
@@ -114,23 +112,14 @@ pub(crate) struct RuntimeState {
     pub url_changes: Vec<Url>,
     pub canvas: crate::canvas::CanvasRegistry,
     pub media: crate::media::MediaRegistry,
-    /// Bitmask of lazily-loaded JS bootstrap modules that have been evaluated.
     pub loaded_modules: u16,
-    /// Native lazy-bootstrap trap state and cleanup entries.
     pub lazy: crate::runtime::native_bootstrap::lazy::LazyState,
-    /// Native IPC pending requests and channel subscriptions.
     pub ipc: crate::runtime::native_bootstrap::ipc::IpcState,
-    /// Shared prototype for `Element.prototype.classList` (`DOMTokenList`) objects.
     pub token_list_proto: Option<JsObject>,
-    /// Core `DOMException` constructor cached during native bootstrap.
     pub dom_exception_ctor: Option<JsObject>,
-    /// Core `Event` constructor cached right after core bootstrap (immune to user global overrides).
     pub event_ctor: Option<JsObject>,
-    /// Core `EventTarget` constructor cached right after core bootstrap (immune to user global overrides).
     pub event_target_ctor: Option<JsObject>,
-    /// Detached subtree roots retained while JS wrappers or mutation records may reference them.
     pub detached_nodes: HashSet<NodeId>,
-    /// Approximate external native heap bytes allocated since the last forced Boa GC.
     pub external_bytes_since_gc: usize,
 }
 
@@ -138,7 +127,6 @@ pub(crate) struct RuntimeState {
 /// drains, so that memory use is bounded for embedders which never drain them
 const MAX_STORED_ERRORS: usize = 256;
 
-/// External native allocation pressure threshold before prompting Boa's mark-sweep GC.
 const EXTERNAL_GC_THRESHOLD_BYTES: usize = 16 * 1024 * 1024;
 
 impl RuntimeState {
@@ -203,11 +191,6 @@ impl RuntimeState {
     }
 }
 
-/// Account for approximate external native memory growth (canvas bitmaps, large
-/// HTML fragments, fetch response buffers) and trigger a Boa GC cycle when the
-/// accumulated pressure crosses [`EXTERNAL_GC_THRESHOLD_BYTES`].
-///
-/// Callers must NOT hold active `RefCell` borrows on `ctx.state` or `ctx.doc`.
 pub(crate) fn account_external_bytes(ctx: &DomCtx, bytes: usize) {
     if bytes == 0 {
         return;

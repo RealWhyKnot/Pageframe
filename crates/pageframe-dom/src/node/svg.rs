@@ -87,7 +87,6 @@ impl SvgIntrinsicDimensions {
 /// attributes, which are captured at parse time.
 #[derive(Debug, Clone)]
 pub struct SvgImageData {
-    /// Monotonic identifier distinguishing distinct parsed SVG trees across allocations.
     pub id: u64,
     /// The parsed SVG tree.
     pub tree: Arc<usvg::Tree>,

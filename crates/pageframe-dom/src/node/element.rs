@@ -50,57 +50,28 @@ pub(crate) fn parse_classes(value: &str) -> ThinVec<Atom> {
     value.split_ascii_whitespace().map(Atom::from).collect()
 }
 
-/// Layout and paint box-tree topology for elements and the document root.
-///
-/// Stored lazily behind `Option<Box<NodeBoxTree>>` on [`ElementData`] and
-/// [`DocumentData`] so text, comment, hidden, and non-box elements pay no
-/// per-node storage cost.
 #[derive(Debug, Default)]
 pub struct NodeBoxTree {
-    /// A separate child list that includes anonymous collections of inline elements.
     pub layout_children: Option<ThinVec<NodeId>>,
-    /// Out-of-flow (absolutely/fixed positioned) boxes for which this node is the
-    /// containing block. Recorded by Taffy's out-of-flow positioning pass. The
-    /// `Layout.location` of these boxes is relative to this node's border box.
     pub hoisted_children: ThinVec<NodeId>,
-    /// For an out-of-flow box that was hoisted by Taffy's out-of-flow positioning
-    /// pass, the node whose `hoisted_children` list contains it (its containing
-    /// block). `None` for in-flow boxes.
     pub oof_containing_block: Option<NodeId>,
-    /// Anonymous block boxes created for this node during layout construction.
-    ///
-    /// Anonymous blocks live only in the slab (they are not part of the DOM
-    /// `children` list), so we track the ones we own here to be able to
-    /// deallocate them when this node is reconstructed.
     pub anonymous_blocks: ThinVec<NodeId>,
-    /// The same as `layout_children`, but sorted by z-index.
     pub paint_children: Option<ThinVec<NodeId>>,
     pub stacking_context: Option<Box<StackingContext>>,
-    /// The hoisted entries this node's subtree pushed into the enclosing
-    /// stacking context on its last (non-skipped) paint-tree build. Replayed
-    /// when the subtree is skipped as clean. Empty for stacking-context roots.
     pub sc_contribution_cache: ThinVec<HoistedPaintChild>,
 }
 
-/// Cold/rare per-element fields stored lazily behind `Option<Box<ElementRareData>>`.
 #[derive(Debug, Clone)]
 pub struct ElementRareData {
-    // Pseudo element nodes
     pub before: Option<NodeId>,
     pub after: Option<NodeId>,
-    /// The element's template contents (\<template\> elements only)
     pub template_contents: Option<NodeId>,
     pub(crate) container_size: Option<taffy::Size<f32>>,
     pub(crate) collapsed_border: Option<taffy::Rect<f32>>,
     pub background_images: ThinVec<Option<ImageResourceData>>,
     pub mask_images: ThinVec<Option<ImageResourceData>>,
     pub border_images: ThinVec<Option<ImageResourceData>>,
-    /// Detailed layout information from the most recent layout (currently
-    /// grid track sizing information for grid containers only). Used by
-    /// devtools grid inspection and out-of-flow grid-area positioning.
     pub detailed_layout_info: taffy::DetailedLayoutInfo<Atom>,
-    /// Data associated with display: list-item. Note that this display mode
-    /// does not exclude `inline_layout_data`
     pub list_item_data: Option<ListItemLayout>,
     pub transform: Option<Affine>,
 }
@@ -184,15 +155,12 @@ pub struct ElementData {
     pub display_constructed_as: StyloDisplay,
     /// Layout output state (`None` until layout first writes to this node).
     pub layout_data: Option<Box<LayoutData>>,
-    /// Layout and paint box-tree state (`None` until construction/paint writes to this node).
     pub box_tree: Option<Box<NodeBoxTree>>,
-    /// Cold/rare element fields (`None` until first written).
     pub rare: Option<Box<ElementRareData>>,
 }
 
 static ZERO_SCROLL_OFFSET: crate::Point<f64> = crate::Point::ZERO;
 
-/// Cold/rare per-node layout fields stored lazily behind `Option<Box<LayoutColdData>>`.
 #[derive(Debug, Clone)]
 pub struct LayoutColdData {
     pub scroll_offset: crate::Point<f64>,
@@ -641,7 +609,6 @@ pub struct DocumentData {
     pub display_constructed_as: StyloDisplay,
     /// Layout output state (`None` until layout first writes to this node).
     pub layout_data: Option<Box<LayoutData>>,
-    /// Layout and paint box-tree state (`None` until construction/paint writes to this node).
     pub box_tree: Option<Box<NodeBoxTree>>,
     pub transform: Option<Affine>,
 }

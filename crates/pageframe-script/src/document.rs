@@ -25,17 +25,12 @@ struct PendingScript {
     is_module: bool,
 }
 
-/// Result of a single pre-boot DOM scan for scripts, media elements, and `<body onload>`.
 struct DocumentScan {
     scripts: Vec<PendingScript>,
     has_media: bool,
     has_body_onload: bool,
 }
 
-/// A [`Document`] which executes `<script>` tags with Boa and exposes DOM APIs
-/// backed by `pageframe-dom`. Boa is initialized lazily on demand so static
-/// pages without scripts, media elements, or triggered event handlers pay zero
-/// JS startup cost.
 pub struct ScriptDocument {
     inner: Rc<RefCell<BaseDocument>>,
     runtime: Option<ScriptRuntime>,
@@ -53,7 +48,6 @@ pub struct ScriptDocument {
 }
 
 impl ScriptDocument {
-    /// Parse HTML into a [`ScriptDocument`] without booting Boa or running scripts yet.
     #[must_use]
     pub fn from_html(html: &str, mut config: DocumentConfig) -> Self {
         if config.html_parser_provider.is_none() {
@@ -68,7 +62,6 @@ impl ScriptDocument {
         Self::from_base_document(doc)
     }
 
-    /// Wrap an already-parsed [`BaseDocument`] in a [`ScriptDocument`] without booting Boa.
     pub fn from_base_document(doc: BaseDocument) -> Self {
         // The default base url (set when `DocumentConfig.base_url` is `None`) is a
         // meaningless data url. Treat it as "no base url".
@@ -125,15 +118,12 @@ impl ScriptDocument {
         })
     }
 
-    /// Disable the background timer wakeup thread (for embedders polling manually).
     #[must_use]
     pub fn without_timer_thread(mut self) -> Self {
         self.timer_thread_enabled = false;
         self
     }
 
-    /// Switch the document clock (`Date` and timers) to virtual time, advancing
-    /// only via [`advance_clock_to`](Self::advance_clock_to).
     #[must_use]
     pub fn with_virtual_time(self) -> Self {
         self.clock.make_virtual();
@@ -162,9 +152,6 @@ impl ScriptDocument {
 
     /// Execute the document's `<script>` elements in document order, then fire
     /// the `DOMContentLoaded` and `load` events.
-    ///
-    /// Does nothing if scripts have already been executed, and skips booting
-    /// Boa on static pages with no `<script>`, `<audio>`/`<video>`, or `<body onload>`.
     pub fn execute_scripts(&mut self) {
         if self.scripts_executed {
             return;
@@ -408,15 +395,10 @@ impl ScriptDocument {
         }
     }
 
-    /// Dispatch a synthetic DOM event (e.g. a click created with
-    /// [`Node::synthetic_click_event`](pageframe_dom::Node::synthetic_click_event))
-    /// through the document's event driver.
     pub fn dispatch_dom_event(&mut self, event: DomEvent) {
         self.run_event_driver(|driver| driver.handle_dom_event(event));
     }
 
-    /// Walk the document once to collect `<script>` elements in document order
-    /// and detect `<audio>`/`<video>` elements or `<body onload="...">`.
     fn scan_document(&self) -> DocumentScan {
         let doc = self.inner.borrow();
         let mut scripts = Vec::new();
@@ -511,7 +493,6 @@ impl ScriptDocument {
     }
 }
 
-/// Resolve a script `src` attribute against the document's base URL
 fn resolve_script_url(base_url: Option<&Url>, src: &str) -> Option<Url> {
     match base_url {
         Some(base) => base.join(src).ok(),
@@ -519,7 +500,6 @@ fn resolve_script_url(base_url: Option<&Url>, src: &str) -> Option<Url> {
     }
 }
 
-/// Record an error for collection via [`ScriptDocument::take_js_errors`]
 fn record_runtime_error(runtime: &mut ScriptRuntime, message: String) {
     #[cfg(feature = "tracing")]
     tracing::error!("pageframe-script: {message}");

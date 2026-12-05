@@ -156,7 +156,6 @@ fn inner_html_teardown_drops_unreferenced_nodes_and_keeps_wrapped_nodes() {
         "expected SlotMap node count to stay bounded: baseline={baseline_nodes}, after_churn={after_churn}"
     );
 
-    // A wrapped child detached by innerHTML replacement must stay alive and re-attachable.
     doc.eval(
         r#"
         root.innerHTML = `<p id="keep"><span>alive</span></p><p>discard</p>`;
@@ -240,14 +239,11 @@ fn observer_polling_stops_after_unobserve_and_disconnect() {
         }
         "#,
     );
-    // Advance one frame so the initial wake rAF runs and sees zero remaining targets.
     let now = doc.clock_now();
     doc.advance_clock_to(now + Duration::from_millis(20));
     doc.poll(None);
     assert_eq!(doc.next_timer_deadline(), None);
 
-    // Observing a detached element keeps slow 200ms polling active so appending
-    // it later still fires the observer; disconnect() stops all timers completely.
     doc.eval(
         r#"
         const detached = document.createElement("div");

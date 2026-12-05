@@ -421,9 +421,6 @@ impl CssBox {
         path
     }
 
-    /// The axis-aligned clip rectangle for a text input: the content box horizontally
-    /// (so scrolled text doesn't paint over the inline padding) and the padding box
-    /// vertically (so glyphs overflowing a short line box aren't cut off).
     pub(crate) fn text_input_clip_rect(&self) -> Rect {
         Rect::new(
             self.content_box.x0,

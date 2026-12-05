@@ -115,11 +115,6 @@ impl BaseDocument {
             damage_from_children |= self.propagate_damage_flags(after_id);
         }
 
-        // A child's `order` changed: this container re-collects (and so re-sorts)
-        // its layout children. Only the direct flex/grid container consumes the flag
-        // (passing transparently through `display: contents`), and the resulting
-        // `CONSTRUCT_BOX` is not forwarded further up: the container's own box is
-        // unchanged, so ancestors need only `RELAYOUT` plus `CONSTRUCT_DESCENDENT`.
         let constructed_inside = self.nodes[node_id].display_constructed_as().inside();
         let reorder = damage_from_children.contains(REORDER_CHILDREN)
             && matches!(
@@ -162,10 +157,6 @@ impl BaseDocument {
             damage.insert(RestyleDamage::RELAYOUT);
         }
 
-        // Compute damage to propagate to parent without escalating `CONSTRUCT_BOX | CONSTRUCT_FC`
-        // past formatting-context boundaries. Use `remove` rather than `& !`, because
-        // `bitflags`' `!` truncates to Stylo's known bits (`0b1111`) and would drop
-        // Pageframe-specific bits (`CONSTRUCT_DESCENDENT`, `REORDER_CHILDREN`).
         let mut damage_for_parent = damage;
         damage_for_parent.remove(CONSTRUCT_BOX | CONSTRUCT_FC);
         if damage.intersects(CONSTRUCT_BOX | CONSTRUCT_FC) {
@@ -177,8 +168,6 @@ impl BaseDocument {
 
         let node = &mut self.nodes[node_id];
 
-        // If the node or any of its children have been mutated or their layout styles
-        // have changed, then we should clear its layout cache.
         let mut invalidate_anonymous_ancestors = false;
         if damage.intersects(ONLY_RELAYOUT | CONSTRUCT_BOX | CONSTRUCT_FC) {
             node.invalidate_layout_cache();
@@ -751,8 +740,6 @@ mod tests {
 
         doc.resolve(0.0);
 
-        // Box construction on a nested leaf stops `CONSTRUCT_FC` at its block parent (`inner`)
-        // while keeping `CONSTRUCT_DESCENDENT` and `ONLY_RELAYOUT` all the way to `html`.
         doc.nodes[leaf_id].insert_damage(ALL_DAMAGE);
         let root_damage = doc.propagate_damage_flags(html_id);
         assert!(root_damage.contains(CONSTRUCT_DESCENDENT));
@@ -771,8 +758,6 @@ mod tests {
 
         doc.clear_damage_and_dirty_flags(root_id);
 
-        // `REORDER_CHILDREN` must reach the enclosing flex container without being truncated,
-        // triggering `CONSTRUCT_BOX` on the flex container and `CONSTRUCT_DESCENDENT` above it.
         doc.nodes[item_id].insert_damage(RestyleDamage::RELAYOUT | REORDER_CHILDREN);
         let reorder_root_damage = doc.propagate_damage_flags(html_id);
         assert!(reorder_root_damage.contains(CONSTRUCT_DESCENDENT));

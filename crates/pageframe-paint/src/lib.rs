@@ -1,6 +1,3 @@
-//! Paint a [`pageframe_dom::BaseDocument`] by pushing [`pageframe_render`] drawing commands into
-//! an impl [`pageframe_render::PaintScene`].
-
 mod blend;
 mod color;
 mod debug_overlay;
@@ -34,15 +31,6 @@ const SELECTION_COLOR: Color = Color::from_rgb8(180, 213, 255);
 /// Pre-computed `Scene`s for each `CustomWidget`, keyed by `(document id, node id)`
 type CustomWidgetSceneMap = HashMap<(usize, NodeId), Scene>;
 
-/// Paint a [`pageframe_dom::BaseDocument`] by pushing drawing commands into
-/// an impl [`pageframe_render::PaintScene`].
-///
-/// This function assumes that the styles and layout in the [`BaseDocument`] are already
-/// resolved. Please ensure that this is the case before trying to paint.
-///
-/// The implementation of [`PaintScene`] is responsible for handling the commands that are pushed into it.
-/// Generally this will involve executing them to draw a rasterized image/texture. But in some cases it may choose to
-/// transform them to a vector format (e.g. SVG/PDF) or serialize them in raw form for later use.
 pub fn paint_scene(
     scene: &mut impl PaintScene,
     doc: &mut BaseDocument,

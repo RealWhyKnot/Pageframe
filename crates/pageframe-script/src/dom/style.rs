@@ -101,7 +101,6 @@ fn get_resolved_property_value(
     Ok(js_str(&value))
 }
 
-/// Read the node's `style` attribute (`None` if unset)
 fn read_style_attr(ctx: &crate::state::DomCtx, node_id: NodeId) -> Option<String> {
     ctx.doc
         .borrow()
@@ -157,8 +156,6 @@ pub(crate) fn set_css_text(
     let css = if raw.trim().is_empty() {
         String::new()
     } else {
-        // Parse and re-serialize so that the stored attribute is canonical and
-        // invalid declarations are dropped
         ctx.doc.borrow().style_attr_serialize(&raw)
     };
     if read_style_attr(&ctx, node_id).as_deref() != Some(css.as_str()) {
@@ -191,8 +188,6 @@ fn set_property(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsRe
         .doc
         .borrow()
         .style_attr_set_property(style_attr, &name, &value, important);
-    // `None` means the declaration was invalid: ignore it (per CSSOM).
-    // Skip no-op writes when the serialized style attribute did not change.
     if let Some(new_style_attr) = new_style_attr
         && existing.as_deref() != Some(new_style_attr.as_str())
         && !(existing.is_none() && new_style_attr.is_empty())

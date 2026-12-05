@@ -368,8 +368,6 @@ fn remove_child(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsRe
     let _parent_id = this_node_id(this)?;
     let child_id = arg_node_id(args, 0)?;
 
-    // Note: `child_id` has a JS wrapper (passed as `args[0]`), so detach rather
-    // than drop, and track it in `detached_nodes`.
     ctx.doc.borrow_mut().mutate().remove_node(child_id);
     ctx.state.borrow_mut().detached_nodes.insert(child_id);
     Ok(args[0].clone())

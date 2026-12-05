@@ -35,8 +35,6 @@ pub(crate) struct TimerQueue {
     next_id: u64,
     next_seq: u64,
     entries: HashMap<u64, ScheduledTimer>,
-    /// Min-heap ordered by `(deadline, seq, id)`. Invariant: the top entry is
-    /// always live (matches `entries[id].seq`), or the heap is empty.
     heap: BinaryHeap<Reverse<(Instant, u64, u64)>>,
 }
 
@@ -146,7 +144,6 @@ fn wake(waker: &Mutex<Option<Waker>>) {
     }
 }
 
-/// Background thread which wakes the event loop when JS timers are due.
 pub(crate) fn timer_thread_main(deadlines: &Receiver<Instant>, waker: &Mutex<Option<Waker>>) {
     let mut deadline: Option<Instant> = None;
 

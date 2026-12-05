@@ -54,9 +54,6 @@ fn canvas_bytes(width: u32, height: u32) -> usize {
         .saturating_mul(4)
 }
 
-/// Register only the lightweight `getContext` hook on `Element.prototype` at
-/// startup; the full `Canvas2D` prototypes and native helpers are installed lazily
-/// on first canvas use via [`init_lazy`].
 pub(crate) fn register_element_hook(element_proto: &JsObject, context: &mut Context) {
     define_method(element_proto, "getContext", 1, get_context, context);
 }

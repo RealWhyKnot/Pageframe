@@ -625,9 +625,6 @@ fn collect_flow_layout_children(
     collect_complex_layout_children(doc, container_node_id, out, false, block_item_needs_wrap);
 }
 
-/// Evict retained layout, inline-layout, transform, and paint-tree state from
-/// a `display: none` node and its DOM subtree so hidden subtrees do not retain
-/// per-box allocations indefinitely.
 fn evict_display_none_subtree(doc: &mut BaseDocument, root_id: NodeId) {
     let mut stack = vec![root_id];
     while let Some(node_id) = stack.pop() {
@@ -1418,7 +1415,6 @@ fn find_inline_layout_embedded_boxes_recursive(
                 });
             }
         }
-        // Inline box
         (_, _) => {
             layout_children.push(node_id);
         }

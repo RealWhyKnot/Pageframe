@@ -302,11 +302,9 @@ fn hoisted_position_is_memoised_per_generation() {
     assert_eq!(doc.tree().geometry_generation(), generation);
     assert!(entry(&doc));
 
-    // Clean idle resolve skips layout: the memoised offset stays valid.
     doc.resolve(0.0);
     assert!(entry(&doc));
 
-    // Layout ran (viewport resize without paint rebuild): the cache is stale until next use.
     doc.set_viewport(Viewport::new(400, 401, 1.0, ColorScheme::Light));
     doc.resolve(0.0);
     assert!(!entry(&doc));

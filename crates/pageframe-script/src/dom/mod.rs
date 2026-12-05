@@ -38,11 +38,8 @@ use crate::state::{DomCtx, DomProtos};
 pub(crate) struct NodeRef {
     #[unsafe_ignore_trace]
     pub node_id: NodeId,
-    /// Lazily-cached `CSSStyleDeclaration` proxy for `element.style`.
     pub style: Option<JsValue>,
-    /// Lazily-cached `DOMTokenList` wrapper for `element.classList`.
     pub class_list: Option<JsObject>,
-    /// Lazily-cached `DOMStringMap` proxy for `element.dataset`.
     pub dataset: Option<JsObject>,
 }
 
@@ -339,7 +336,6 @@ pub(crate) fn init_protos(ctx: &DomCtx, context: &mut Context) {
     });
 }
 
-/// Returns `true` if `root_id` or any of its descendants has a cached JS wrapper.
 pub(crate) fn subtree_has_wrapper(
     doc: &BaseDocument,
     root_id: NodeId,
@@ -360,8 +356,6 @@ pub(crate) fn subtree_has_wrapper(
     false
 }
 
-/// Clean up runtime registries (`node_listeners`, `watched_images`, `canvas`,
-/// `media`, `detached_nodes`) for nodes dropped from the DOM `SlotMap`.
 pub(crate) fn cleanup_dropped_nodes(ctx: &DomCtx, dropped: &[NodeId]) {
     if dropped.is_empty() {
         return;
@@ -392,8 +386,6 @@ pub(crate) fn cleanup_dropped_nodes(ctx: &DomCtx, dropped: &[NodeId]) {
     }
 }
 
-/// Reclaim any previously detached subtrees that are still disconnected, not
-/// referenced by any JS wrapper, and not needed by any active `MutationObserver`.
 pub(crate) fn prune_detached_nodes(ctx: &DomCtx) {
     if mutations::is_observing(ctx) {
         return;
@@ -463,8 +455,6 @@ pub(crate) fn collect_matching_descendants(
     matches
 }
 
-/// `getElementsByClassName` filter: compare against `element.classes` `ThinVec<Atom>`
-/// instead of re-splitting the raw `class` attribute string on every element.
 pub(crate) fn matches_class_names(
     element: &pageframe_dom::ElementData,
     class_atoms: &[Atom],

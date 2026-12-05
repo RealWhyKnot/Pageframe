@@ -32,9 +32,6 @@ pub const MAX_AREA: u64 = 268_435_456;
 pub const MAX_SIDE: u32 = 32_767;
 const MAX_SAVES: usize = 4096;
 
-/// Precomputed fixed-point reciprocals for exact `u8` unpremultiplication:
-/// `((ch * RECIP[a] + (1 << 23)) >> 24).min(255) == ((ch * 255 + a / 2) / a).min(255)`
-/// for every `ch in 0..=255` and `a in 1..=254`.
 const UNPREMUL_RECIP: [u64; 256] = {
     let mut table = [0u64; 256];
     let mut index: usize = 1;

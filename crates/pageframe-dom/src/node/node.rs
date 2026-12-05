@@ -126,9 +126,6 @@ pub struct Node {
     /// Written by the style traversal from the node's new primary style, so that layout
     /// passes can test it without reading styles.
     pub out_of_flow: AtomicBool,
-    /// Cached index of this node within `parent.children` (`u32::MAX` when uncached/detached).
-    /// Checked against `parent.children.get(idx) == Some(&self.id)` before use, so stale values
-    /// fall back cleanly to a linear scan and refresh the cache.
     pub(crate) sibling_index: AtomicU32,
 
     /// Node type (Element, `TextNode`, etc) specific data.
@@ -364,7 +361,6 @@ impl Node {
         }
     }
 
-    /// The document's shared style lock.
     #[inline]
     pub fn guard(&self) -> &SharedRwLock {
         self.tree().guard()
@@ -1264,7 +1260,6 @@ impl Node {
         }
     }
 
-    // Get the index of a child node in this node's child list
     pub fn index_of_child(&self, child_id: NodeId) -> Option<usize> {
         if let Some(child) = self.tree().get(child_id)
             && child.parent == Some(self.id)
@@ -1287,7 +1282,6 @@ impl Node {
         Some(idx)
     }
 
-    // Get the index of the current node in the parent's child list
     pub fn child_index(&self) -> Option<usize> {
         let parent = &self.tree()[self.parent?];
         let cached = self.sibling_index.load(Ordering::Relaxed);
@@ -1304,7 +1298,6 @@ impl Node {
         Some(idx)
     }
 
-    // Get the nth node in the parent's child list
     pub fn forward(&self, steps: usize) -> Option<&Node> {
         let parent = &self.tree()[self.parent?];
         let child_idx = self.child_index()?;
@@ -3279,7 +3272,6 @@ mod test {
             assert_eq!(child.child_index(), Some(expected_idx));
         }
 
-        // Verify direct slice-scanning element sibling traversal skips text nodes.
         let first_node = doc.get_node(first).expect("first exists");
         let second_node = doc.get_node(second).expect("second exists");
         assert_eq!(
@@ -3292,7 +3284,6 @@ mod test {
         );
         assert_eq!(first_node.prev_sibling_element().map(|node| node.id), None);
 
-        // Insert before middle child and verify indices shift cleanly.
         let inserted = {
             let mut mutator = doc.mutate();
             let node_id = mutator.create_element(qual_name!("em"), vec![]);
@@ -3311,7 +3302,6 @@ mod test {
             assert_eq!(child.child_index(), Some(expected_idx));
         }
 
-        // Reorder by moving `third` before `first`.
         doc.mutate().insert_nodes_before(first, &[third]);
         for (expected_idx, child_id) in [third, first, text_mid, inserted, second]
             .into_iter()
@@ -3325,7 +3315,6 @@ mod test {
             assert_eq!(child.child_index(), Some(expected_idx));
         }
 
-        // Remove `inserted` and verify detached sentinel + remaining compaction.
         doc.mutate().remove_node(inserted);
         assert_eq!(
             doc.get_node(inserted)
@@ -3343,7 +3332,6 @@ mod test {
             assert_eq!(child.child_index(), Some(expected_idx));
         }
 
-        // Simulate external direct mutation of `pub children` and confirm self-healing fallback.
         doc.nodes[body].children.reverse();
         for (expected_idx, child_id) in [second, text_mid, first, third].into_iter().enumerate() {
             let child = doc.get_node(child_id).expect("child exists");

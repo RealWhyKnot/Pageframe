@@ -1,2 +1,5 @@
+/crates/pageframe-render/src/lib.rs clippy::too_many_arguments
+/crates/pageframe-render/src/lib.rs clippy::too_many_arguments
+/crates/pageframe-render/src/types.rs clippy::min_ident_chars
 /crates/pageframe/src/host/input.rs clippy::min_ident_chars
 /crates/pageframe/src/host/mod.rs clippy::min_ident_chars

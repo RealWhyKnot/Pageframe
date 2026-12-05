@@ -403,19 +403,13 @@ pub struct BaseDocument {
     // TODO: collapse animating state into a bitflags
     /// Whether there are active CSS animations/transitions (so we should re-render every frame)
     pub(crate) has_active_animations: bool,
-    /// Whether there is an active custom-paint `<canvas src="<id>">` element in the DOM
     pub(crate) has_canvas: bool,
-    /// Whether a `<canvas>` bitmap was updated since the last `resolve()`
     pub(crate) canvas_dirty: bool,
     /// Whether there are subdocuments that are animating (so we should re-render every frame)
     pub(crate) subdoc_is_animating: bool,
-    /// Whether `resolve()` has completed at least once for this document
     pub(crate) has_resolved_once: bool,
-    /// Catch-all dirty flag for changes that require `resolve()` even without node damage
     pub(crate) resolve_dirty: bool,
-    /// Whether DOM structure/attributes affecting CSS counters/quotes/lists changed
     pub(crate) generated_content_dirty: bool,
-    /// Nodes with non-normal `container-type` (tracked during style traversal for container queries)
     pub(crate) container_nodes: HashSet<NodeId>,
 
     /// Map of id attribute values to node IDs for fast lookups.
@@ -436,7 +430,6 @@ pub struct BaseDocument {
     /// Load state (abort controller and in-flight request id) for each
     /// `<iframe>` element whose sub-document is loaded automatically
     pub(crate) iframe_loads: HashMap<NodeId, crate::iframe::IframeLoad>,
-    /// Whether the document has pending changes for the accessibility tree
     pub(crate) accessibility_dirty: AtomicBool,
     /// Set of changed nodes for updating the accessibility tree
     pub(crate) deferred_construction_nodes: Vec<ConstructionTask>,
@@ -493,13 +486,8 @@ pub struct BaseDocument {
     pub(crate) devtools_title: Option<String>,
     /// Reusable buffers for document-wide passes.
     pub(crate) scratch: DocumentScratch,
-    /// Monotonic counter for per-stacking-context `paint_epoch` stamps.
     paint_epoch_counter: u64,
-    /// Document-wide paint epoch bumped on global visual state changes
-    /// (device/viewport changes, focus, selection, scrollbars, devtools, webfonts).
     global_paint_epoch: u64,
-    /// Type-erased bounded LRU cache of retained stacking-context scene fragments
-    /// populated by `pageframe-paint` and dropped on navigation/teardown.
     retained_scene_cache: RefCell<Option<Box<dyn Any + Send>>>,
 }
 
@@ -511,10 +499,6 @@ pub(crate) struct DocumentScratch {
     /// `(paint order, node)` pairs of the paint lists under construction in
     /// `build_paint_tree_impl`.
     pub(crate) keyed_children: Vec<((i32, i32), NodeId)>,
-    /// `(node_id, interior_changed)` pairs collected during `resolve_layout()`
-    /// when `final_layout` changes, drained to bump enclosing stacking contexts'
-    /// `paint_epoch` even when layout changed without `RestyleDamage` (e.g.
-    /// percentage-sized boxes after a parent or viewport resize).
     pub(crate) layout_changed_nodes: Vec<(NodeId, bool)>,
 }
 
@@ -1137,7 +1121,6 @@ impl BaseDocument {
             .nodes
             .insert_with_key(|id| Node::new(tree_ptr, id, node_data));
 
-        // Mark the document dirty for accessibility updates.
         self.accessibility_dirty.store(true, Ordering::Relaxed);
         id
     }
@@ -1326,7 +1309,6 @@ impl BaseDocument {
         self.remove_node_from_tree(anon_id);
     }
 
-    /// Whether the document has been mutated since the accessibility tree was last built
     pub fn has_changes(&self) -> bool {
         self.accessibility_dirty.load(Ordering::Relaxed)
     }
@@ -1589,8 +1571,6 @@ impl BaseDocument {
     }
 
     pub fn handle_messages(&mut self) {
-        // Remove event Receiver from the Document so that we can process events
-        // without holding a borrow to the Document
         let rx = self.rx.take().expect("document event receiver missing");
 
         while let Ok(msg) = rx.try_recv() {
@@ -1598,7 +1578,6 @@ impl BaseDocument {
             self.handle_message(msg);
         }
 
-        // Put Receiver back
         self.rx = Some(rx);
     }
 
@@ -4779,7 +4758,6 @@ mod style_image_message_tests {
                 .is_some()
         );
 
-        // Hide the panel with `display: none` and verify layout/paint eviction.
         doc.mutate().set_attribute(
             panel,
             qual_name!("style"),
@@ -4797,7 +4775,6 @@ mod style_image_message_tests {
         assert!(child_el.box_tree.is_none());
         assert_eq!(doc.resolved_style_value(panel, "display"), "none");
 
-        // Re-show the panel and verify layout, inline text, and paint tree recover.
         doc.mutate().set_attribute(
             panel,
             qual_name!("style"),
@@ -4854,12 +4831,10 @@ mod style_image_message_tests {
         assert!((doc.nodes[box_id].final_layout().size.height - 40.0).abs() < 1e-3);
         let gen_after_initial = doc.nodes.geometry_generation();
 
-        // Repeated idle resolves must take the clean fast-path without bumping geometry_generation.
         doc.resolve(0.0);
         doc.resolve(0.0);
         assert_eq!(doc.nodes.geometry_generation(), gen_after_initial);
 
-        // Layout-changing style mutation must invalidate fast-path and update layout.
         doc.mutate().set_attribute(
             box_id,
             qual_name!("style"),
@@ -4873,7 +4848,6 @@ mod style_image_message_tests {
         doc.resolve(0.0);
         assert_eq!(doc.nodes.geometry_generation(), gen_after_style);
 
-        // Viewport change must invalidate the clean fast-path.
         doc.set_viewport(Viewport::new(600, 400, 1.0, ColorScheme::Light));
         doc.resolve(0.0);
         assert!(doc.nodes.geometry_generation() > gen_after_style);
@@ -5002,19 +4976,16 @@ mod style_image_message_tests {
             "static <canvas> should stop animating after its frame is resolved"
         );
 
-        // Non-numeric src does not create a custom paint source.
         doc.mutate()
             .set_attribute(canvas_id, qual_name!("src"), "not-an-id");
         doc.resolve(0.0);
         assert!(!doc.is_animating());
 
-        // Numeric src attaches a live custom paint source.
         doc.mutate()
             .set_attribute(canvas_id, qual_name!("src"), "42");
         doc.resolve(0.0);
         assert!(doc.is_animating());
 
-        // Clearing src stops custom paint animation.
         doc.mutate().clear_attribute(canvas_id, qual_name!("src"));
         doc.resolve(0.0);
         assert!(!doc.is_animating());

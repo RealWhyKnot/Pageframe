@@ -27,9 +27,6 @@ macro_rules! on_event {
     };
 }
 
-/// Event types for which `on<event>` IDL-style properties are defined on both
-/// `Node.prototype` and `window`. Frameworks (e.g. Preact) use `'onclick' in dom`
-/// checks to infer the correct casing of event names, so these need to be present.
 pub(crate) const SHARED_ON_EVENT_SPECS: &[EventHandlerSpec] = &[
     on_event!("click"),
     on_event!("dblclick"),
@@ -96,7 +93,6 @@ pub(crate) const SHARED_ON_EVENT_SPECS: &[EventHandlerSpec] = &[
     on_event!("volumechange"),
 ];
 
-/// Window-only event handler properties (not present on `Node.prototype`).
 pub(crate) const WINDOW_ONLY_EVENT_SPECS: &[EventHandlerSpec] = &[
     on_event!("afterprint"),
     on_event!("beforeprint"),
@@ -116,8 +112,6 @@ pub(crate) const WINDOW_ONLY_EVENT_SPECS: &[EventHandlerSpec] = &[
     on_event!("unload"),
 ];
 
-/// Event handler IDL attributes on `<body>` / `<frameset>` elements that are
-/// aliases for the corresponding window event handlers, per the HTML spec.
 pub(crate) const WINDOW_REFLECTING_BODY_SPECS: &[EventHandlerSpec] = &[
     on_event!("afterprint"),
     on_event!("beforeprint"),
@@ -307,8 +301,6 @@ fn write_handler(ctx: &DomCtx, owner: ResolvedOwner, name: &'static str, value: 
     }
 }
 
-/// Clear any cached handler and inline-suppression marker for `(node_id, event_name)`
-/// when the corresponding `on<event>` HTML attribute is added, updated, or removed.
 pub(crate) fn invalidate_inline_handler(ctx: &DomCtx, node_id: NodeId, event_name: &str) {
     let mut state = ctx.state.borrow_mut();
     if let Some(listeners) = state
@@ -326,8 +318,6 @@ pub(crate) fn invalidate_inline_handler(ctx: &DomCtx, node_id: NodeId, event_nam
     }
 }
 
-/// Install shared `on<event>` accessors on both `node_proto` and `window`,
-/// creating each getter/setter pair only once to minimize startup GC objects.
 pub(crate) fn install_shared_handler_accessors(
     node_proto: &JsObject,
     window: &JsObject,
@@ -419,7 +409,6 @@ pub(crate) fn install_shared_handler_accessors(
     }
 }
 
-/// Returns `true` if `node_id` is an element with an inline `on<name>` HTML attribute.
 pub(crate) fn has_inline_attr(doc: &BaseDocument, node_id: NodeId, name: &str) -> bool {
     doc.get_node(node_id)
         .and_then(pageframe_dom::Node::element_data)
@@ -431,9 +420,6 @@ pub(crate) fn has_inline_attr(doc: &BaseDocument, node_id: NodeId, name: &str) -
         })
 }
 
-/// Compile and cache an element's inline `on<name>="..."` HTML attribute,
-/// returning `None` if no attribute exists, compilation failed, or the slot
-/// was explicitly cleared via `element.on<name> = null`.
 pub(crate) fn resolve_inline_handler(
     ctx: &DomCtx,
     node_id: NodeId,
@@ -469,8 +455,6 @@ pub(crate) fn resolve_inline_handler(
     Some(handler)
 }
 
-/// Compile an element's inline `on<name>="..."` HTML attribute into a callable
-/// function `function (event) { ... }`, if present.
 fn compile_inline_attr(
     ctx: &DomCtx,
     node_id: NodeId,

@@ -387,7 +387,6 @@ mod tests {
         );
         assert!(SELECTOR_CACHE.with(|cache| cache.borrow().contains(".item-0")));
 
-        // Re-touch `.item-0` so it becomes MRU, then insert one more selector to evict `.item-1`.
         let _ = doc
             .try_parse_selector_list(".item-0")
             .expect("cached selector returns");

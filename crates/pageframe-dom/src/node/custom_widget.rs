@@ -120,13 +120,6 @@ pub trait Widget {
         IntrinsicSizes::default()
     }
 
-    /// Callback for the widget to paint it's content.
-    ///
-    /// Output is recorded to a `pageframe_render::Scene`.
-    /// If the widget wants to render to a WGPU texture or similar then it should:
-    ///   - Get a handle to the Device and Queue in `can_create_surfaces`
-    ///   - Create it's own texture
-    ///   - Pass the `ResourceId` of the paint for an Image in the `pageframe_render::Scene`
     fn paint(
         &mut self,
         render_ctx: &mut dyn RenderContext,

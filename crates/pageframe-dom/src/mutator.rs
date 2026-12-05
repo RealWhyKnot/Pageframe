@@ -94,8 +94,6 @@ pub struct DocumentMutator<'doc> {
     /// Whether any mutation that affects rendered output has been performed
     mutations_occurred: bool,
 
-    /// Bulk initial-parse mode: suppresses per-node incremental restyle/invalidation walks
-    /// and marks the document root dirty once when exited or flushed.
     bulk_parse: BulkParseState,
 
     /// The (latest) node which has been mounted in and had autofocus=true, if any
@@ -181,10 +179,6 @@ impl DocumentMutator<'_> {
         }
     }
 
-    /// Enable or disable bulk initial-parse mode.
-    ///
-    /// While enabled, per-node incremental restyle/invalidation and ancestor dirty-marking
-    /// walks are skipped; disabling or flushing marks the document root dirty once cleanly.
     pub fn set_bulk_parse(&mut self, enabled: bool) {
         match (self.bulk_parse, enabled) {
             (BulkParseState::Off, true) => {
@@ -376,11 +370,7 @@ impl DocumentMutator<'_> {
                 self.mark_bulk_parse_dirty();
             } else {
                 node.insert_damage(ALL_DAMAGE);
-                // Mark ancestors dirty so the style traversal visits this subtree.
-                // Without this, the traversal may skip nodes with pending damage.
                 node.mark_ancestors_dirty();
-                // Also insert damage on the parent element, since text content changes
-                // affect the parent's layout (text may wrap differently, change size, etc.)
                 if let Some(parent_id) = parent_id {
                     self.doc.nodes[parent_id].insert_damage(ALL_DAMAGE);
                 }

@@ -50,7 +50,6 @@ mod form;
 mod html;
 /// Loading of `<iframe>` elements into sub-documents.
 mod iframe;
-/// Byte-budgeted LRU cache for loaded document images.
 mod image_cache;
 /// Integration of taffy and the DOM.
 mod layout;

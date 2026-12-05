@@ -15,9 +15,6 @@ use crate::fetch::ScriptFetcher;
 use crate::runtime::ScriptRuntime;
 use crate::state::ReadyState;
 
-/// An [`EventHandler`] which dispatches DOM events to JavaScript event listeners
-/// before Pageframe's default actions run, booting Boa on demand when an event
-/// hits an element carrying a matching inline `on*` HTML attribute.
 pub(crate) struct ScriptEventHandler<'doc> {
     pub runtime: &'doc mut Option<ScriptRuntime>,
     pub inner: Rc<RefCell<BaseDocument>>,
