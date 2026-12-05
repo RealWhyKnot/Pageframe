@@ -4,7 +4,15 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 
 ## Unreleased
 
-_No notable changes yet._
+### Changed
+
+- **render:** Collapse anyrender into pageframe-render (d7bab06)
+- **script:** Port core JS bootstrap to native Rust (bb24f49)
+- **render:** Trim VRAM, compact layouts, and cache scenes (77d4f0c)
+- **script:** Defer JS bootstrap modules and compact scripts (cbdcc6a)
+- **script:** Lazy JS bootstrap and fast listeners/timers (16c0b57)
+- **dom:** Compact nodes, bound caches, and speed up paint (f814dda)
+- **render:** Cache DirectWrite, Vello pipelines, and shell (75bb403)
 
 ---
 
