@@ -1,9 +1,9 @@
 use super::ElementCx;
 use crate::color::Color;
 use crate::text::TextPaintOptions;
-use anyrender::PaintScene;
 use kurbo::{Affine, BezPath, Rect};
 use pageframe_dom::node::{DateField, DateIndicator, SpecialElementData};
+use pageframe_render::PaintScene;
 use peniko::{BlendMode, Fill};
 
 const ICON_VIEWBOX: f64 = 24.0;

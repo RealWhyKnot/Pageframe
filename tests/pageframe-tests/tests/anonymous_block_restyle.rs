@@ -10,9 +10,8 @@ use std::sync::Arc;
 
 #[test]
 fn color_only_restyle_repaints_anonymous_text() {
-    use anyrender::render_to_buffer;
-    use anyrender_vello_cpu::VelloCpuImageRenderer;
     use pageframe_paint::paint_scene;
+    use pageframe_render::{VelloCpuImageRenderer, render_to_buffer};
 
     let mut doc = make_doc(
         "#owner { display: flex; background: white; } #owner:hover { color: red; }",

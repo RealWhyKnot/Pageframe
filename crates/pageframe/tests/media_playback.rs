@@ -5,11 +5,10 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::media_support::{fixture_dir, serve};
-use anyrender::render_to_buffer;
-use anyrender_vello_cpu::VelloCpuImageRenderer;
 use pageframe::host::{HostConfig, HostSession};
 use pageframe_dom::Document as _;
 use pageframe_paint::paint_scene;
+use pageframe_render::{VelloCpuImageRenderer, render_to_buffer};
 use url::Url;
 
 const WIDTH: u32 = 200;

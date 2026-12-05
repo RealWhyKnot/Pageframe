@@ -1,7 +1,7 @@
 use std::sync::PoisonError;
 
-use anyrender::{Glyph, PaintScene};
 use kurbo::{Affine, Vec2};
+use pageframe_render::{Glyph, PaintScene};
 use parley::{FontFamily, FontStyle, FontWeight, Layout, PositionedLayoutItem, StyleProperty};
 use peniko::Fill;
 

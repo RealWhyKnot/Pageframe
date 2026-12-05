@@ -1,5 +1,5 @@
-use anyrender::PaintScene;
 use kurbo::{Affine, BezPath, Rect, Shape as _};
+use pageframe_render::PaintScene;
 use peniko::{BlendMode, Color, ColorStop as Stop, Compose, Extend, Fill, Gradient, Mix};
 use skrifa::color::{
     Brush, ColorPainter, ColorStop, CompositeMode, Extend as ColrExtend, Transform,
@@ -319,7 +319,7 @@ impl OutlinePen for Pen {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anyrender::recording::{RenderCommand, Scene};
+    use pageframe_render::recording::{RenderCommand, Scene};
 
     fn emoji_font() -> Vec<u8> {
         let windows = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
@@ -381,7 +381,7 @@ mod tests {
         assert!(
             fills
                 .iter()
-                .any(|fill| matches!(fill.brush, anyrender::Paint::Gradient(_)))
+                .any(|fill| matches!(fill.brush, pageframe_render::Paint::Gradient(_)))
         );
         for fill in fills {
             let bounds = fill

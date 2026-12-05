@@ -1,7 +1,6 @@
-use anyrender::{ImageRenderer, render_to_buffer};
-use anyrender_vello_cpu::VelloCpuImageRenderer;
 use pageframe::App;
 use pageframe_paint::paint_scene;
+use pageframe_render::{ImageRenderer, VelloCpuImageRenderer, render_to_buffer};
 use pageframe_test_harness::Harness;
 use pageframe_traits::shell::Viewport;
 
@@ -296,7 +295,7 @@ fn fresh_factories_render_identically() {
 #[cfg(feature = "gpu")]
 mod gpu {
     use super::*;
-    use anyrender_vello::{VelloImageRenderer, wgpu};
+    use pageframe_render::{VelloImageRenderer, wgpu};
     use std::sync::OnceLock;
 
     static HAS_ADAPTER: OnceLock<bool> = OnceLock::new();

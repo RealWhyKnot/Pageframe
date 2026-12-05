@@ -1,9 +1,8 @@
 use std::fmt::Write as _;
 
-use anyrender::render_to_buffer;
-use anyrender_vello_cpu::VelloCpuImageRenderer;
 use pageframe::{App, Page};
 use pageframe_paint::paint_scene;
+use pageframe_render::{VelloCpuImageRenderer, render_to_buffer};
 use pageframe_test_harness::Harness;
 
 const WIDTH: u32 = 640;

@@ -1294,7 +1294,7 @@ impl ElementData {
     }
 
     #[cfg(feature = "custom-widget")]
-    pub fn remove_custom_widget(&mut self) -> Vec<anyrender::ResourceId> {
+    pub fn remove_custom_widget(&mut self) -> Vec<pageframe_render::ResourceId> {
         let resource_ids = self
             .custom_widget_data_mut()
             .map_or_default(CustomWidgetData::take_resource_ids);

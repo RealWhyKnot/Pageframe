@@ -1,7 +1,7 @@
 use super::{Color, FONT_EMBOLDEN_ENABLED, RunFace, colr, quarter};
-use anyrender::{Glyph, PaintScene};
-use anyrender_directwrite::{FontSource, GlyphRun};
 use kurbo::{Affine, Vec2};
+use pageframe_render::directwrite::{FontSource, GlyphRun};
+use pageframe_render::{Glyph, PaintScene};
 use parley::FontData;
 use peniko::Fill;
 use skrifa::instance::{LocationRef, NormalizedCoord};
@@ -22,7 +22,7 @@ fn scene_supported<Scene: PaintScene>(scene: &mut Scene, font: &FontData) -> boo
     }) {
         return supported;
     }
-    let supported = anyrender_directwrite::supported(scene, font);
+    let supported = pageframe_render::directwrite::supported(scene, font);
     SCENE_SUPPORT.with_borrow_mut(|cache| {
         if !cache.iter().any(|&(cached_name, _)| cached_name == name) {
             cache.push((name, supported));
@@ -107,7 +107,7 @@ pub(super) fn draw(
             face.coords,
             face.embolden,
             Fill::NonZero,
-            &anyrender::Paint::from(color),
+            &pageframe_render::Paint::from(color),
             1.0,
             transform,
             face.glyph_xform,
@@ -123,7 +123,7 @@ fn place(transform: Affine, face: &RunFace<'_>, glyph: Glyph, scale: f64) -> Aff
     let (glyph_x, glyph_y) = (f64::from(glyph.x), f64::from(glyph.y));
     if shear_y == 0.0 && shear_x == 0.0 {
         let left = ((scale_x * glyph_x + tx) * 4.0 + 0.5).floor() / 4.0;
-        let top = anyrender_directwrite::hinted_baseline(scale_y * glyph_y + ty);
+        let top = pageframe_render::directwrite::hinted_baseline(scale_y * glyph_y + ty);
         return Affine::new([scale_x, 0.0, 0.0, scale_y, left, top]) * local;
     }
     transform * Affine::translate((glyph_x, glyph_y)) * local
@@ -161,7 +161,8 @@ fn outlines(
             return glyph;
         }
         let snapped_x = ((scale_x * f64::from(glyph.x) + tx) * 4.0 + 0.5).floor() / 4.0;
-        let snapped_y = anyrender_directwrite::hinted_baseline(scale_y * f64::from(glyph.y) + ty);
+        let snapped_y =
+            pageframe_render::directwrite::hinted_baseline(scale_y * f64::from(glyph.y) + ty);
         Glyph {
             x: f64_to_f32((snapped_x - tx) / scale_x),
             y: f64_to_f32((snapped_y - ty) / scale_y),
@@ -175,7 +176,7 @@ fn outlines(
         face.coords,
         face.embolden,
         Fill::NonZero,
-        &anyrender::Paint::from(color),
+        &pageframe_render::Paint::from(color),
         1.0,
         transform,
         face.glyph_xform,

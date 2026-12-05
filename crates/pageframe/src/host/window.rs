@@ -4,13 +4,13 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
-use anyrender::{WindowHandle, WindowRenderer};
-#[cfg(feature = "gpu")]
-use anyrender_vello::{FrameStatus, VelloWindowRenderer as Renderer};
-#[cfg(not(feature = "gpu"))]
-use anyrender_vello_cpu::VelloCpuWindowRenderer as Renderer;
 use pageframe_dom::Document;
 use pageframe_paint::paint_scene;
+#[cfg(not(feature = "gpu"))]
+use pageframe_render::VelloCpuWindowRenderer as Renderer;
+#[cfg(feature = "gpu")]
+use pageframe_render::{FrameStatus, VelloWindowRenderer as Renderer};
+use pageframe_render::{WindowHandle, WindowRenderer};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
 use super::{HostConfig, HostInputEvent, HostSession};
@@ -74,10 +74,12 @@ impl<Window: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static> Pagefra
         Ok(host)
     }
 
+    #[must_use]
     pub fn window(&self) -> &Arc<Window> {
         &self.window
     }
 
+    #[must_use]
     pub fn session(&self) -> &HostSession {
         &self.session
     }
@@ -86,6 +88,7 @@ impl<Window: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static> Pagefra
         &mut self.session
     }
 
+    #[must_use]
     pub fn is_active(&self) -> bool {
         self.renderer.is_active()
     }
@@ -163,6 +166,7 @@ impl<Window: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static> Pagefra
         redraw
     }
 
+    #[must_use]
     pub fn next_wake(&self) -> Option<Instant> {
         let wake = self.session.next_wake();
         #[cfg(feature = "gpu")]

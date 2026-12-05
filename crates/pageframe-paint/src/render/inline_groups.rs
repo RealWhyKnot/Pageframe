@@ -1,8 +1,8 @@
 use super::{ElementCx, SPAN_GROUP_REACH};
 use crate::text::{GroupedRun, InlineFragment, LineEllipsis, TextPaintOptions};
-use anyrender::PaintScene;
 use kurbo::{Affine, Rect};
 use pageframe_dom::NodeId;
+use pageframe_render::PaintScene;
 use parley::PositionedLayoutItem;
 use std::collections::HashMap;
 use std::rc::Rc;

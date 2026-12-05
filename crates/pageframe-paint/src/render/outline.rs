@@ -1,5 +1,5 @@
-use anyrender::PaintScene;
 use pageframe_dom::CopyStyleGetters as _;
+use pageframe_render::PaintScene;
 use peniko::Fill;
 use style::servo_arc::Arc;
 use style::values::computed::{BorderStyle, OutlineStyle};

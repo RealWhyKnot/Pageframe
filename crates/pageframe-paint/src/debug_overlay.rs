@@ -1,6 +1,6 @@
-use anyrender::PaintScene;
 use kurbo::{Affine, Rect, Vec2};
 use pageframe_dom::{BaseDocument, NodeId};
+use pageframe_render::PaintScene;
 
 use crate::color::Color;
 

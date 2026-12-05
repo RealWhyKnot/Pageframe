@@ -1,9 +1,8 @@
-use anyrender::render_to_buffer;
-use anyrender_vello_cpu::VelloCpuImageRenderer;
 use cursor_icon::CursorIcon;
 use pageframe_dom::{DocumentConfig, EventDriver, NoopEventHandler};
 use pageframe_html::{HtmlDocument, HtmlProvider};
 use pageframe_paint::paint_scene;
+use pageframe_render::{VelloCpuImageRenderer, render_to_buffer};
 use pageframe_test_harness::{Harness, HarnessOptions, mouse_pointer_event};
 use pageframe_traits::events::UiEvent;
 use pageframe_traits::shell::{ColorScheme, ShellProvider, Viewport};

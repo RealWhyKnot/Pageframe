@@ -174,7 +174,7 @@ fn grey_at_double_scale(page: &str) -> (Vec<u8>, usize) {
         ));
     harness.pump();
     let mut doc = harness.base_mut();
-    let buffer = anyrender::render_to_buffer::<anyrender_vello_cpu::VelloCpuImageRenderer, _>(
+    let buffer = pageframe_render::render_to_buffer::<pageframe_render::VelloCpuImageRenderer, _>(
         |scene| pageframe_paint::paint_scene(scene, &mut doc, 2.0, width, height, 0, 0),
         width,
         height,

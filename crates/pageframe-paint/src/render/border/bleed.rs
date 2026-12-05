@@ -1,5 +1,5 @@
-use anyrender::PaintScene;
 use pageframe_dom::CopyStyleGetters;
+use pageframe_render::PaintScene;
 use peniko::{Fill, Mix};
 use style::values::computed::BorderStyle;
 

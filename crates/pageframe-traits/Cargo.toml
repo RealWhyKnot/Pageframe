@@ -11,7 +11,7 @@ edition.workspace = true
 
 [features]
 default = []
-retained-scene = ["dep:anyrender", "dep:kurbo", "dep:peniko"]
+retained-scene = ["dep:pageframe-render", "dep:kurbo"]
 
 [dependencies]
 atomic_refcell = { workspace = true }
@@ -23,9 +23,8 @@ smol_str = { workspace = true }
 bitflags = { workspace = true }
 cursor-icon = { workspace = true }
 serde = { workspace = true }
-anyrender = { workspace = true, optional = true }
+pageframe-render = { workspace = true, optional = true }
 kurbo = { workspace = true, optional = true }
-peniko = { workspace = true, optional = true }
 
 [lints]
 workspace = true

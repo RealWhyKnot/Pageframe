@@ -1,7 +1,6 @@
-use anyrender::render_to_buffer;
-use anyrender_vello_cpu::VelloCpuImageRenderer;
 use pageframe_html::HtmlDocument;
 use pageframe_paint::paint_scene;
+use pageframe_render::{VelloCpuImageRenderer, render_to_buffer};
 use pageframe_test_harness::{Harness, HarnessOptions};
 
 const WIDTH: u32 = 400;

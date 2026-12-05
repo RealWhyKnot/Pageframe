@@ -1,10 +1,10 @@
 use super::ElementCx;
 use super::pixels::device_space;
 use crate::color::{Color, ToColorColor as _, contrast_ratio};
-use anyrender::PaintScene;
 use kurbo::{Affine, BezPath, Cap, Join, Rect, Stroke};
 use pageframe_dom::CopyStyleGetters as _;
 use pageframe_dom::{GaugeRegion, local_name};
+use pageframe_render::PaintScene;
 use pageframe_traits::shell::ColorScheme;
 use peniko::Fill;
 use style::dom::TElement as _;

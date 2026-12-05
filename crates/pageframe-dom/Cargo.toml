@@ -19,7 +19,7 @@ default = [
     "custom-widget",
     "text-transform-icu"
 ]
-custom-widget = ["dep:anyrender"]
+custom-widget = ["dep:pageframe-render"]
 tracing = ["dep:tracing"]
 svg = ["dep:usvg", "dep:svgtypes"]
 # WOFF decoding (using the "wuff" crate which is pure Rust)
@@ -66,7 +66,7 @@ thin-vec = { workspace = true }
 
 # DioxusLabs dependencies
 taffy = { workspace = true }
-anyrender = { workspace = true, optional = true }
+pageframe-render = { workspace = true, optional = true }
 
 # Linebender/Fontations dependencies
 accesskit = { workspace = true, optional = true }

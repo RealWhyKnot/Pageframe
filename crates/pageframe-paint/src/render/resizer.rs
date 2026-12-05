@@ -1,8 +1,8 @@
 use super::ElementCx;
 use super::pixels::{Pixels, Span, fill_pixels, snap_offset};
 use crate::color::Color;
-use anyrender::PaintScene;
 use kurbo::{Point, Rect, Vec2};
+use pageframe_render::PaintScene;
 
 const DARK: Color = Color::from_rgba8(0, 0, 0, 153);
 const LIGHT: Color = Color::from_rgba8(255, 255, 255, 153);

@@ -3,7 +3,6 @@ use crate::color::{Color, ToColorColor};
 use crate::gradient::{hash_peniko_gradient, to_peniko_gradient};
 use crate::image_cache::ImageCache;
 use crate::text::is_invisible;
-use anyrender::PaintScene;
 use kurbo::{self, Affine, BezPath, Point, Rect, Shape as _, Size, Vec2};
 use num_traits::ToPrimitive as _;
 use pageframe_dom::CopyStyleGetters;
@@ -11,6 +10,7 @@ use pageframe_dom::CopyStyleGetters;
 use pageframe_dom::node::SvgImageData;
 use pageframe_dom::node::{ImageData, ImageResourceData, RasterImageData, SpecialElementData};
 use pageframe_dom::{BaseDocument, Node, NodeId, local_name};
+use pageframe_render::PaintScene;
 use peniko::{self, BlendMode, Compose, Fill, Mix};
 use raster::{AxisSpan, RasterAxis, RasterAxisInput, raster_axis};
 use std::cell::RefCell;
@@ -715,7 +715,7 @@ impl ElementCx<'_, '_> {
         if u64::from(horizontal.count) * u64::from(vertical.count) <= MAX_TILES {
             for offset in tile_offsets(&horizontal, &vertical) {
                 let transform = base_transform * Affine::translate(offset) * viewport;
-                anyrender_svg::render_svg_tree(scene, &svg.tree, transform);
+                pageframe_render::render_svg_tree(scene, &svg.tree, transform);
             }
             return;
         }
@@ -887,7 +887,7 @@ impl ElementCx<'_, '_> {
             return;
         }
 
-        let brush = anyrender::Paint::Gradient(&gradient);
+        let brush = pageframe_render::Paint::Gradient(&gradient);
 
         let transform = base_transform.then_translate(Vec2 {
             x: axis_x.translate,
@@ -1338,12 +1338,12 @@ fn gradient_tile_image(
         f64::from(width) / size.width,
         f64::from(height) / size.height,
     );
-    let pixels = anyrender::render_to_buffer::<anyrender_vello_cpu::VelloCpuImageRenderer, _>(
+    let pixels = pageframe_render::render_to_buffer::<pageframe_render::VelloCpuImageRenderer, _>(
         |tile| {
             tile.fill(
                 Fill::NonZero,
                 fit,
-                anyrender::Paint::Gradient(gradient),
+                pageframe_render::Paint::Gradient(gradient),
                 gradient_transform,
                 &size.to_rect(),
             );
@@ -1373,8 +1373,8 @@ fn svg_tile_image(svg: &SvgImageData, size: Size) -> Option<peniko::ImageData> {
     if let Some(cached) = TILE_CACHE.with_borrow_mut(|cache| cache.get(key)) {
         return Some(cached);
     }
-    let pixels = anyrender::render_to_buffer::<anyrender_vello_cpu::VelloCpuImageRenderer, _>(
-        |tile| anyrender_svg::render_svg_tree(tile, &svg.tree, viewport),
+    let pixels = pageframe_render::render_to_buffer::<pageframe_render::VelloCpuImageRenderer, _>(
+        |tile| pageframe_render::render_svg_tree(tile, &svg.tree, viewport),
         width,
         height,
     );

@@ -2,11 +2,11 @@ use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 
-use anyrender::{PaintScene, Scene};
 use kurbo::{Affine, Rect, Size};
 use num_traits::ToPrimitive as _;
 use pageframe_dom::CopyStyleGetters as _;
 use pageframe_dom::node::{ImageData, PixelFormat, RasterImageData, Status};
+use pageframe_render::{PaintScene, Scene};
 use peniko::{Extend, Fill};
 use style::values::computed::border::BorderImageRepeat;
 use style::values::computed::image::Image;
@@ -655,7 +655,7 @@ impl ElementCx<'_, '_> {
             Affine::scale_non_uniform(pattern_width / period_x, pattern_height / period_y)
                 * self.transform.inverse();
         let premultiplied =
-            anyrender::render_to_buffer::<anyrender_vello_cpu::VelloCpuImageRenderer, _>(
+            pageframe_render::render_to_buffer::<pageframe_render::VelloCpuImageRenderer, _>(
                 |pattern| pattern.append_scene(recording, to_pattern),
                 pixels_wide,
                 pixels_high,
@@ -739,7 +739,7 @@ impl ElementCx<'_, '_> {
                 scene.fill(
                     Fill::NonZero,
                     self.transform,
-                    anyrender::Paint::Gradient(gradient),
+                    pageframe_render::Paint::Gradient(gradient),
                     Some(map * *gradient_transform),
                     &shape,
                 );
@@ -752,7 +752,11 @@ impl ElementCx<'_, '_> {
                     image.height.to_f32().unwrap_or(0.0),
                 );
                 scene.push_clip_layer(Fill::NonZero, self.transform, &shape);
-                anyrender_svg::render_svg_tree(scene, &svg.tree, self.transform * map * viewport);
+                pageframe_render::render_svg_tree(
+                    scene,
+                    &svg.tree,
+                    self.transform * map * viewport,
+                );
                 scene.pop_layer();
             }
         }

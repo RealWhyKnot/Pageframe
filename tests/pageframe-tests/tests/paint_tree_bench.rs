@@ -2,9 +2,9 @@
 //!
 //! Run with: `cargo test -p pageframe-tests --release --test paint_tree_bench -- --ignored --nocapture`
 
-use anyrender::NullScenePainter;
 use pageframe_dom::DocumentConfig;
 use pageframe_html::{HtmlDocument, HtmlProvider};
+use pageframe_render::NullScenePainter;
 use pageframe_traits::shell::{ColorScheme, Viewport};
 use std::fmt::Write as _;
 use std::sync::Arc;

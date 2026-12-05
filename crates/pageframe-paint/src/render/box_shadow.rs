@@ -1,8 +1,8 @@
 use super::ElementCx;
 use crate::color::{Color, ToColorColor as _};
-use anyrender::PaintScene;
 use kurbo::{Affine, Rect, Shape as _, Vec2};
 use pageframe_dom::CopyStyleGetters;
+use pageframe_render::PaintScene;
 use peniko::{Compose, Fill, Mix};
 use std::f64::consts::FRAC_1_SQRT_2;
 

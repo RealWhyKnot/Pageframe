@@ -1,5 +1,5 @@
-use anyrender::Paint;
 use kurbo::{Point, Vec2};
+use pageframe_render::Paint;
 use peniko::{ColorStop, InterpolationAlphaSpace};
 
 use super::{Canvas, Color, finite};

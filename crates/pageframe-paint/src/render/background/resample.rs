@@ -1,8 +1,8 @@
 use crate::image_cache::ImageCache;
-use anyrender::PaintScene;
 use kurbo::{Affine, Rect};
 use num_traits::ToPrimitive as _;
 use pageframe_dom::node::{PixelFormat, RasterImageData};
+use pageframe_render::PaintScene;
 use peniko::{
     Blob, Extend, Fill, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality,
 };
@@ -323,7 +323,7 @@ pub(super) fn draw_filtered(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anyrender::Scene;
+    use pageframe_render::Scene;
 
     fn draws(transform: Affine, extend: Extend) -> bool {
         let image = RasterImageData::new(4, 4, Arc::new(vec![200; 64]));
@@ -357,8 +357,8 @@ mod tests {
 
     fn emitted_blob_id(scene: &Scene) -> Option<u64> {
         scene.commands.iter().find_map(|command| match command {
-            anyrender::recording::RenderCommand::Fill(fill) => match &fill.brush {
-                anyrender::Paint::Image(brush) => Some(brush.image.data.id()),
+            pageframe_render::recording::RenderCommand::Fill(fill) => match &fill.brush {
+                pageframe_render::Paint::Image(brush) => Some(brush.image.data.id()),
                 _ => None,
             },
             _ => None,

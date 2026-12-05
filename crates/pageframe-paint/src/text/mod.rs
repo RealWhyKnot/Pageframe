@@ -1,4 +1,3 @@
-use anyrender::PaintScene;
 use kurbo::{
     Affine, BezPath, Cap, Circle, PathEl, Point, Rect, RoundedRect, Shape as _, Stroke, Vec2,
 };
@@ -8,6 +7,7 @@ use pageframe_dom::inline_trim::{
     LineSpan, LineTrim, is_reordered_preserved_space, settle_line_spans,
 };
 use pageframe_dom::{BaseDocument, NodeId, node::TextBrush, util::ToColorColor};
+use pageframe_render::PaintScene;
 use parley::{Affinity, Cursor, Layout, Line, PositionedLayoutItem, Selection};
 use peniko::Fill;
 use smallvec::SmallVec;
@@ -371,8 +371,8 @@ impl LineCut {
         glyph.x >= self.min_x && glyph.x + glyph.advance <= self.max_x
     }
 
-    fn glyphs(self) -> impl Iterator<Item = anyrender::Glyph> + Clone {
-        (0..self.count).map(move |index| anyrender::Glyph {
+    fn glyphs(self) -> impl Iterator<Item = pageframe_render::Glyph> + Clone {
+        (0..self.count).map(move |index| pageframe_render::Glyph {
             id: self.id,
             x: self.pos_x + self.advance * f32::from(index),
             y: self.pos_y,
@@ -564,7 +564,7 @@ struct RunFace<'a> {
     glyph_xform: Option<Affine>,
 }
 
-fn fill_glyphs<I: Iterator<Item = anyrender::Glyph> + Clone>(
+fn fill_glyphs<I: Iterator<Item = pageframe_render::Glyph> + Clone>(
     scene: &mut impl PaintScene,
     sampled: &mut sampled::SampledCache,
     sampled_paths: &mut Vec<Arc<BezPath>>,
@@ -597,7 +597,7 @@ fn fill_glyphs<I: Iterator<Item = anyrender::Glyph> + Clone>(
             face.coords,
             face.embolden,
             Fill::NonZero,
-            &anyrender::Paint::from(color),
+            &pageframe_render::Paint::from(color),
             1.0,
             transform,
             face.glyph_xform,

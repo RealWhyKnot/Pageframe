@@ -28,7 +28,7 @@ pub(super) fn blurred_shadow_image(
     std_deviation: f64,
     color: Color,
     describe: impl FnOnce(&mut DefaultHasher, kurbo::Vec2),
-    draw: impl FnOnce(&mut anyrender_vello_cpu::VelloCpuScenePainter, Affine),
+    draw: impl FnOnce(&mut pageframe_render::VelloCpuScenePainter, Affine),
 ) -> Option<(peniko::ImageBrush, kurbo::Vec2)> {
     let bounds = bounds
         .inflate(3.0 * std_deviation, 3.0 * std_deviation)
@@ -51,7 +51,7 @@ pub(super) fn blurred_shadow_image(
         return Some((peniko::ImageBrush::new(image), origin));
     }
 
-    let coverage = anyrender::render_to_buffer::<anyrender_vello_cpu::VelloCpuImageRenderer, _>(
+    let coverage = pageframe_render::render_to_buffer::<pageframe_render::VelloCpuImageRenderer, _>(
         |scene| draw(scene, Affine::translate(-origin)),
         width,
         height,

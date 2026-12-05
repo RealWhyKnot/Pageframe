@@ -1,8 +1,8 @@
-use anyrender::PaintScene as _;
-use anyrender::recording::{RenderCommand, Scene};
 use kurbo::{Affine, BezPath, PathEl, Rect, Shape as _, Stroke, Vec2};
 use num_traits::ToPrimitive as _;
 use pageframe_dom::util::ToColorColor as _;
+use pageframe_render::PaintScene as _;
+use pageframe_render::recording::{RenderCommand, Scene};
 use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::mem::discriminant;
@@ -270,19 +270,19 @@ fn hash_stroke(stroke: &Stroke, hasher: &mut impl std::hash::Hasher) {
     }
 }
 
-fn hash_paint(paint: &anyrender::Paint, hasher: &mut impl std::hash::Hasher) -> bool {
+fn hash_paint(paint: &pageframe_render::Paint, hasher: &mut impl std::hash::Hasher) -> bool {
     match paint {
-        anyrender::Paint::Solid(color) => {
+        pageframe_render::Paint::Solid(color) => {
             0_u8.hash(hasher);
             color.components.map(f32::to_bits).hash(hasher);
             true
         }
-        anyrender::Paint::Gradient(gradient) => {
+        pageframe_render::Paint::Gradient(gradient) => {
             1_u8.hash(hasher);
             hash_peniko_gradient(gradient, hasher);
             true
         }
-        anyrender::Paint::Image(brush) => {
+        pageframe_render::Paint::Image(brush) => {
             2_u8.hash(hasher);
             brush.image.data.id().hash(hasher);
             (brush.image.width, brush.image.height).hash(hasher);
@@ -294,7 +294,7 @@ fn hash_paint(paint: &anyrender::Paint, hasher: &mut impl std::hash::Hasher) -> 
             brush.sampler.alpha.to_bits().hash(hasher);
             true
         }
-        anyrender::Paint::Resource(_) | anyrender::Paint::Custom(_) => false,
+        pageframe_render::Paint::Resource(_) | pageframe_render::Paint::Custom(_) => false,
     }
 }
 
@@ -580,7 +580,7 @@ pub(crate) fn filtered_image(
             region,
         );
     }
-    let pixels = anyrender::render_to_buffer::<anyrender_vello_cpu::VelloCpuImageRenderer, _>(
+    let pixels = pageframe_render::render_to_buffer::<pageframe_render::VelloCpuImageRenderer, _>(
         |scene| scene.append_scene(recording, Affine::translate((-region.x0, -region.y0))),
         width,
         height,
@@ -643,7 +643,7 @@ pub(crate) fn filtered_backdrop(
             area,
         ));
     }
-    let pixels = anyrender::render_to_buffer::<anyrender_vello_cpu::VelloCpuImageRenderer, _>(
+    let pixels = pageframe_render::render_to_buffer::<pageframe_render::VelloCpuImageRenderer, _>(
         |scene| scene.append_scene(recording, Affine::translate((-area.x0, -area.y0))),
         width,
         height,

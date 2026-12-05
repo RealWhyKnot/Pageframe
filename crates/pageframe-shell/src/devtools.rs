@@ -7,8 +7,8 @@ use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyrender::WindowRenderer;
 use pageframe_devtools::{CdpServer, DevtoolsWaker, DocumentProvider, PickerEvent, documents};
+use pageframe_render::WindowRenderer;
 use webbrowser::Browser;
 use winit::event::{ElementState, WindowEvent};
 use winit::keyboard::{Key, NamedKey};

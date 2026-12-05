@@ -1,13 +1,13 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-use anyrender::ImageRenderer as _;
-#[cfg(feature = "gpu")]
-use anyrender_vello::VelloImageRenderer;
-#[cfg(feature = "cpu")]
-use anyrender_vello_cpu::VelloCpuImageRenderer as VelloImageRenderer;
 use atomic_float::AtomicF64;
 use pageframe_dom::net::Resource;
+use pageframe_render::ImageRenderer as _;
+#[cfg(all(feature = "cpu", not(feature = "gpu")))]
+use pageframe_render::VelloCpuImageRenderer as VelloImageRenderer;
+#[cfg(feature = "gpu")]
+use pageframe_render::VelloImageRenderer;
 use pageframe_traits::navigation::{DummyNavigationProvider, NavigationProvider};
 use pageframe_traits::shell::{ColorScheme, Viewport};
 use panic_backtrace::StashedPanicInfo;

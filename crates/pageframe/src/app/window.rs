@@ -1,7 +1,7 @@
-#[cfg(feature = "gpu")]
-use anyrender_vello::VelloWindowRenderer as WindowRenderer;
 #[cfg(not(feature = "gpu"))]
-use anyrender_vello_cpu::VelloCpuWindowRenderer as WindowRenderer;
+use pageframe_render::VelloCpuWindowRenderer as WindowRenderer;
+#[cfg(feature = "gpu")]
+use pageframe_render::VelloWindowRenderer as WindowRenderer;
 use pageframe_shell::{
     PageframeApplication, PageframeShellProxy, WindowConfig, create_default_event_loop,
 };

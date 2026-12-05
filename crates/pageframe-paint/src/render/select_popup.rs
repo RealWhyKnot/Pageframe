@@ -1,8 +1,8 @@
 use std::sync::PoisonError;
 
-use anyrender::{Glyph, Paint, PaintScene};
 use kurbo::{Affine, Rect, Vec2};
 use pageframe_dom::{PopupLayout, PopupRow};
+use pageframe_render::{Glyph, Paint, PaintScene};
 use parley::{FontFamily, FontWeight, LayoutContext, PositionedLayoutItem, StyleProperty};
 use peniko::{Color, Fill};
 

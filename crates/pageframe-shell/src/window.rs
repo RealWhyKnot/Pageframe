@@ -5,11 +5,11 @@ use crate::convert_events::{
     winit_ime_to_pageframe, winit_key_event_to_pageframe, winit_modifiers_to_kbt_modifiers,
 };
 use crate::event::{PageframeShellEvent, PageframeShellProxy, create_waker};
-use anyrender::WindowRenderer;
-#[cfg(feature = "vello")]
-use anyrender_vello::{FrameStatus, VelloWindowRenderer};
 use pageframe_dom::Document;
 use pageframe_paint::paint_scene;
+use pageframe_render::WindowRenderer;
+#[cfg(feature = "vello")]
+use pageframe_render::{FrameStatus, VelloWindowRenderer};
 use pageframe_traits::events::{
     MouseEventButton, MouseEventButtons, PageframePointerEvent, PageframePointerId,
     PageframeWheelDelta, PageframeWheelEvent, Point, PointerCoords, PointerDetails, UiEvent,

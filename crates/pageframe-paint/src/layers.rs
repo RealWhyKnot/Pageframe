@@ -1,5 +1,5 @@
-use anyrender::{Filter, PaintScene};
 use kurbo::{Affine, Shape};
+use pageframe_render::{Filter, PaintScene};
 use peniko::{BlendMode, Fill};
 use std::{cell::Cell, sync::Arc};
 
@@ -16,7 +16,7 @@ pub(crate) struct LayerManager {
 impl LayerManager {
     #[expect(
         clippy::too_many_arguments,
-        reason = "matches anyrender PaintScene::push_layer parameters across crate callers"
+        reason = "matches pageframe_render PaintScene::push_layer parameters across crate callers"
     )]
     pub(crate) fn maybe_with_layer<S: PaintScene, F: FnOnce(&mut S)>(
         &self,
@@ -70,7 +70,7 @@ impl LayerManager {
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "matches anyrender PaintScene::push_layer parameters across crate callers"
+        reason = "matches pageframe_render PaintScene::push_layer parameters across crate callers"
     )]
     pub(crate) fn maybe_push_layer(
         &self,
@@ -185,8 +185,8 @@ impl LayerManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anyrender::{Scene, recording::RenderCommand};
     use kurbo::Rect;
+    use pageframe_render::{Scene, recording::RenderCommand};
     use peniko::{Compose, Mix};
 
     #[test]

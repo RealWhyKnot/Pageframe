@@ -1,8 +1,8 @@
 use super::PageframeDomPainter;
-use anyrender::{PaintScene, Scene};
 use euclid::default::Transform3D;
 use kurbo::{Affine, BezPath, Point, Rect, Shape, Vec2};
 use pageframe_dom::{Node, NodeId};
+use pageframe_render::{PaintScene, Scene};
 use peniko::{BlendMode, Color, Compose, Fill, Mix};
 
 const MIN_W: f64 = 1.0 / 1024.0;

@@ -43,17 +43,14 @@ use crate::retained::{
 use crate::sizing::compute_object_fit;
 use crate::text::{DrawTextContext, LineEllipsis, TextPaintOptions};
 use crate::{CustomWidgetSceneMap, SELECTION_COLOR};
-use anyrender::{PaintScene, Scene};
 use pageframe_dom::DISCLOSURE_MARKER_SIZE_EM;
 use pageframe_dom::node::{
     ListItemLayout, ListItemLayoutPosition, Marker, MarkerShape, MarkerSymbol, NodeData,
     PixelFormat, RasterImageData, SpecialElementData, TextBrush, TextInputData, TextNodeData,
 };
 use pageframe_dom::{BaseDocument, ElementData, HoistedPaintChild, Node, NodeId};
+use pageframe_render::{PaintScene, RetainedFragment, Scene, replay_scene_ref};
 use pageframe_traits::devtools::DevtoolSettings;
-use pageframe_traits::scene_fragment::{
-    RetainedFragment, replay_scene_ref, scene_supports_retained_fragments, submit_retained_fragment,
-};
 
 use num_traits::ToPrimitive as _;
 use style::values::computed::{BorderCornerRadius, BorderStyle, ColorOrAuto};
@@ -1250,7 +1247,7 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
             || cx.node.id == self.dom.root_node().id
             || self.capture_state.get().is_some()
             || self.backdrop_stop.is_some()
-            || !scene_supports_retained_fragments(scene)
+            || !scene.supports_retained_fragments()
         {
             self.paint_effect_body(cx, scene, body);
             return;
@@ -1301,11 +1298,8 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
                         RetainedFragmentCache::record_hit,
                     );
                 self.layer_manager.take(layers_used_delta);
-                submit_retained_fragment(
-                    scene,
-                    &fragment,
-                    Affine::translate(decomposed.replay_offset),
-                );
+                scene
+                    .draw_retained_fragment(&fragment, Affine::translate(decomposed.replay_offset));
             }
             CacheLookup::Hit { .. } => {
                 self.record_bypass_and_paint(cx, scene, body);
@@ -1424,7 +1418,7 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
                     layers_used_delta,
                 );
             });
-        submit_retained_fragment(scene, &fragment, replay_transform);
+        scene.draw_retained_fragment(&fragment, replay_transform);
     }
 
     fn paint_box_decorations(
@@ -3201,7 +3195,7 @@ impl ElementCx<'_, '_> {
             x_offset.px(),
             y_offset.px(),
             |scene| {
-                anyrender_svg::render_svg_tree(scene, &svg.tree, transform);
+                pageframe_render::render_svg_tree(scene, &svg.tree, transform);
             },
         );
     }
@@ -3645,7 +3639,10 @@ mod tests {
             panic!("expected filtered image output");
         };
         assert_eq!(region, Rect::new(0.0, 0.0, 2.0, 1.0));
-        let rendered = anyrender::render_to_buffer::<anyrender_vello_cpu::VelloCpuImageRenderer, _>(
+        let rendered = pageframe_render::render_to_buffer::<
+            pageframe_render::VelloCpuImageRenderer,
+            _,
+        >(
             |scene| scene.draw_image(filtered.as_ref(), Affine::translate((region.x0, region.y0))),
             2,
             1,

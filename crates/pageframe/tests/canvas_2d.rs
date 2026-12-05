@@ -1,7 +1,6 @@
-use anyrender::render_to_buffer;
-use anyrender_vello_cpu::VelloCpuImageRenderer;
 use pageframe_dom::{Document as _, DocumentConfig, build_single_font_ctx};
 use pageframe_paint::paint_scene;
+use pageframe_render::{VelloCpuImageRenderer, render_to_buffer};
 use pageframe_script::ScriptDocument;
 use pageframe_traits::shell::{ColorScheme, Viewport};
 

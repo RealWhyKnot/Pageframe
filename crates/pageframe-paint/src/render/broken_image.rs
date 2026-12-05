@@ -1,8 +1,8 @@
 use crate::color::Color;
-use anyrender::PaintScene;
 use kurbo::{Affine, BezPath, Line, Point, Rect, Stroke};
 use pageframe_dom::node::TextBrush;
 use pageframe_dom::{BaseDocument, Node, NodeId};
+use pageframe_render::PaintScene;
 use parley::{Layout, PositionedLayoutItem};
 use peniko::{Fill, Gradient};
 use style::values::computed::Display;

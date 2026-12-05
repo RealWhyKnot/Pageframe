@@ -1,8 +1,8 @@
 [workspace]
 members = [
     "crates/accesskit_xplat",
-    "crates/anyrender_directwrite",
     "crates/debug_timer",
+    "crates/pageframe-render",
     "crates/pageframe-traits",
     "crates/pageframe-dom",
     "crates/pageframe-html",
@@ -34,13 +34,13 @@ repository = "https://github.com/RealWhyKnot/Pageframe"
 pageframe-dom = { path = "./crates/pageframe-dom", default-features = false }
 pageframe-html = { path = "./crates/pageframe-html", default-features = false }
 pageframe-paint = { path = "./crates/pageframe-paint", default-features = false }
+pageframe-render = { path = "./crates/pageframe-render", default-features = false }
 pageframe-script = { path = "./crates/pageframe-script", default-features = false }
 pageframe-shell = { path = "./crates/pageframe-shell", default-features = false }
 pageframe-devtools = { path = "./crates/pageframe-devtools", default-features = false }
 pageframe-traits = { path = "./crates/pageframe-traits", default-features = false }
 stylo_taffy = { path = "./crates/stylo_taffy", default-features = false }
 debug_timer = { path = "./crates/debug_timer" }
-anyrender_directwrite = { path = "./crates/anyrender_directwrite" }
 accesskit_xplat = { path = "./crates/accesskit_xplat", default-features = false }
 pageframe-test-harness = { path = "./crates/pageframe-test-harness" }
 thiserror = "2"
@@ -81,12 +81,6 @@ parley = { version = "0.12", default-features = false, features = ["std"] }
 skrifa = { version = "0.44", default-features = false, features = [
     "std",
 ] } # Should match parley and vello versions
-
-# AnyRender
-anyrender = { git = "https://github.com/DioxusLabs/anyrender", rev = "812644a68722626e6755ca8319ffebf53c9cdc4e" }
-anyrender_vello = { git = "https://github.com/DioxusLabs/anyrender", rev = "812644a68722626e6755ca8319ffebf53c9cdc4e" }
-anyrender_vello_cpu = { git = "https://github.com/DioxusLabs/anyrender", rev = "812644a68722626e6755ca8319ffebf53c9cdc4e" }
-anyrender_svg = { git = "https://github.com/DioxusLabs/anyrender", rev = "812644a68722626e6755ca8319ffebf53c9cdc4e" }
 
 # Linebender + Fontations + WGPU + SVG
 color = "0.3"
@@ -254,7 +248,3 @@ parley_engine = { path = "./vendor/parley_engine" }
 parley = { path = "./vendor/parley" }
 vello = { path = "./vendor/vello" }
 vello_encoding = { path = "./vendor/vello_encoding" }
-
-[patch."https://github.com/DioxusLabs/anyrender"]
-anyrender_vello = { path = "./vendor/anyrender_vello" }
-anyrender_vello_cpu = { path = "./vendor/anyrender_vello_cpu" }

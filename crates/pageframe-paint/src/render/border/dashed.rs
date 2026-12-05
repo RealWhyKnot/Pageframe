@@ -1,5 +1,5 @@
-use anyrender::PaintScene;
 use kurbo::{BezPath, Cap, Join, Point, Rect, Shape as _, Stroke, Vec2};
+use pageframe_render::PaintScene;
 use peniko::{Color, Fill};
 
 use super::{contour::dashed_contour, open_dash_gap};

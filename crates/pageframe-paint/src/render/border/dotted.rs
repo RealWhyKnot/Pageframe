@@ -1,5 +1,5 @@
-use anyrender::PaintScene;
 use kurbo::{Affine, BezPath, Circle, PathEl, Point, Rect, Shape as _};
+use pageframe_render::PaintScene;
 use peniko::{Color, Fill};
 
 use super::open_dash_gap;

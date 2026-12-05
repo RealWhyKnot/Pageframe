@@ -2,8 +2,10 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use anyrender::{Filter, Glyph, NormalizedCoord, PaintRef, PaintScene, RenderContext, Scene};
 use kurbo::{Affine, Rect, Shape, Stroke};
+use pageframe_render::{
+    Filter, Glyph, NormalizedCoord, PaintRef, PaintScene, RenderContext, Scene,
+};
 use peniko::{BlendMode, Color, Fill, FontData, StyleRef};
 use style::properties::ComputedValues;
 use style::values::computed::image::Image;

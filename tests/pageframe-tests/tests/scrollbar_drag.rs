@@ -136,9 +136,8 @@ fn faded_out_thumb_does_not_capture_drags() {
 
 #[test]
 fn pointer_hover_does_not_summon_hidden_scrollbars() {
-    use anyrender::render_to_buffer;
-    use anyrender_vello_cpu::VelloCpuImageRenderer;
     use pageframe_paint::paint_scene;
+    use pageframe_render::{VelloCpuImageRenderer, render_to_buffer};
 
     fn render(doc: &mut HtmlDocument) -> Vec<u8> {
         render_to_buffer::<VelloCpuImageRenderer, _>(
@@ -168,9 +167,8 @@ fn pointer_hover_does_not_summon_hidden_scrollbars() {
 
 #[test]
 fn thumb_brightens_on_hover_and_drag() {
-    use anyrender::render_to_buffer;
-    use anyrender_vello_cpu::VelloCpuImageRenderer;
     use pageframe_paint::paint_scene;
+    use pageframe_render::{VelloCpuImageRenderer, render_to_buffer};
 
     fn thumb_pixel(doc: &mut HtmlDocument) -> [u8; 4] {
         let buffer = render_to_buffer::<VelloCpuImageRenderer, _>(
@@ -226,9 +224,8 @@ fn thumb_brightens_on_hover_and_drag() {
 fn white_author_thumb_still_signals_hover_and_drag() {
     // A near-white `scrollbar-color` thumb can't get lighter: hover/drag
     // feedback must blend towards the pole with contrast headroom (darken).
-    use anyrender::render_to_buffer;
-    use anyrender_vello_cpu::VelloCpuImageRenderer;
     use pageframe_paint::paint_scene;
+    use pageframe_render::{VelloCpuImageRenderer, render_to_buffer};
 
     fn thumb_pixel(doc: &mut HtmlDocument) -> [u8; 4] {
         let buffer = render_to_buffer::<VelloCpuImageRenderer, _>(

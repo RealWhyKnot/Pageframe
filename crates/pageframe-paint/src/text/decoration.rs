@@ -104,7 +104,7 @@ struct DecorationLineSpec<'a> {
     baseline: f32,
     offset: f32,
     size: f32,
-    brush: &'a anyrender::Paint,
+    brush: &'a pageframe_render::Paint,
     kind: DecorationKind,
     thickness: f64,
     deco_style: TextDecorationStyle,
@@ -390,7 +390,7 @@ struct BoxDecorationContext<'a> {
     width: f64,
     ascent_shift: f64,
     ink_thickness: f64,
-    brush: anyrender::Paint,
+    brush: pageframe_render::Paint,
     inset_start: f64,
     inset_end: f64,
 }
@@ -467,7 +467,7 @@ pub(super) fn flush_line_decorations(
             geom.css_font_size,
             scale,
         );
-        let brush = anyrender::Paint::from(brush_override.unwrap_or(deco.color));
+        let brush = pageframe_render::Paint::from(brush_override.unwrap_or(deco.color));
 
         // `text-decoration-inset` shortens (or, when negative, extends) the line from the
         // inline-start/end edges. Percentages resolve against the decoration line length

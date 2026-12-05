@@ -46,7 +46,7 @@ Try it with `cargo run -p pageframe --example counter`, or run `cargo run -p pag
 
 ## Engine overview
 
-Pageframe pairs Stylo (CSS), Taffy (layout), Parley (text), [Boa](https://github.com/boa-dev/boa) (JavaScript and ES modules), and Vello via `anyrender` (GPU or CPU, with DirectWrite glyph rasterization on Windows). Live `<video>` and `<canvas>` frames reuse persistent GPU textures in `anyrender_vello`.
+Pageframe pairs Stylo (CSS), Taffy (layout), Parley (text), [Boa](https://github.com/boa-dev/boa) (JavaScript and ES modules), and Vello via `pageframe-render` (GPU or CPU, with DirectWrite glyph rasterization on Windows). Live `<video>` and `<canvas>` frames reuse persistent GPU textures in `pageframe-render`.
 
 Included APIs:
 
@@ -121,20 +121,20 @@ assert_eq!(harness.text_content("#count"), "1");
 | `pageframe`              | Public `App` and `host` APIs            |
 | `pageframe-dom`          | DOM, styling, and layout                |
 | `pageframe-html`         | HTML parser                             |
-| `pageframe-paint`        | Painting via `anyrender`                |
+| `pageframe-paint`        | Painting via `pageframe-render`         |
+| `pageframe-render`       | 2D traits, SVG, DirectWrite, and Vello  |
 | `pageframe-script`       | Boa JS runtime, `fetch`, IPC, and media |
 | `pageframe-shell`        | winit window shell                      |
 | `pageframe-devtools`     | Chrome DevTools Protocol server         |
 | `pageframe-traits`       | Shared traits and types                 |
 | `pageframe-test-harness` | Headless UI and layout test harness     |
-| `anyrender_directwrite`  | Windows DirectWrite text rasterizer     |
 | `accesskit_xplat`        | Cross-platform AccessKit adapter        |
 | `stylo_taffy`            | Stylo-to-Taffy style conversion         |
 | `debug_timer`            | Internal timing helper                  |
 
 ## Adding to your project
 
-Add `pageframe` and both `[patch.*]` tables to your workspace root `Cargo.toml`, updating `tag = "v0.1.0"` in all five Pageframe entries to the release tag you want:
+Add `pageframe` and the `[patch.crates-io]` table to your workspace root `Cargo.toml`, updating `tag = "v0.1.0"` in all five Pageframe entries to the release tag you want:
 
 ```toml
 [dependencies]
@@ -146,10 +146,8 @@ vello_common = { git = "https://github.com/DioxusLabs/vello", rev = "be500db2b3a
 vello_cpu = { git = "https://github.com/DioxusLabs/vello", rev = "be500db2b3a9cb3613de0e2c43f9358635c1f309" }
 parley = { git = "https://github.com/RealWhyKnot/Pageframe.git", tag = "v0.1.0" }
 parley_engine = { git = "https://github.com/RealWhyKnot/Pageframe.git", tag = "v0.1.0" }
-
-[patch."https://github.com/DioxusLabs/anyrender"]
-anyrender_vello = { git = "https://github.com/RealWhyKnot/Pageframe.git", tag = "v0.1.0" }
-anyrender_vello_cpu = { git = "https://github.com/RealWhyKnot/Pageframe.git", tag = "v0.1.0" }
+vello = { git = "https://github.com/RealWhyKnot/Pageframe.git", tag = "v0.1.0" }
+vello_encoding = { git = "https://github.com/RealWhyKnot/Pageframe.git", tag = "v0.1.0" }
 ```
 
 For a local sibling checkout (`../Pageframe`):
@@ -164,10 +162,8 @@ vello_common = { git = "https://github.com/DioxusLabs/vello", rev = "be500db2b3a
 vello_cpu = { git = "https://github.com/DioxusLabs/vello", rev = "be500db2b3a9cb3613de0e2c43f9358635c1f309" }
 parley = { path = "../Pageframe/vendor/parley" }
 parley_engine = { path = "../Pageframe/vendor/parley_engine" }
-
-[patch."https://github.com/DioxusLabs/anyrender"]
-anyrender_vello = { path = "../Pageframe/vendor/anyrender_vello" }
-anyrender_vello_cpu = { path = "../Pageframe/vendor/anyrender_vello_cpu" }
+vello = { path = "../Pageframe/vendor/vello" }
+vello_encoding = { path = "../Pageframe/vendor/vello_encoding" }
 ```
 
 Build prerequisites: Rust `1.99+` (`rust-toolchain.toml` pins `1.100.0`), Python 3 (for Stylo's build script), and a C toolchain. Windows needs Visual Studio C++ build tools (CI uses Windows SDK `10.0.26100+` with x64 DXC for `WGPU_DX12_COMPILER=dxc`). Linux needs `pkg-config` and `libfontconfig1-dev`. See [CONTRIBUTING.md](CONTRIBUTING.md) for full setup steps.

@@ -11,15 +11,14 @@ autotests = false
 
 [features]
 default = ["gpu", "svg", "accessibility"]
-gpu = ["dep:anyrender_vello", "dep:pageframe-paint", "dep:pageframe-shell", "pageframe-shell/vello"]
-software = ["dep:anyrender_vello_cpu", "dep:pageframe-paint", "dep:pageframe-shell"]
-svg = ["pageframe-dom/svg", "pageframe-paint?/svg"]
+gpu = ["pageframe-render/vello", "dep:pageframe-paint", "dep:pageframe-shell", "pageframe-shell/vello"]
+software = ["pageframe-render/vello-cpu", "pageframe-render/softbuffer", "dep:pageframe-paint", "dep:pageframe-shell"]
+svg = ["pageframe-dom/svg", "pageframe-paint?/svg", "pageframe-render/svg"]
 accessibility = ["pageframe-dom/accessibility", "pageframe-shell?/accessibility"]
+log_frame_times = ["pageframe-render/log_frame_times"]
 
 [dependencies]
-anyrender = { workspace = true }
-anyrender_vello = { workspace = true, optional = true }
-anyrender_vello_cpu = { workspace = true, optional = true, features = ["softbuffer_window_renderer"] }
+pageframe-render = { workspace = true }
 pageframe-dom = { workspace = true, features = [
     "woff",
     "system-fonts",
@@ -55,7 +54,7 @@ url = { workspace = true }
 winit = { workspace = true }
 
 [dev-dependencies]
-anyrender_vello_cpu = { workspace = true }
+pageframe-render = { workspace = true, features = ["vello-cpu"] }
 pageframe-paint = { workspace = true, features = ["custom-widget"] }
 pageframe-test-harness = { workspace = true }
 pollster = { workspace = true }

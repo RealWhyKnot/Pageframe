@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use anyrender::recording::RenderCommand;
-use anyrender::{
-    Filter, Glyph, NormalizedCoord, Paint, PaintRef, PaintScene, RenderContext, Scene,
-};
 use kurbo::{Affine, Rect, Shape, Stroke, Vec2};
 use pageframe_dom::{BaseDocument, NodeId};
-use pageframe_traits::scene_fragment::RetainedFragment;
+use pageframe_render::recording::RenderCommand;
+use pageframe_render::{
+    Filter, Glyph, NormalizedCoord, Paint, PaintRef, PaintScene, RenderContext, RetainedFragment,
+    Scene,
+};
 use peniko::{BlendMode, Color, ColorStop, Fill, FontData, StyleRef};
 
 pub(crate) const MIN_CACHED_COMMANDS: usize = 4;
@@ -330,7 +330,7 @@ pub(crate) fn scene_supports_directwrite<SceneType: PaintScene>(scene: &mut Scen
     }) {
         return supported;
     }
-    let supported = anyrender_directwrite::supported(scene, &PROBE_FONT);
+    let supported = pageframe_render::directwrite::supported(scene, &PROBE_FONT);
     DIRECTWRITE_SUPPORT.with_borrow_mut(|cache| {
         if !cache
             .iter()
@@ -435,7 +435,8 @@ impl<const DIRECTWRITE: bool> PaintScene for RetainedRecorder<DIRECTWRITE> {
             let paint: PaintRef<'a> = brush.into();
             if DIRECTWRITE
                 && let Paint::Custom(custom) = &paint
-                && let Some(native) = custom.downcast_ref::<anyrender_directwrite::GlyphPaint>()
+                && let Some(native) =
+                    custom.downcast_ref::<pageframe_render::directwrite::GlyphPaint>()
             {
                 native.draw(&mut self.scene, font, font_size, transform, glyphs);
                 return;
@@ -473,10 +474,7 @@ impl<const DIRECTWRITE: bool> PaintScene for RetainedRecorder<DIRECTWRITE> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pageframe_traits::scene_fragment::{
-        RetainedFragmentProbe, replay_scene_ref, scene_supports_retained_fragments,
-        submit_retained_fragment,
-    };
+    use pageframe_render::replay_scene_ref;
 
     #[derive(Default)]
     struct CountingRetainedScene {
@@ -525,23 +523,11 @@ mod tests {
         fn fill<'a>(
             &mut self,
             _style: Fill,
-            transform: Affine,
-            brush: impl Into<PaintRef<'a>>,
+            _transform: Affine,
+            _brush: impl Into<PaintRef<'a>>,
             _brush_transform: Option<Affine>,
             _shape: &impl Shape,
         ) {
-            let paint = brush.into();
-            if let Paint::Custom(custom) = paint {
-                if let Some(probe) = custom.downcast_ref::<RetainedFragmentProbe>() {
-                    probe.mark_supported();
-                    return;
-                }
-                if let Some(fragment) = custom.downcast_ref::<RetainedFragment>() {
-                    self.fragment_replays += 1;
-                    replay_scene_ref(fragment.commands(), self, transform);
-                    return;
-                }
-            }
             self.fill_commands += 1;
         }
 
@@ -569,6 +555,15 @@ mod tests {
             _radius: f64,
             _std_dev: f64,
         ) {
+        }
+
+        fn supports_retained_fragments(&self) -> bool {
+            true
+        }
+
+        fn draw_retained_fragment(&mut self, fragment: &RetainedFragment, transform: Affine) {
+            self.fragment_replays += 1;
+            replay_scene_ref(fragment.commands(), self, transform);
         }
     }
 
@@ -607,12 +602,12 @@ mod tests {
     #[test]
     fn probe_and_borrowed_replay_work_for_supporting_scene() {
         let mut target = CountingRetainedScene::default();
-        assert!(scene_supports_retained_fragments(&mut target));
-        let mut plain = Scene::new();
-        assert!(!scene_supports_retained_fragments(&mut plain));
+        assert!(target.supports_retained_fragments());
+        let plain = Scene::new();
+        assert!(!plain.supports_retained_fragments());
 
         let fragment = sample_fragment(5);
-        submit_retained_fragment(&mut target, &fragment, Affine::translate((12.0, 24.0)));
+        target.draw_retained_fragment(&fragment, Affine::translate((12.0, 24.0)));
         assert_eq!(target.fragment_replays, 1);
         assert_eq!(target.fill_commands, 5);
     }
@@ -643,19 +638,20 @@ mod tests {
         let fragment = Arc::new(RetainedFragment::new(Arc::new(recorded)));
 
         let shift = Affine::translate((13.0, 7.0));
-        let direct = anyrender::render_to_buffer::<anyrender_vello_cpu::VelloCpuImageRenderer, _>(
+        let direct = pageframe_render::render_to_buffer::<pageframe_render::VelloCpuImageRenderer, _>(
             |scene| paint_sample_fragment(scene, shift),
             96,
             96,
         );
-        let replayed = anyrender::render_to_buffer::<anyrender_vello_cpu::VelloCpuImageRenderer, _>(
-            |scene| {
-                assert!(scene_supports_retained_fragments(scene));
-                submit_retained_fragment(scene, &fragment, shift);
-            },
-            96,
-            96,
-        );
+        let replayed =
+            pageframe_render::render_to_buffer::<pageframe_render::VelloCpuImageRenderer, _>(
+                |scene| {
+                    assert!(scene.supports_retained_fragments());
+                    scene.draw_retained_fragment(&fragment, shift);
+                },
+                96,
+                96,
+            );
         assert_eq!(direct, replayed);
     }
 

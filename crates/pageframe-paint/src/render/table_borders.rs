@@ -4,11 +4,11 @@ use std::f64::consts::TAU;
 use std::ops::Range;
 use std::rc::Rc;
 
-use anyrender::PaintScene;
 use kurbo::{Affine, BezPath, Point, Rect, Vec2};
 use pageframe_dom::CopyStyleGetters as _;
 use pageframe_dom::node::SpecialElementData;
 use pageframe_dom::{BaseDocument, Node};
+use pageframe_render::PaintScene;
 use pageframe_traits::node_id::NodeId;
 use peniko::{Color, Fill};
 use style::{

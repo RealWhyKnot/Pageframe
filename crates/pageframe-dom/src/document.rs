@@ -446,7 +446,7 @@ pub struct BaseDocument {
     pub(crate) custom_widget_nodes: HashSet<NodeId>,
     /// Rendering resources allocated by custom widgets that should be deallocated during the next render
     #[cfg(feature = "custom-widget")]
-    pub(crate) pending_resource_deallocations: Vec<anyrender::ResourceId>,
+    pub(crate) pending_resource_deallocations: Vec<pageframe_render::ResourceId>,
 
     /// Cache of loaded images, keyed by URL. Allows reusing images across multiple
     /// elements without re-fetching from the network.
@@ -1086,7 +1086,7 @@ impl BaseDocument {
     }
 
     #[cfg(feature = "custom-widget")]
-    pub fn take_pending_resource_deallocations(&mut self) -> Vec<anyrender::ResourceId> {
+    pub fn take_pending_resource_deallocations(&mut self) -> Vec<pageframe_render::ResourceId> {
         std::mem::take(&mut self.pending_resource_deallocations)
     }
 

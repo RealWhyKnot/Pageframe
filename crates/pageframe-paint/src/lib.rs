@@ -1,5 +1,5 @@
-//! Paint a [`pageframe_dom::BaseDocument`] by pushing [`anyrender`] drawing commands into
-//! an impl [`anyrender::PaintScene`].
+//! Paint a [`pageframe_dom::BaseDocument`] by pushing [`pageframe_render`] drawing commands into
+//! an impl [`pageframe_render::PaintScene`].
 
 mod blend;
 mod color;
@@ -18,8 +18,8 @@ pub use retained::{RetainedSceneCacheStats, retained_scene_cache_stats};
 
 use std::collections::HashMap;
 
-use anyrender::{PaintScene, Scene};
 use pageframe_dom::{BaseDocument, NodeId, util::Color};
+use pageframe_render::{PaintScene, Scene};
 use render::PageframeDomPainter;
 
 const FONT_EMBOLDEN_ENABLED: bool = cfg!(any(
@@ -35,7 +35,7 @@ const SELECTION_COLOR: Color = Color::from_rgb8(180, 213, 255);
 type CustomWidgetSceneMap = HashMap<(usize, NodeId), Scene>;
 
 /// Paint a [`pageframe_dom::BaseDocument`] by pushing drawing commands into
-/// an impl [`anyrender::PaintScene`].
+/// an impl [`pageframe_render::PaintScene`].
 ///
 /// This function assumes that the styles and layout in the [`BaseDocument`] are already
 /// resolved. Please ensure that this is the case before trying to paint.
@@ -88,7 +88,7 @@ pub fn paint_scene(
 fn build_custom_widget_scenes(
     custom_widget_scenes: &mut CustomWidgetSceneMap,
     doc: &mut BaseDocument,
-    render_ctx: &mut impl anyrender::RenderContext,
+    render_ctx: &mut impl pageframe_render::RenderContext,
     scale: f64,
 ) {
     let doc_id = doc.id();
@@ -125,7 +125,7 @@ fn scaled_dimension_to_u32(dimension: f32, scale: f64) -> u32 {
 #[cfg(feature = "custom-widget")]
 fn process_custom_widget_node(
     doc: &mut BaseDocument,
-    render_ctx: &mut impl anyrender::RenderContext,
+    render_ctx: &mut impl pageframe_render::RenderContext,
     node_id: NodeId,
     scale: f64,
 ) -> Option<Scene> {

@@ -1,7 +1,7 @@
-use anyrender::PaintScene;
 use kurbo::{BezPath, Insets, Join, Rect, Shape, Stroke, Vec2};
 use pageframe_dom::CopyStyleGetters;
 use pageframe_dom::node::SpecialElementData;
+use pageframe_render::PaintScene;
 use peniko::{Color, Fill};
 use smallvec::SmallVec;
 use style::{

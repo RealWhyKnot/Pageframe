@@ -42,7 +42,6 @@ deny = [
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-git = [
-  "https://github.com/DioxusLabs/anyrender",
   "https://github.com/DioxusLabs/taffy",
   "https://github.com/DioxusLabs/vello",
 ]

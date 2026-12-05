@@ -1,6 +1,6 @@
 use crate::event::{PageframeShellEvent, PageframeShellProxy};
 
-use anyrender::WindowRenderer;
+use pageframe_render::WindowRenderer;
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Receiver;
 use web_time::Instant;

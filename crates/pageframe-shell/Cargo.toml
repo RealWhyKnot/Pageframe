@@ -28,7 +28,7 @@ devtools = ["dep:pageframe-devtools", "dep:webbrowser"]
 # paste into Chrome.
 embedded-devtools-frontend = ["devtools", "pageframe-devtools/embedded-frontend"]
 custom-widget = ["pageframe-dom/custom-widget"]
-vello = ["dep:anyrender_vello"]
+vello = ["pageframe-render/vello"]
 
 [dependencies]
 # Pageframe dependencies
@@ -36,8 +36,7 @@ pageframe-traits = { workspace = true }
 pageframe-dom = { workspace = true }
 pageframe-paint = { workspace = true }
 pageframe-devtools = { workspace = true, optional = true }
-anyrender = { workspace = true }
-anyrender_vello = { workspace = true, optional = true }
+pageframe-render = { workspace = true }
 
 # Windowing & Input
 winit = { workspace = true }

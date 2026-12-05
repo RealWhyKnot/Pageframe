@@ -709,7 +709,7 @@ fn positioned_descendant_of_static_box_paints_above_earlier_positioned_sibling()
 }
 
 fn render_rgba(doc: &mut HtmlDocument, scale: f64, width: u32, height: u32) -> Vec<u8> {
-    anyrender::render_to_buffer::<anyrender_vello_cpu::VelloCpuImageRenderer, _>(
+    pageframe_render::render_to_buffer::<pageframe_render::VelloCpuImageRenderer, _>(
         |scene| pageframe_paint::paint_scene(scene, doc.as_mut(), scale, width, height, 0, 0),
         width,
         height,

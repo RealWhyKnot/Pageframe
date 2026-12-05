@@ -17,8 +17,7 @@ pageframe-dom = { workspace = true, features = ["accessibility", "autofocus", "c
 pageframe-html = { workspace = true }
 pageframe-traits = { workspace = true }
 pageframe-paint = { workspace = true, features = ["scrollbars", "svg"] }
-anyrender = { workspace = true }
-anyrender_vello_cpu = { workspace = true }
+pageframe-render = { workspace = true, features = ["vello-cpu"] }
 
 # Other dependencies
 style = { workspace = true }

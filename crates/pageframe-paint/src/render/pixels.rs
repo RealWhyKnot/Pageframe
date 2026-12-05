@@ -1,6 +1,6 @@
 use crate::color::Color;
-use anyrender::PaintScene;
 use kurbo::{Affine, Point, Rect, Vec2};
+use pageframe_render::PaintScene;
 use peniko::Fill;
 
 pub(super) type Pixels = Vec<Span>;

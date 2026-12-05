@@ -1,5 +1,5 @@
-use anyrender::Glyph;
 use kurbo::Affine;
+use pageframe_render::Glyph;
 
 const STEPS: f64 = 4.0;
 const NUDGE: f64 = 1.0 / 64.0;

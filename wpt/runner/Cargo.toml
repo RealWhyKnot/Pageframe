@@ -9,8 +9,8 @@ license.workspace = true
 
 [features]
 default = ["cpu"]
-gpu = ["dep:anyrender_vello"]
-cpu = ["dep:anyrender_vello_cpu"]
+gpu = ["pageframe-render/vello"]
+cpu = ["pageframe-render/vello-cpu"]
 
 [dependencies]
 mimalloc = "0.1.48"
@@ -19,9 +19,7 @@ pageframe-html = {workspace = true }
 pageframe-script = { workspace = true }
 pageframe-traits = { workspace = true }
 pageframe-paint = { workspace = true, features = ["default"] }
-anyrender = { workspace = true }
-anyrender_vello = { workspace = true, optional = true }
-anyrender_vello_cpu = { workspace = true, optional = true }
+pageframe-render = { workspace = true }
 
 taffy = { workspace = true }
 style = { workspace = true }

@@ -335,7 +335,7 @@ fn paint_run_ink(
             .positioned_glyphs()
             .enumerate()
             .filter(move |(_, glyph)| cut.is_none_or(|cut| cut.keeps(glyph)))
-            .map(|(index, glyph)| anyrender::Glyph {
+            .map(|(index, glyph)| pageframe_render::Glyph {
                 id: glyph.id,
                 x: placed.get(index).copied().unwrap_or(glyph.x),
                 y: glyph.y,
@@ -400,7 +400,7 @@ fn paint_run_ink(
     }
 }
 
-fn paint_run_shadows<I: Iterator<Item = anyrender::Glyph> + Clone>(
+fn paint_run_shadows<I: Iterator<Item = pageframe_render::Glyph> + Clone>(
     scene: &mut impl PaintScene,
     sampled: &mut sampled::SampledCache,
     sampled_paths: &mut Vec<Arc<BezPath>>,
@@ -450,7 +450,7 @@ fn paint_run_shadows<I: Iterator<Item = anyrender::Glyph> + Clone>(
                             face.coords,
                             face.embolden,
                             Fill::NonZero,
-                            &anyrender::Paint::from(Color::BLACK),
+                            &pageframe_render::Paint::from(Color::BLACK),
                             1.0,
                             offset,
                             face.glyph_xform,
@@ -479,7 +479,7 @@ fn paint_run_shadows<I: Iterator<Item = anyrender::Glyph> + Clone>(
     }
 }
 
-fn hash_shadow_face<I: Iterator<Item = anyrender::Glyph> + Clone>(
+fn hash_shadow_face<I: Iterator<Item = pageframe_render::Glyph> + Clone>(
     hasher: &mut DefaultHasher,
     origin: Vec2,
     face: &RunFace<'_>,

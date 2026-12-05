@@ -1,6 +1,6 @@
-use anyrender::PaintScene;
 use kurbo::{Insets, Rect};
 use pageframe_dom::{ColumnLayout, CopyStyleGetters as _};
+use pageframe_render::PaintScene;
 use style::servo_arc::Arc;
 use style::values::computed::BorderStyle;
 

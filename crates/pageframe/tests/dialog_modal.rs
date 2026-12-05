@@ -1,13 +1,12 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use anyrender::render_to_buffer;
-use anyrender_vello_cpu::VelloCpuImageRenderer;
 use pageframe::NamedKey;
 use pageframe::events::{Code, Key, KeyEvent, KeyState, Location, Modifiers, MouseEventButton};
 use pageframe::host::{HostConfig, HostInputEvent, HostSession};
 use pageframe_dom::Document as _;
 use pageframe_paint::paint_scene;
+use pageframe_render::{VelloCpuImageRenderer, render_to_buffer};
 use url::Url;
 
 const WIDTH: u32 = 200;

@@ -1,9 +1,8 @@
-use anyrender::render_to_buffer;
-use anyrender_vello_cpu::VelloCpuImageRenderer;
 use pageframe::App;
 use pageframe_dom::{DocumentConfig, FontContext};
 use pageframe_html::HtmlDocument;
 use pageframe_paint::paint_scene;
+use pageframe_render::{VelloCpuImageRenderer, render_to_buffer};
 use pageframe_test_harness::Harness;
 use pageframe_traits::shell::{ColorScheme, Viewport};
 use parley::fontique::{Collection, CollectionOptions};

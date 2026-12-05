@@ -26,5 +26,6 @@ pub use error::Error;
 pub use event::Event;
 pub use events::{EventData, EventKind, Key, NamedKey};
 pub use page::Page;
+pub use pageframe_render as render;
 pub use pageframe_traits::NodeId;
 pub use ui::{Selection, Ui};

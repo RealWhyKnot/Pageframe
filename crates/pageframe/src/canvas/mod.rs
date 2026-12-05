@@ -6,12 +6,12 @@ mod text;
 
 use std::sync::{Arc as Shared, Mutex};
 
-use anyrender::{PaintScene, RenderContext, Scene};
 use kurbo::{
     Affine, BezPath, Cap, Join, ParamCurveArclen, PathEl, Point, Rect, Shape as _, Stroke,
     StrokeOpts, Vec2,
 };
 use pageframe_dom::Widget;
+use pageframe_render::{PaintScene, RenderContext, Scene};
 use parley::{FontContext, LayoutContext};
 use peniko::Fill;
 use style::properties::ComputedValues;

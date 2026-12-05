@@ -1,12 +1,12 @@
 use std::any::Any;
 
-use anyrender::ResourceId;
+use pageframe_render::ResourceId;
 use pageframe_traits::events::UiEvent;
 pub use style::properties::ComputedValues as ComputedStyles;
 // use accesskit::Node as AccessKitNode;
 // use taffy::{LayoutInput, LayoutOutput};
 
-pub(crate) use anyrender::{RenderContext, Scene};
+pub(crate) use pageframe_render::{RenderContext, Scene};
 
 use crate::BaseDocument;
 use crate::layout::replaced::IntrinsicSizes;
@@ -50,11 +50,11 @@ pub struct ProxyRenderContext<'widget, 'rend> {
     pub inner: &'rend mut dyn RenderContext,
 }
 
-impl anyrender::RenderContext for ProxyRenderContext<'_, '_> {
+impl pageframe_render::RenderContext for ProxyRenderContext<'_, '_> {
     fn try_register_custom_resource(
         &mut self,
         resource: Box<dyn Any>,
-    ) -> Result<ResourceId, anyrender::RegisterResourceError> {
+    ) -> Result<ResourceId, pageframe_render::RegisterResourceError> {
         let id = self.inner.try_register_custom_resource(resource)?;
         self.resource_ids.push(id);
         Ok(id)
@@ -122,11 +122,11 @@ pub trait Widget {
 
     /// Callback for the widget to paint it's content.
     ///
-    /// Output is recorded to an `AnyRender` `Scene`.
+    /// Output is recorded to a `pageframe_render::Scene`.
     /// If the widget wants to render to a WGPU texture or similar then it should:
     ///   - Get a handle to the Device and Queue in `can_create_surfaces`
     ///   - Create it's own texture
-    ///   - Pass the `ResourceId` of the paint for an Image in the `AnyRender` `Scene`
+    ///   - Pass the `ResourceId` of the paint for an Image in the `pageframe_render::Scene`
     fn paint(
         &mut self,
         render_ctx: &mut dyn RenderContext,

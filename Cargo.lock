@@ -261,79 +261,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
-name = "anyrender"
-version = "0.14.0"
-source = "git+https://github.com/DioxusLabs/anyrender?rev=812644a68722626e6755ca8319ffebf53c9cdc4e#812644a68722626e6755ca8319ffebf53c9cdc4e"
-dependencies = [
- "kurbo",
- "peniko",
- "raw-window-handle",
- "smallvec",
-]
-
-[[package]]
-name = "anyrender_directwrite"
-version = "0.1.0"
-dependencies = [
- "anyrender",
- "kurbo",
- "num-traits",
- "peniko",
- "windows",
-]
-
-[[package]]
-name = "anyrender_svg"
-version = "0.15.0"
-source = "git+https://github.com/DioxusLabs/anyrender?rev=812644a68722626e6755ca8319ffebf53c9cdc4e#812644a68722626e6755ca8319ffebf53c9cdc4e"
-dependencies = [
- "anyrender",
- "image",
- "kurbo",
- "peniko",
- "usvg",
-]
-
-[[package]]
-name = "anyrender_vello"
-version = "0.15.0"
-dependencies = [
- "anyrender",
- "anyrender_directwrite",
- "debug_timer 0.1.0",
- "futures-channel",
- "kurbo",
- "pageframe-traits",
- "peniko",
- "pollster",
- "rustc-hash 2.1.3",
- "tracing",
- "vello",
- "wasm-bindgen-futures",
- "web-time",
- "wgpu",
- "wgpu_context",
-]
-
-[[package]]
-name = "anyrender_vello_cpu"
-version = "0.18.0"
-dependencies = [
- "anyrender",
- "anyrender_directwrite",
- "bytemuck",
- "color",
- "debug_timer 0.1.0",
- "glifo",
- "kurbo",
- "pageframe-traits",
- "peniko",
- "softbuffer_window_renderer",
- "vello_common",
- "vello_cpu",
-]
-
-[[package]]
 name = "app_units"
 version = "0.7.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1068,6 +995,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossbeam-channel"
+version = "0.5.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "98b0cc327b5bc766e7fda9c9260cc0fa81b43a8e240440422dff70788e3f9ef1"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "crossbeam-deque"
 version = "0.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1209,12 +1145,6 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 [[package]]
 name = "debug_timer"
 version = "0.1.0"
-
-[[package]]
-name = "debug_timer"
-version = "0.1.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "da220af51a1a335e9a930beaaef53d261e41ea9eecfb3d973a3ddae1a7284b9c"
 
 [[package]]
 name = "defmt"
@@ -3205,6 +3135,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ordered-channel"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "95be4d57809897b5a7539fc15a7dfe0e84141bc3dfaa2e9b1b27caa90acf61ab"
+dependencies = [
+ "crossbeam-channel",
+]
+
+[[package]]
 name = "ordered-float"
 version = "5.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3258,9 +3197,6 @@ checksum = "13c45bb4a6ae1280ec0803b1ef9d3455eb50f01efbbe1447ab020f1d54fba9d8"
 name = "pageframe"
 version = "0.1.0"
 dependencies = [
- "anyrender",
- "anyrender_vello",
- "anyrender_vello_cpu",
  "bytemuck",
  "cursor-icon",
  "data-url",
@@ -3271,6 +3207,7 @@ dependencies = [
  "pageframe-dom",
  "pageframe-html",
  "pageframe-paint",
+ "pageframe-render",
  "pageframe-script",
  "pageframe-shell",
  "pageframe-test-harness",
@@ -3312,14 +3249,13 @@ name = "pageframe-dom"
 version = "0.1.0"
 dependencies = [
  "accesskit",
- "anyrender",
  "app_units",
  "atomic_refcell",
  "bitflags 2.13.2",
  "color",
  "cssparser",
  "cursor-icon",
- "debug_timer 0.1.0",
+ "debug_timer",
  "euclid",
  "html-escape",
  "icu_casemap",
@@ -3333,6 +3269,7 @@ dependencies = [
  "markup5ever",
  "num-traits",
  "objc2 0.6.5",
+ "pageframe-render",
  "pageframe-traits",
  "parley",
  "percent-encoding",
@@ -3373,16 +3310,13 @@ dependencies = [
 name = "pageframe-paint"
 version = "0.1.0"
 dependencies = [
- "anyrender",
- "anyrender_directwrite",
- "anyrender_svg",
- "anyrender_vello_cpu",
  "bytemuck",
  "color",
  "euclid",
  "kurbo",
  "num-traits",
  "pageframe-dom",
+ "pageframe-render",
  "pageframe-traits",
  "parley",
  "peniko",
@@ -3392,6 +3326,38 @@ dependencies = [
  "taffy",
  "tracing",
  "usvg",
+]
+
+[[package]]
+name = "pageframe-render"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "color",
+ "debug_timer",
+ "futures-channel",
+ "futures-intrusive",
+ "glifo",
+ "image",
+ "kurbo",
+ "num-traits",
+ "objc2-core-graphics",
+ "objc2-quartz-core 0.3.2",
+ "peniko",
+ "pollster",
+ "raw-window-handle",
+ "rustc-hash 2.1.3",
+ "smallvec",
+ "softbuffer",
+ "tracing",
+ "usvg",
+ "vello",
+ "vello_common",
+ "vello_cpu",
+ "wasm-bindgen-futures",
+ "web-time",
+ "wgpu",
+ "windows",
 ]
 
 [[package]]
@@ -3425,8 +3391,6 @@ dependencies = [
  "accesskit",
  "accesskit_xplat",
  "android-activity",
- "anyrender",
- "anyrender_vello",
  "atomic_refcell",
  "data-url",
  "futures-util",
@@ -3434,6 +3398,7 @@ dependencies = [
  "pageframe-devtools",
  "pageframe-dom",
  "pageframe-paint",
+ "pageframe-render",
  "pageframe-traits",
  "rfd",
  "tracing",
@@ -3460,14 +3425,13 @@ name = "pageframe-tests"
 version = "0.1.0"
 dependencies = [
  "accesskit",
- "anyrender",
- "anyrender_vello_cpu",
  "cursor-icon",
  "keyboard-types",
  "markup5ever",
  "pageframe-dom",
  "pageframe-html",
  "pageframe-paint",
+ "pageframe-render",
  "pageframe-test-harness",
  "pageframe-traits",
  "stylo",
@@ -3480,7 +3444,6 @@ dependencies = [
 name = "pageframe-traits"
 version = "0.1.0"
 dependencies = [
- "anyrender",
  "atomic_refcell",
  "bitflags 2.13.2",
  "bytes",
@@ -3488,7 +3451,7 @@ dependencies = [
  "http",
  "keyboard-types",
  "kurbo",
- "peniko",
+ "pageframe-render",
  "serde",
  "smol_str",
  "url",
@@ -4460,18 +4423,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "softbuffer_window_renderer"
-version = "0.9.0"
-source = "git+https://github.com/DioxusLabs/anyrender?rev=812644a68722626e6755ca8319ffebf53c9cdc4e#812644a68722626e6755ca8319ffebf53c9cdc4e"
-dependencies = [
- "anyrender",
- "debug_timer 0.1.3",
- "kurbo",
- "peniko",
- "softbuffer",
-]
-
-[[package]]
 name = "spirv"
 version = "0.4.0+sdk-1.4.341.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5318,8 +5269,12 @@ version = "0.3.0"
 source = "git+https://github.com/DioxusLabs/vello?rev=be500db2b3a9cb3613de0e2c43f9358635c1f309#be500db2b3a9cb3613de0e2c43f9358635c1f309"
 dependencies = [
  "bytemuck",
+ "crossbeam-channel",
  "glifo",
  "hashbrown 0.17.1",
+ "ordered-channel",
+ "rayon",
+ "thread_local",
  "vello_common",
 ]
 
@@ -5800,17 +5755,6 @@ dependencies = [
  "raw-window-handle",
  "static_assertions",
  "web-sys",
-]
-
-[[package]]
-name = "wgpu_context"
-version = "0.10.0"
-source = "git+https://github.com/DioxusLabs/anyrender?rev=812644a68722626e6755ca8319ffebf53c9cdc4e#812644a68722626e6755ca8319ffebf53c9cdc4e"
-dependencies = [
- "futures-intrusive",
- "objc2-core-graphics",
- "objc2-quartz-core 0.3.2",
- "wgpu",
 ]
 
 [[package]]
@@ -6331,9 +6275,6 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 name = "wpt"
 version = "0.1.0"
 dependencies = [
- "anyrender",
- "anyrender_vello",
- "anyrender_vello_cpu",
  "atomic_float",
  "bitflags 2.13.2",
  "data-url",
@@ -6350,6 +6291,7 @@ dependencies = [
  "pageframe-dom",
  "pageframe-html",
  "pageframe-paint",
+ "pageframe-render",
  "pageframe-script",
  "pageframe-traits",
  "parley",

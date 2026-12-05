@@ -1,7 +1,7 @@
 use std::f64::consts::TAU;
 
-use anyrender::PaintScene;
 use kurbo::{Affine, Arc, Point, Vec2};
+use pageframe_render::PaintScene;
 use peniko::Fill;
 
 use super::{ARC_TOLERANCE, Canvas, MAX_DASHES, finite};

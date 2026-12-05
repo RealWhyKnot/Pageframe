@@ -1,10 +1,10 @@
 use std::io::Cursor;
 use std::sync::Arc;
 
-use anyrender::PaintScene;
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder as _};
 use kurbo::{Affine, Rect, Vec2};
+use pageframe_render::PaintScene;
 use peniko::{
     Blob, Extend, Fill, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality,
     ImageSampler,

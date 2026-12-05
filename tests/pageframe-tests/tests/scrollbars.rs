@@ -3,11 +3,10 @@
 //! never for overflow: hidden. At rest nothing is painted, like other
 //! overlay scrollbar UIs.
 
-use anyrender::render_to_buffer;
-use anyrender_vello_cpu::VelloCpuImageRenderer;
 use pageframe_dom::{DocumentConfig, ScrollBehavior};
 use pageframe_html::{HtmlDocument, HtmlProvider};
 use pageframe_paint::paint_scene;
+use pageframe_render::{VelloCpuImageRenderer, render_to_buffer};
 use pageframe_traits::shell::{ColorScheme, Viewport};
 use std::sync::Arc;
 

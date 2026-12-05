@@ -38,12 +38,18 @@ Parley
   vendor/parley and vendor/parley_engine hold a copy of Parley 0.12.0 with
   local changes to line breaking, bidi text and vertical text.
 
+Vello
+  https://github.com/linebender/vello
+  Copyright (c) the Linebender contributors. Apache-2.0 OR MIT.
+  vendor/vello and vendor/vello_encoding hold a copy of Vello 0.11.0 with
+  local changes for wgpu pipeline caching and VRAM/atlas trimming.
+
 anyrender
   https://github.com/DioxusLabs/anyrender
   Copyright (c) DioxusLabs and the anyrender contributors. MIT OR Apache-2.0.
-  vendor/anyrender_vello and vendor/anyrender_vello_cpu hold copies of the
-  anyrender Vello backends with local changes, including DirectWrite glyph
-  drawing on Windows.
+  crates/pageframe-render adapts the anyrender traits, SVG renderer, wgpu
+  context, softbuffer window renderer, and Vello backends with local changes,
+  including DirectWrite glyph drawing on Windows and retained scene fragments.
 
 AccessKit
   https://github.com/AccessKit/accesskit
