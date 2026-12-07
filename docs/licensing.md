@@ -32,5 +32,3 @@ In a Cargo license expression, `OR` lets you choose a license and `AND` requires
 
 - [default.css](../crates/pageframe-dom/assets/default.css), the Servo user-agent stylesheet embedded in `pageframe-dom`, is MPL-2.0. [quirks.css](../crates/pageframe-dom/assets/quirks.css) is MIT OR Apache-2.0.
 - Stylo's [vendored Python packages](../vendor/stylo/style/properties/vendored_python) are used during the build. Mako and toml are MIT, and MarkupSafe is BSD-3-Clause. See [NOTICE](../NOTICE) for the attributions and license locations.
-- The `pageframe-script` test fixture includes a copy of [Preact](../crates/pageframe-script/tests/preact_app/vendor) under MIT.
-- The `pageframe` tests use an unmodified copy of [Liberation Sans 2.1.5](../crates/pageframe/tests/fixtures/fonts) under the SIL Open Font License 1.1. Its license sits next to the font. Pageframe does not embed it.

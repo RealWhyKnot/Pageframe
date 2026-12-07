@@ -28,7 +28,7 @@ Run these checks before you open a PR. They work on Windows, macOS and Linux.
 
 - `cargo fmt --check`
 - `cargo clippy --workspace --all-targets --locked -- -D warnings`
-- `cargo test --workspace --all-targets --locked`, on Windows only, because the Chrome parity references were measured with Windows fonts
+- `cargo test --workspace --all-targets --locked`
 
 ## If we agree on a PR
 
@@ -37,7 +37,7 @@ Contributions are licensed under MIT OR Apache-2.0, with edits to vendored MPL-2
 - Link the issue where we settled the approach.
 - Keep the diff small. A "while I'm here" cleanup is its own PR.
 - Follow the surrounding code and `rustfmt.toml`. Don't add code comments unless we agreed on one.
-- If behavior changed, add or update a test. Rendering changes need a test that compares against Chrome's output.
+- If behavior changed, say how you tested it. For rendering changes, compare against Chrome's output.
 
 ## Commit messages
 

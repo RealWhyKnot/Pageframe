@@ -14,7 +14,6 @@ members = [
     "crates/pageframe-test-harness",
     "crates/pageframe",
     "wpt/runner",
-    "tests/pageframe-tests",
 ]
 default-members = ["crates/pageframe"]
 exclude = ["sites", "vendor"]

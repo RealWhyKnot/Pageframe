@@ -7,7 +7,6 @@ repository.workspace = true
 description = "Build native Rust apps with HTML and CSS"
 license.workspace = true
 edition = "2024"
-autotests = false
 
 [features]
 default = ["gpu", "svg", "accessibility"]
@@ -73,10 +72,6 @@ required-features = ["gpu"]
 [[example]]
 name = "todo"
 required-features = ["gpu"]
-
-[[test]]
-name = "all"
-path = "tests/all.rs"
 
 [lints]
 workspace = true

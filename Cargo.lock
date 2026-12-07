@@ -3421,26 +3421,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pageframe-tests"
-version = "0.1.0"
-dependencies = [
- "accesskit",
- "cursor-icon",
- "keyboard-types",
- "markup5ever",
- "pageframe-dom",
- "pageframe-html",
- "pageframe-paint",
- "pageframe-render",
- "pageframe-test-harness",
- "pageframe-traits",
- "stylo",
- "taffy",
- "test-that",
- "usvg",
-]
-
-[[package]]
 name = "pageframe-traits"
 version = "0.1.0"
 dependencies = [
@@ -4761,27 +4741,6 @@ name = "terminal-link"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "253bcead4f3aa96243b0f8fa46f9010e87ca23bd5d0c723d474ff1d2417bbdf8"
-
-[[package]]
-name = "test-that"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "733dd692f5ef787dd4963e14a2cd560787fea3c0ac5dc7da9e00dd3484115a28"
-dependencies = [
- "num-traits",
- "regex",
- "test-that-macro",
-]
-
-[[package]]
-name = "test-that-macro"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c904b7cc989dce908d83a5918c4b91415d7d05cd8638f8db84b13d529e46fc16"
-dependencies = [
- "quote",
- "syn 3.0.6",
-]
 
 [[package]]
 name = "thin-vec"
