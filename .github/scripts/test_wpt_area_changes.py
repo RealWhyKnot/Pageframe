@@ -33,7 +33,9 @@ class CompareTest(unittest.TestCase):
             "?query/with/slashes#fragment/with/slashes",
         ):
             with self.subTest(suffix=suffix):
-                self.assertEqual(areas_of(path + suffix), ["css", "css/css-backgrounds"])
+                self.assertEqual(
+                    areas_of(path + suffix), ["css", "css/css-backgrounds"]
+                )
 
     def test_variants_remain_distinct_in_area_totals(self):
         path = "css/css-backgrounds/box-shadow-radius-generated.html"
@@ -51,10 +53,38 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(
             compare(BEFORE, AFTER),
             [
-                {"area": "css", "before": 6, "after": 4, "total": 8, "gained": 2, "lost": 4},
-                {"area": "css/a", "before": 4, "after": 3, "total": 6, "gained": 2, "lost": 3},
-                {"area": "css/a/x", "before": 0, "after": 1, "total": 1, "gained": 1, "lost": 0},
-                {"area": "css/b", "before": 2, "after": 1, "total": 2, "gained": 0, "lost": 1},
+                {
+                    "area": "css",
+                    "before": 6,
+                    "after": 4,
+                    "total": 8,
+                    "gained": 2,
+                    "lost": 4,
+                },
+                {
+                    "area": "css/a",
+                    "before": 4,
+                    "after": 3,
+                    "total": 6,
+                    "gained": 2,
+                    "lost": 3,
+                },
+                {
+                    "area": "css/a/x",
+                    "before": 0,
+                    "after": 1,
+                    "total": 1,
+                    "gained": 1,
+                    "lost": 0,
+                },
+                {
+                    "area": "css/b",
+                    "before": 2,
+                    "after": 1,
+                    "total": 2,
+                    "gained": 0,
+                    "lost": 1,
+                },
             ],
         )
 

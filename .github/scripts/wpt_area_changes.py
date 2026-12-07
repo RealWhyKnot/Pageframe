@@ -40,7 +40,9 @@ def areas_of(test):
 
 
 def compare(before, after):
-    totals = defaultdict(lambda: {"before": 0, "after": 0, "total": 0, "gained": 0, "lost": 0})
+    totals = defaultdict(
+        lambda: {"before": 0, "after": 0, "total": 0, "gained": 0, "lost": 0}
+    )
 
     for test in before.keys() | after.keys():
         units_before = before.get(test, {})

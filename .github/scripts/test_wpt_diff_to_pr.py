@@ -128,7 +128,9 @@ class FormatLinesTest(unittest.TestCase):
 class RenderTest(unittest.TestCase):
     def test_headline_counts_each_direction(self):
         section = render(Diff(VERBOSE_ENTRIES), run_url=None)
-        self.assertIn("Subtests: **5** newly passing, **3** newly failing (net +2).", section)
+        self.assertIn(
+            "Subtests: **5** newly passing, **3** newly failing (net +2).", section
+        )
         self.assertIn("<summary>Full diff (3 changed tests)</summary>", section)
 
     def test_headline_counts_subtests(self):
@@ -143,9 +145,30 @@ class RenderTest(unittest.TestCase):
 
     def test_area_lines(self):
         areas = [
-            {"area": "css", "before": 100, "after": 104, "total": 200, "gained": 12, "lost": 8},
-            {"area": "css/css-grid", "before": 9, "after": 8, "total": 10, "gained": 0, "lost": 1},
-            {"area": "css/css-grid/x", "before": 3, "after": 3, "total": 4, "gained": 1, "lost": 1},
+            {
+                "area": "css",
+                "before": 100,
+                "after": 104,
+                "total": 200,
+                "gained": 12,
+                "lost": 8,
+            },
+            {
+                "area": "css/css-grid",
+                "before": 9,
+                "after": 8,
+                "total": 10,
+                "gained": 0,
+                "lost": 1,
+            },
+            {
+                "area": "css/css-grid/x",
+                "before": 3,
+                "after": 3,
+                "total": 4,
+                "gained": 1,
+                "lost": 1,
+            },
         ]
         self.assertEqual(
             format_area_lines(areas),

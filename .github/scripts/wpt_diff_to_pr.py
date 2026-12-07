@@ -102,7 +102,9 @@ class Change:
 class Diff:
     def __init__(self, entries):
         changes = (Change(entry) for entry in entries)
-        self.changes = sorted((c for c in changes if c.is_relevant), key=lambda c: c.test)
+        self.changes = sorted(
+            (c for c in changes if c.is_relevant), key=lambda c: c.test
+        )
 
     @property
     def is_empty(self):
@@ -183,7 +185,8 @@ def format_area_lines(areas):
     template = "{} {:<{}} | {:>{}} ({:>{}} / {:>{}}) | {:>{}} -> {:>{}} ({:>{}}) | {:>{}} -> {:>{}} / {:>{}}"
     return [
         template.format(
-            row[0], *(value for i in range(1, len(row)) for value in (row[i], widths[i]))
+            row[0],
+            *(value for i in range(1, len(row)) for value in (row[i], widths[i])),
         ).rstrip()
         for row in rows
     ]
@@ -236,7 +239,9 @@ def render(diff, run_url, areas=None):
         out.append("```diff")
         out.extend(shown)
         if truncated:
-            out.append(f"# ... and {len(lines) - len(shown)} more (see the workflow logs)")
+            out.append(
+                f"# ... and {len(lines) - len(shown)} more (see the workflow logs)"
+            )
         out.append("```")
         out.append("")
         out.append("</details>")
@@ -254,7 +259,7 @@ def splice(body, section):
     start = body.find(START_MARKER)
     end = body.find(END_MARKER)
     if start != -1 and end != -1 and end > start:
-        return body[:start] + section + body[end + len(END_MARKER):]
+        return body[:start] + section + body[end + len(END_MARKER) :]
     if body.strip():
         return body.rstrip() + "\n\n" + section + "\n"
     return section + "\n"

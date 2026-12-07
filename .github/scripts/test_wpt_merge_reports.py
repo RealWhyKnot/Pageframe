@@ -18,7 +18,9 @@ def report(time_start, time_end, *tests):
 
 class MergeTest(unittest.TestCase):
     def test_results_are_combined_and_sorted(self):
-        merged = merge([report(20, 90, "/css/b.html", "/svg/a.svg"), report(10, 80, "/css/a.html")])
+        merged = merge(
+            [report(20, 90, "/css/b.html", "/svg/a.svg"), report(10, 80, "/css/a.html")]
+        )
         self.assertEqual(
             [result["test"] for result in merged["results"]],
             ["/css/a.html", "/css/b.html", "/svg/a.svg"],

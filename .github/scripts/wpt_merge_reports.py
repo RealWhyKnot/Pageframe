@@ -43,7 +43,9 @@ def main():
 
     with open(args.output, "w", encoding="utf-8") as file:
         json.dump(merged, file, separators=(",", ":"))
-    print(f"Merged {len(args.reports)} reports with {len(merged['results'])} results into {args.output}")
+    print(
+        f"Merged {len(args.reports)} reports with {len(merged['results'])} results into {args.output}"
+    )
     return 0
 
 

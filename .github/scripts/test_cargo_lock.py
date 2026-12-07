@@ -12,10 +12,12 @@ def parse_lock(text):
     """Return {(name, version): [dependency strings]} for every package in a Cargo.lock."""
     packages = {}
     for block in text.split("[[package]]")[1:]:
-        name = re.search(r'^name = "([^"]+)"', block, re.M).group(1)
-        version = re.search(r'^version = "([^"]+)"', block, re.M).group(1)
-        deps = re.search(r"^dependencies = \[(.*?)^\]", block, re.M | re.S)
-        packages[(name, version)] = re.findall(r'"([^"]+)"', deps.group(1)) if deps else []
+        name = re.search(r'^name = "([^"]+)"', block, re.MULTILINE).group(1)
+        version = re.search(r'^version = "([^"]+)"', block, re.MULTILINE).group(1)
+        deps = re.search(r"^dependencies = \[(.*?)^\]", block, re.MULTILINE | re.DOTALL)
+        packages[(name, version)] = (
+            re.findall(r'"([^"]+)"', deps.group(1)) if deps else []
+        )
     return packages
 
 
@@ -78,7 +80,14 @@ class PrettypleaseSynTest(unittest.TestCase):
         packages = parse_lock(MISMATCHED_LOCK)
         self.assertEqual(
             prettyplease_syn_mismatches(packages),
-            [(("bindgen", "0.73.2"), ("syn", "3.0.6"), ("prettyplease", "0.2.37"), ("syn", "2.0.119"))],
+            [
+                (
+                    ("bindgen", "0.73.2"),
+                    ("syn", "3.0.6"),
+                    ("prettyplease", "0.2.37"),
+                    ("syn", "2.0.119"),
+                )
+            ],
         )
 
     def test_workspace_lock_matches(self):
