@@ -1139,7 +1139,7 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
             || is_custom_widget
     }
 
-    fn sc_root_is_ineligible(&self, cx: &ElementCx<'_, '_>) -> bool {
+    fn sc_root_is_ineligible(cx: &ElementCx<'_, '_>, has_visible_scrollbar: bool) -> bool {
         use style::properties::generated::longhands::background_attachment::single_value::computed_value::T as BackgroundAttachment;
 
         let local_name = cx.node.local_name();
@@ -1154,10 +1154,6 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
             cx.custom_widget_scene.is_some() || cx.element.custom_widget_data().is_some();
         #[cfg(not(feature = "custom-widget"))]
         let is_custom_widget = false;
-        #[cfg(feature = "scrollbars")]
-        let has_visible_scrollbar = self.dom.scrollbar_opacity(cx.node.id) > 0.0;
-        #[cfg(not(feature = "scrollbars"))]
-        let has_visible_scrollbar = false;
 
         local_name == "video"
             || local_name == "canvas"
@@ -1329,7 +1325,11 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
         decomposed: crate::retained::DecomposedTransform,
         (current_local_clip, sc_expanded_bbox, required_local_clip): (Rect, Rect, Rect),
     ) {
-        if self.sc_root_is_ineligible(cx) {
+        #[cfg(feature = "scrollbars")]
+        let has_visible_scrollbar = self.dom.scrollbar_opacity(cx.node.id) > 0.0;
+        #[cfg(not(feature = "scrollbars"))]
+        let has_visible_scrollbar = false;
+        if Self::sc_root_is_ineligible(cx, has_visible_scrollbar) {
             self.dom
                 .with_retained_scene_cache::<RetainedFragmentCache, _>(|cache| {
                     cache.insert_ineligible(key);
