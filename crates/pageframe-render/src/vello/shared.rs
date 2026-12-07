@@ -389,7 +389,7 @@ impl DevicePool {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "windows"))]
     pub(super) fn device_count(&self) -> usize {
         lock(&self.devices).len()
     }
