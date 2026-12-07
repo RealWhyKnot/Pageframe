@@ -18,15 +18,7 @@ The JSON includes the collected Cargo license texts. For formatted HTML, pass yo
 
 ## Maintainer checks
 
-The CI `checks` job and pre-push hook run cargo-deny with all workspace features enabled.
-
-```sh
-cargo deny --manifest-path Cargo.toml --workspace --config .github/lint/deny.toml check
-```
-
-The [active cargo-deny config](../.github/lint/deny.toml) checks advisories, bans, licenses and sources, including test and build dependencies. Its license allowlist covers MIT, Apache-2.0 (including the LLVM exception), BSD-2-Clause, BSD-3-Clause, BSL-1.0, ISC, Zlib, 0BSD, Unicode-3.0 and MPL-2.0. When updating the license allowlist, review the crate's license files and keep `about.toml` in sync.
-
-Keep approved Git sources in the [local Git source allowlist](../.github/lint/deny.local.toml). `Install-Lint -Force` merges it into `deny.toml` when refreshing the shared lint configs.
+Maintainers run cargo-deny with all workspace features enabled before each push. It checks advisories, bans, licenses and sources, including test and build dependencies. Its license allowlist covers MIT, Apache-2.0 (including the LLVM exception), BSD-2-Clause, BSD-3-Clause, BSL-1.0, ISC, Zlib, 0BSD, Unicode-3.0 and MPL-2.0. When updating the license allowlist, review the crate's license files and keep `about.toml` in sync.
 
 In a Cargo license expression, `OR` lets you choose a license and `AND` requires you to comply with each term. For example, `unicode-ident` requires Unicode-3.0 in addition to a choice of MIT or Apache-2.0. `r-efi` offers LGPL-2.1 as an alternative to its permissive licenses. The policy uses a permissive option.
 

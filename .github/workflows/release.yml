@@ -27,10 +27,9 @@ jobs:
   validate:
     name: Validate ${{ inputs.tag || github.ref_name }}
     runs-on: ubuntu-latest
-    timeout-minutes: 70
+    timeout-minutes: 15
     permissions:
       contents: read
-      actions: read
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       version: ${{ steps.tag.outputs.version }}
@@ -72,13 +71,6 @@ jobs:
             throw "Cargo.toml [workspace.package] version is '$cargo' but the tag is v$($env:VERSION)."
           }
           Write-Host "Cargo.toml version $cargo matches the tag."
-
-      - name: Wait for CI
-        uses: RealWhyKnot/workflows/wait-for-ci@v1
-        with:
-          sha: ${{ steps.tag.outputs.sha }}
-          workflow: ci.yml
-          timeout-minutes: "60"
 
   publish:
     name: Publish ${{ needs.validate.outputs.tag }}

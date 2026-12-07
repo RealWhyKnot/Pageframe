@@ -3,7 +3,6 @@
 <p align="center"><img src=".github/assets/banner.png" alt="Pageframe" width="100%"></p>
 
 <p align="center">
-  <a href="https://github.com/RealWhyKnot/Pageframe/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/RealWhyKnot/Pageframe/ci.yml?branch=main&amp;label=ci&amp;style=flat-square&amp;labelColor=121316"></a>
   <a href="https://github.com/RealWhyKnot/Pageframe/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/RealWhyKnot/Pageframe?label=release&amp;style=flat-square&amp;labelColor=121316&amp;color=e27252"></a>
   <img alt="Windows (primary), macOS, and Linux" src="https://img.shields.io/badge/platform-windows%20(primary)%20%7C%20macos%20%7C%20linux-e27252?style=flat-square&amp;labelColor=121316">
   <a href="#license"><img alt="MIT / Apache-2.0" src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-e27252?style=flat-square&amp;labelColor=121316"></a>
@@ -62,9 +61,9 @@ Network-loaded pages can't read local `file:` URLs; `file:` pages and `App` page
 
 | Platform | Status    | Notes                                                                                 |
 | -------- | --------- | ------------------------------------------------------------------------------------- |
-| Windows  | Primary   | Full CI test suite, DirectWrite text, Media Foundation audio/video/Web Audio          |
-| macOS    | CI builds | Workspace builds in CI; media elements use a stub backend                             |
-| Linux    | CI builds | Repo gate and feature builds (`pkg-config`, `libfontconfig1-dev`); stub media backend |
+| Windows  | Primary   | Tested locally, DirectWrite text, Media Foundation audio/video/Web Audio              |
+| macOS    | Secondary | Not tested regularly; media elements use a stub backend                               |
+| Linux    | Secondary | Not tested regularly; needs `pkg-config` and `libfontconfig1-dev`; stub media backend |
 
 ## Usage modes
 
@@ -166,7 +165,7 @@ vello = { path = "../Pageframe/vendor/vello" }
 vello_encoding = { path = "../Pageframe/vendor/vello_encoding" }
 ```
 
-Build prerequisites: Rust `1.99+` (`rust-toolchain.toml` pins `1.100.0`), Python 3 (for Stylo's build script), and a C toolchain. Windows needs Visual Studio C++ build tools (CI uses Windows SDK `10.0.26100+` with x64 DXC for `WGPU_DX12_COMPILER=dxc`). Linux needs `pkg-config` and `libfontconfig1-dev`. See [CONTRIBUTING.md](CONTRIBUTING.md) for full setup steps.
+Build prerequisites: Rust `1.99+` (`rust-toolchain.toml` pins `1.100.0`), Python 3 (for Stylo's build script), and a C toolchain. Windows needs Visual Studio C++ build tools with Windows SDK `10.0.26100+` and x64 DXC for `WGPU_DX12_COMPILER=dxc`. Linux needs `pkg-config` and `libfontconfig1-dev`. See [CONTRIBUTING.md](CONTRIBUTING.md) for full setup steps.
 
 ## Current limits
 
