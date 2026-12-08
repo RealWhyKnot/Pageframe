@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 mod backends;
+mod bgra;
 mod dynamic_textures;
 #[cfg(not(target_arch = "wasm32"))]
 mod image_renderer;

@@ -1,7 +1,9 @@
 use std::sync::{Arc, Mutex};
 
+use crate::font_metrics_cache::{FontMetricsCache, MetricsProbe, QueriedMetrics};
 use crate::stylo_to_parley;
 use app_units::Au;
+use parley::fontique::QueryFont;
 use parley::{FontContext, FontVariation};
 use skrifa::MetadataProvider as _;
 use skrifa::charmap::Charmap;
@@ -126,6 +128,7 @@ pub(crate) fn text_advances(
         .collect()
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct FormControlMetrics {
     pub(crate) avg_char_width: f32,
     pub(crate) max_char_width: f32,
@@ -233,6 +236,7 @@ fn dwrite_vertical_metrics(
 #[derive(Clone)]
 pub(crate) struct PageframeFontMetricsProvider {
     pub(crate) font_ctx: Arc<Mutex<FontContext>>,
+    pub(crate) cache: Arc<FontMetricsCache>,
 }
 
 impl core::fmt::Debug for PageframeFontMetricsProvider {
@@ -241,56 +245,134 @@ impl core::fmt::Debug for PageframeFontMetricsProvider {
     }
 }
 
-/// Scales the advance the same way as Parley's shaped glyph advances (font units × size / upem)
-/// rather than with skrifa's FreeType-compatible fixed-point scale, so that `ch`/`ic`
-/// lengths exactly match the width of the corresponding laid-out text.
-fn advance_of(
-    query: &mut parley::fontique::Query,
-    ch: char,
-    font_size: f32,
-    variations: &[FontVariation],
-) -> Option<f32> {
-    use skrifa::instance::{LocationRef, Size};
-    use skrifa::metrics::{GlyphMetrics, Metrics};
-
-    let font = find_font_for(query, ch)?;
-    let font_ref = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
-    let location = font_ref.axes().location(
-        variations
-            .iter()
-            .map(|var| (skrifa::Tag::from_be_bytes(var.tag.to_bytes()), var.value)),
-    );
-    let location_ref = LocationRef::from(&location);
-    let upem = Metrics::new(&font_ref, Size::unscaled(), location_ref).units_per_em;
-    if upem == 0 {
-        return None;
-    }
-    let glyph_metrics = GlyphMetrics::new(&font_ref, Size::unscaled(), location_ref);
-    let char_map = Charmap::new(&font_ref);
-    let glyph_id = char_map.map(ch)?;
-    let advance = glyph_metrics.advance_width(glyph_id)?;
-    Some(advance * (font_size / f32::from(upem)))
+struct FaceInstance<'blob> {
+    font_ref: skrifa::FontRef<'blob>,
+    location: skrifa::instance::Location,
 }
 
-fn metrics_of(
-    query: &mut parley::fontique::Query,
-    ch: char,
-    font_size: skrifa::instance::Size,
-    variations: &[FontVariation],
-) -> Option<(f32, Option<f32>, Option<f32>)> {
-    use skrifa::instance::LocationRef;
-    use skrifa::metrics::Metrics;
+impl<'blob> FaceInstance<'blob> {
+    fn new(font: &'blob QueryFont, variations: &[FontVariation]) -> Option<Self> {
+        let font_ref = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
+        let location = font_ref.axes().location(
+            variations
+                .iter()
+                .map(|var| (skrifa::Tag::from_be_bytes(var.tag.to_bytes()), var.value)),
+        );
+        Some(Self { font_ref, location })
+    }
 
-    let font = find_font_for(query, ch)?;
-    let font_ref = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
-    let location = font_ref.axes().location(
-        variations
-            .iter()
-            .map(|var| (skrifa::Tag::from_be_bytes(var.tag.to_bytes()), var.value)),
-    );
-    let location_ref = LocationRef::from(&location);
-    let metrics = Metrics::new(&font_ref, font_size, location_ref);
-    Some((metrics.ascent, metrics.x_height, metrics.cap_height))
+    fn advance(&self, ch: char, font_size: f32) -> Option<f32> {
+        use skrifa::instance::{LocationRef, Size};
+        use skrifa::metrics::{GlyphMetrics, Metrics};
+
+        let location_ref = LocationRef::from(&self.location);
+        let upem = Metrics::new(&self.font_ref, Size::unscaled(), location_ref).units_per_em;
+        if upem == 0 {
+            return None;
+        }
+        let glyph_metrics = GlyphMetrics::new(&self.font_ref, Size::unscaled(), location_ref);
+        let glyph_id = Charmap::new(&self.font_ref).map(ch)?;
+        let advance = glyph_metrics.advance_width(glyph_id)?;
+        Some(advance * (font_size / f32::from(upem)))
+    }
+
+    fn metrics(&self, font_size: skrifa::instance::Size) -> (f32, Option<f32>, Option<f32>) {
+        use skrifa::instance::LocationRef;
+        use skrifa::metrics::Metrics;
+
+        let metrics = Metrics::new(&self.font_ref, font_size, LocationRef::from(&self.location));
+        (metrics.ascent, metrics.x_height, metrics.cap_height)
+    }
+}
+
+fn same_face(left: &QueryFont, right: &QueryFont) -> bool {
+    left.index == right.index && left.blob.id() == right.blob.id()
+}
+
+fn query_metrics(
+    font_ctx: &mut FontContext,
+    font_styles: &FontStyles,
+    font_size: f32,
+) -> QueriedMetrics {
+    use skrifa::instance::Size;
+
+    let variations = stylo_to_parley::font_variations(font_styles, font_size);
+    let mut query = query_for_font_styles(font_ctx, font_styles);
+    let zero_font = find_font_for(&mut query, '0');
+    let ic_font = find_font_for(&mut query, '\u{6C34}');
+    let space_font = find_font_for(&mut query, ' ');
+
+    let zero_face = zero_font
+        .as_ref()
+        .and_then(|font| FaceInstance::new(font, &variations));
+    let zero_advance = zero_face
+        .as_ref()
+        .and_then(|face| face.advance('0', font_size));
+    let ic_advance = ic_font
+        .as_ref()
+        .and_then(|font| FaceInstance::new(font, &variations))
+        .and_then(|face| face.advance('\u{6C34}', font_size));
+    let space_metrics = match (&space_font, &zero_font) {
+        (Some(space), Some(zero)) if same_face(space, zero) => zero_face
+            .as_ref()
+            .map(|face| face.metrics(Size::new(font_size))),
+        (Some(space), _) => {
+            FaceInstance::new(space, &variations).map(|face| face.metrics(Size::new(font_size)))
+        }
+        (None, _) => None,
+    };
+    let (ascent, x_height, cap_height) = space_metrics.unwrap_or((0.0, None, None));
+    QueriedMetrics {
+        ascent,
+        x_height,
+        cap_height,
+        zero_advance,
+        ic_advance,
+    }
+}
+
+impl PageframeFontMetricsProvider {
+    fn query_uncached(
+        &self,
+        probe: MetricsProbe<'_>,
+        font_styles: &FontStyles,
+        font_size: f32,
+    ) -> QueriedMetrics {
+        let mut font_ctx = self
+            .font_ctx
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let generation = self.cache.generation();
+        let metrics = query_metrics(&mut font_ctx, font_styles, font_size);
+        drop(font_ctx);
+        self.cache.store_queried(generation, probe, metrics);
+        metrics
+    }
+}
+
+impl crate::BaseDocument {
+    pub(crate) fn cached_form_control_metrics(
+        &self,
+        font_styles: &FontStyles,
+        font_size: f32,
+        scale: f32,
+    ) -> Option<FormControlMetrics> {
+        let probe = MetricsProbe::new(font_styles, font_size, scale);
+        if let Some(metrics) = self.font_metrics_cache.form_control(probe) {
+            return Some(metrics);
+        }
+        let mut font_ctx = self
+            .font_ctx
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let generation = self.font_metrics_cache.generation();
+        let metrics = form_control_metrics(&mut font_ctx, font_styles, font_size, scale);
+        drop(font_ctx);
+        let metrics = metrics?;
+        self.font_metrics_cache
+            .store_form_control(generation, probe, metrics);
+        Some(metrics)
+    }
 }
 
 impl FontMetricsProvider for PageframeFontMetricsProvider {
@@ -301,30 +383,20 @@ impl FontMetricsProvider for PageframeFontMetricsProvider {
         font_size: CSSPixelLength,
         _flags: QueryFontMetricsFlags,
     ) -> FontMetrics {
-        use skrifa::instance::Size;
-
-        let variations = stylo_to_parley::font_variations(font_styles, font_size.px());
-
-        let mut font_ctx = self
-            .font_ctx
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (zero_advance, ic_advance, (ascent, x_height, cap_height)) = {
-            let mut query = query_for_font_styles(&mut font_ctx, font_styles);
-            let zero_advance = advance_of(&mut query, '0', font_size.px(), &variations);
-            let ic_advance = advance_of(&mut query, '\u{6C34}', font_size.px(), &variations);
-            let metrics = metrics_of(&mut query, ' ', Size::new(font_size.px()), &variations)
-                .unwrap_or((0.0, None, None));
-            (zero_advance, ic_advance, metrics)
-        };
-        drop(font_ctx);
+        let probe = MetricsProbe::new(font_styles, font_size.px(), 1.0);
+        let cached = self.cache.queried(probe);
+        let metrics =
+            cached.unwrap_or_else(|| self.query_uncached(probe, font_styles, font_size.px()));
 
         FontMetrics {
-            ascent: CSSPixelLength::new(ascent),
-            x_height: x_height.filter(|xh| *xh != 0.0).map(CSSPixelLength::new),
-            cap_height: cap_height.map(CSSPixelLength::new),
-            zero_advance_measure: zero_advance.map(CSSPixelLength::new),
-            ic_width: ic_advance.map(CSSPixelLength::new),
+            ascent: CSSPixelLength::new(metrics.ascent),
+            x_height: metrics
+                .x_height
+                .filter(|xh| *xh != 0.0)
+                .map(CSSPixelLength::new),
+            cap_height: metrics.cap_height.map(CSSPixelLength::new),
+            zero_advance_measure: metrics.zero_advance.map(CSSPixelLength::new),
+            ic_width: metrics.ic_advance.map(CSSPixelLength::new),
             script_percent_scale_down: None,
             script_script_percent_scale_down: None,
         }

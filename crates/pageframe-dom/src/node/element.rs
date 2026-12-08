@@ -874,6 +874,8 @@ impl ElementData {
                 });
         }
 
+        data.element_state
+            .insert(crate::form_state::editability(&data));
         data.flush_is_focussable();
         data.flush_open_state();
 

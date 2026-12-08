@@ -306,7 +306,11 @@ impl TreeSink for DocumentHtmlParser<'_, '_> {
 
     fn set_quirks_mode(&self, mode: QuirksMode) {
         self.quirks_mode.set(mode);
-        self.mutr().doc.set_quirks_mode(mode == QuirksMode::Quirks);
+        self.mutr().doc.set_compat_mode(match mode {
+            QuirksMode::Quirks => pageframe_dom::QuirksMode::Quirks,
+            QuirksMode::LimitedQuirks => pageframe_dom::QuirksMode::LimitedQuirks,
+            QuirksMode::NoQuirks => pageframe_dom::QuirksMode::NoQuirks,
+        });
     }
 
     fn add_attrs_if_missing(&self, target: &Self::Handle, attrs: Vec<html5ever::Attribute>) {

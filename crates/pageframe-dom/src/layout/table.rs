@@ -302,9 +302,9 @@ fn part_half_border(doc: &BaseDocument, node_id: NodeId, frame: Frame) -> taffy:
     doc.nodes[node_id]
         .primary_styles()
         .map_or(NO_BORDER, |style| {
-            let border = table_taffy_style(&style, frame.wm, doc.nodes.device_scale())
-                .border
-                .resolve_or_zero(None, resolve_calc_value);
+            let border =
+                stylo_taffy::convert::border_in(&style, frame.wm, doc.nodes.device_scale())
+                    .resolve_or_zero(None, resolve_calc_value);
             let border = mark_hidden(border, &style, frame.wm);
             flip_inline(border.map(|width| width / 2.0), frame.is_ltr)
         })
@@ -1164,7 +1164,7 @@ fn collect_columns(
             };
             let is_collapsed = primary.get_inherited_box().visibility
                 == style::computed_values::visibility::T::Collapse;
-            let style = table_taffy_style(&primary, wm, scale);
+            let style = stylo_taffy::convert::size_bounds_in(&primary, wm, scale);
             let span: u16 = node
                 .attr(local_name!("span"))
                 .and_then(|val| val.parse::<u16>().ok())
@@ -1902,9 +1902,12 @@ impl TableTreeWrapper<'_, '_> {
                 continue;
             }
             let min = self.intrinsic_width(cell.node_id, inputs, AvailableSpace::MinContent);
-            let max = self
-                .intrinsic_width(cell.node_id, inputs, AvailableSpace::MaxContent)
-                .max(min);
+            let max = if end - start == 1 && fixed[start].is_some() {
+                min
+            } else {
+                self.intrinsic_width(cell.node_id, inputs, AvailableSpace::MaxContent)
+                    .max(min)
+            };
             if end - start > 1 {
                 spanning.push((start..end, min, max));
                 continue;

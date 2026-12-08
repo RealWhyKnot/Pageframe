@@ -92,5 +92,6 @@ impl BaseDocument {
         } else {
             apply(&mut self.nodes[node_id]);
         }
+        self.flush_form_state(node_id);
     }
 }

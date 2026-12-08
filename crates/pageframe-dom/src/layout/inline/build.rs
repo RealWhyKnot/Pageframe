@@ -7,6 +7,7 @@ use style::{
     computed_values::position::T as PositionProperty,
     computed_values::white_space_collapse::T as StyloWhiteSpaceCollapse,
     properties::ComputedValues,
+    servo_arc::Arc as ServoArc,
     values::{
         computed::{BoxDecorationBreak, Display, Float},
         specified::box_::{DisplayInside, DisplayOutside},
@@ -98,6 +99,12 @@ struct BuildState {
     has_clone: bool,
     bidi_contexts: Vec<(&'static str, &'static str)>,
     line: LineState,
+    font_origin: Option<ServoArc<ComputedValues>>,
+}
+
+fn shares_font(origin: &ComputedValues, computed: &ComputedValues) -> bool {
+    let (origin, computed) = (origin.get_font(), computed.get_font());
+    std::ptr::eq(origin, computed) || origin == computed
 }
 
 fn push_block_break(builder: &mut TreeBuilder<TextBrush>, state: &mut BuildState) {
@@ -361,6 +368,7 @@ pub(crate) fn build_inline_layout_into(
             .parent
             .and_then(|parent_id| nodes[parent_id].primary_styles())
     });
+    let font_origin = root_node_style.as_deref().cloned();
     let root_node_style = root_node_style.as_deref().map(std::ops::Deref::deref);
     let parley_style = resolve_root_parley_style(
         nodes,
@@ -402,6 +410,7 @@ pub(crate) fn build_inline_layout_into(
         } else {
             LineState::Closed
         },
+        font_origin,
     };
 
     build_inline_children_and_pseudos(
@@ -703,15 +712,7 @@ fn build_inline_flow_span(
             edges.margin_start,
         );
     }
-    let parley_style = node.primary_styles().map_or_else(
-        || parley::TextStyle {
-            white_space_collapse: WhiteSpaceCollapse::Collapse,
-            ..Default::default()
-        },
-        |computed| stylo_to_parley::style(node.id, &computed),
-    );
-
-    builder.push_style_span(parley_style);
+    let outer_font_origin = push_flow_span_style(builder, node, state);
     if let Some(edges) = &edges {
         push_edge_spacer(
             builder,
@@ -740,6 +741,7 @@ fn build_inline_flow_span(
     }
     builder.push_empty_span(node_id.as_u64());
     builder.pop_style_span();
+    state.font_origin = outer_font_origin;
     if let Some(edges) = &edges {
         push_margin_spacer(
             builder,
@@ -763,6 +765,31 @@ fn build_inline_flow_span(
         builder.push_inline_end_mark(crate::util::INLINE_BREAK);
         builder.pop_style_span();
     }
+}
+
+fn push_flow_span_style(
+    builder: &mut TreeBuilder<TextBrush>,
+    node: &crate::Node,
+    state: &mut BuildState,
+) -> Option<ServoArc<ComputedValues>> {
+    let Some(computed) = node.primary_styles() else {
+        builder.push_style_span(parley::TextStyle {
+            white_space_collapse: WhiteSpaceCollapse::Collapse,
+            ..Default::default()
+        });
+        return state.font_origin.take();
+    };
+    if state
+        .font_origin
+        .as_deref()
+        .is_some_and(|origin| shares_font(origin, &computed))
+    {
+        builder
+            .push_style_modification_span(&stylo_to_parley::style_modification(node.id, &computed));
+    } else {
+        builder.push_style_span(stylo_to_parley::style(node.id, &computed));
+    }
+    state.font_origin.replace(ServoArc::clone(&computed))
 }
 
 fn build_inline_text(

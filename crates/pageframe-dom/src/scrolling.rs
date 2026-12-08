@@ -852,6 +852,7 @@ impl BaseDocument {
         fragment: &str,
         behavior: ScrollBehavior,
     ) -> bool {
+        self.set_target_fragment(fragment);
         match self.resolve_fragment_scroll_target(fragment) {
             Some(FragmentScrollTarget::Element(node_id)) => {
                 self.scroll_into_view(

@@ -4,7 +4,7 @@ use boa_engine::object::JsObject;
 use boa_engine::object::builtins::JsArray;
 use boa_engine::value::JsValue;
 use boa_engine::{Context, JsResult};
-use pageframe_dom::NodeId;
+use pageframe_dom::{NodeId, QuirksMode};
 
 use super::{
     define_accessor, define_method, dom_ctx, node_or_null, node_wrapper, qual_name, qual_name_ns,
@@ -15,14 +15,33 @@ use crate::convert::to_f32;
 /// `document.styleSheets`: the `StyleSheetList` (built by the JS bootstrap)
 /// of the document's author stylesheets
 fn style_sheets(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    load_stylesheets(this, context)?;
+    super::call_js_helper("__pageframe_style_sheets", &[], context)
+}
+
+fn load_stylesheets(this: &JsValue, context: &mut Context) -> JsResult<()> {
     let ctx = dom_ctx(context)?;
     this_node_id(this)?;
     crate::runtime::bootstrap::ensure_lazy_module(
         &ctx,
         crate::runtime::bootstrap::MOD_STYLESHEETS,
         context,
-    )?;
-    super::call_js_helper("__pageframe_style_sheets", &[], context)
+    )
+}
+
+fn adopted_style_sheets(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    load_stylesheets(this, context)?;
+    super::call_js_helper("__pageframe_adopted_style_sheets", &[], context)
+}
+
+fn set_adopted_style_sheets(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    load_stylesheets(this, context)?;
+    let sheets = args.first().cloned().unwrap_or_default();
+    super::call_js_helper("__pageframe_set_adopted_style_sheets", &[sheets], context)
 }
 
 pub(crate) fn init_document_proto(proto: &JsObject, context: &mut Context) {
@@ -41,12 +60,20 @@ pub(crate) fn init_document_proto(proto: &JsObject, context: &mut Context) {
         None,
         context,
     );
+    define_accessor(proto, "compatMode", Some(compat_mode), None, context);
     define_accessor(proto, "head", Some(head), None, context);
     define_accessor(proto, "activeElement", Some(active_element), None, context);
     define_accessor(proto, "defaultView", Some(default_view), None, context);
     define_accessor(proto, "title", Some(title), Some(set_title), context);
     define_accessor(proto, "readyState", Some(ready_state), None, context);
     define_accessor(proto, "styleSheets", Some(style_sheets), None, context);
+    define_accessor(
+        proto,
+        "adoptedStyleSheets",
+        Some(adopted_style_sheets),
+        Some(set_adopted_style_sheets),
+        context,
+    );
     define_accessor(
         proto,
         "children",
@@ -76,6 +103,10 @@ pub(crate) fn init_document_proto(proto: &JsObject, context: &mut Context) {
         context,
     );
 
+    init_document_methods(proto, context);
+}
+
+fn init_document_methods(proto: &JsObject, context: &mut Context) {
     define_method(proto, "createElement", 1, create_element, context);
     define_method(proto, "createElementNS", 2, create_element_ns, context);
     define_method(proto, "createTextNode", 1, create_text_node, context);
@@ -87,6 +118,7 @@ pub(crate) fn init_document_proto(proto: &JsObject, context: &mut Context) {
         context,
     );
     define_method(proto, "createComment", 1, create_comment, context);
+    define_method(proto, "createRange", 0, super::range::create_range, context);
     define_method(
         proto,
         "createDocumentFragment",
@@ -114,7 +146,6 @@ pub(crate) fn init_document_proto(proto: &JsObject, context: &mut Context) {
     define_method(proto, "elementFromPoint", 2, element_from_point, context);
     define_method(proto, "elementsFromPoint", 2, elements_from_point, context);
 
-    // ParentNode mixin mutation helpers
     define_method(proto, "append", 1, super::node::append, context);
     define_method(proto, "prepend", 1, super::node::prepend, context);
     define_method(
@@ -133,10 +164,27 @@ fn document_element(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsR
     Ok(node_or_null(&ctx, root_id, context))
 }
 
-/// `document.scrollingElement`: pageframe documents are always in no-quirks mode,
-/// where the scrolling element is the document element.
-fn scrolling_element(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    document_element(this, args, context)
+fn scrolling_element(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let _ = this_node_id(this)?;
+    let scrolling_id = {
+        let mut doc = ctx.doc.borrow_mut();
+        if doc.quirks_mode() == QuirksMode::Quirks {
+            doc.resolve(0.0);
+        }
+        doc.scrolling_element_id()
+    };
+    Ok(node_or_null(&ctx, scrolling_id, context))
+}
+
+fn compat_mode(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let _ = this_node_id(this)?;
+    let mode = match ctx.doc.borrow().quirks_mode() {
+        QuirksMode::Quirks => "BackCompat",
+        QuirksMode::LimitedQuirks | QuirksMode::NoQuirks => "CSS1Compat",
+    };
+    Ok(super::js_str(mode))
 }
 
 fn body(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use ::vello_cpu::{PaintType, Pixmap};
 use glifo::FontEmbolden;
-use kurbo::{Affine, Diagonal2, Rect, Shape, Stroke};
+use kurbo::{Affine, BezPath, Diagonal2, Rect, Shape, Stroke};
 use num_traits::ToPrimitive as _;
 use peniko::{BlendMode, Color, Fill, FontData, ImageBrush, StyleRef};
 
@@ -38,7 +38,14 @@ pub struct VelloCpuScenePainter {
     pub(super) resources: ::vello_cpu::Resources,
     pub(super) image_cache: ImageCache,
     layer_stack: Vec<LayerKind>,
+    scratch_path: BezPath,
     glyph_caching: bool,
+}
+
+fn load_path<'path>(scratch: &'path mut BezPath, shape: &impl Shape) -> &'path BezPath {
+    scratch.truncate(0);
+    scratch.extend(shape.path_elements(DEFAULT_TOLERANCE));
+    scratch
 }
 
 impl VelloCpuScenePainter {
@@ -54,6 +61,7 @@ impl VelloCpuScenePainter {
             resources: ::vello_cpu::Resources::new(),
             image_cache: ImageCache::new(config),
             layer_stack: Vec::new(),
+            scratch_path: BezPath::new(),
             glyph_caching: false,
         }
     }
@@ -127,7 +135,7 @@ impl PaintScene for VelloCpuScenePainter {
         self.render_ctx.set_fill_rule(fill);
         self.layer_stack.push(LayerKind::Layer);
         self.render_ctx.push_layer(
-            Some(&clip.into_path(DEFAULT_TOLERANCE)),
+            Some(load_path(&mut self.scratch_path, clip)),
             Some(blend.into()),
             Some(alpha),
             None,
@@ -144,7 +152,7 @@ impl PaintScene for VelloCpuScenePainter {
         } else {
             self.layer_stack.push(LayerKind::Layer);
             self.render_ctx
-                .push_clip_layer(&clip.into_path(DEFAULT_TOLERANCE));
+                .push_clip_layer(load_path(&mut self.scratch_path, clip));
         }
     }
 
@@ -171,7 +179,7 @@ impl PaintScene for VelloCpuScenePainter {
         self.render_ctx
             .set_paint_transform(brush_transform.unwrap_or(Affine::IDENTITY));
         self.render_ctx
-            .stroke_path(&shape.into_path(DEFAULT_TOLERANCE));
+            .stroke_path(load_path(&mut self.scratch_path, shape));
     }
 
     fn fill<'paint>(
@@ -193,7 +201,7 @@ impl PaintScene for VelloCpuScenePainter {
             self.render_ctx.fill_rect(&rect);
         } else {
             self.render_ctx
-                .fill_path(&shape.into_path(DEFAULT_TOLERANCE));
+                .fill_path(load_path(&mut self.scratch_path, shape));
         }
     }
 

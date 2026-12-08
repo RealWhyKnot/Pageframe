@@ -546,7 +546,7 @@ pub(crate) fn handle_pointerdown(
                     AbsoluteAxis::Vertical => page_y,
                 },
             });
-            doc.bump_global_paint_epoch();
+            doc.invalidate_paint_epochs_for_node(scrollbar.node_id);
             doc.shell_provider.request_redraw();
             return;
         }
@@ -634,7 +634,7 @@ fn focus_text_input_at_hit(
     generate_focus_events(
         doc,
         &mut |doc| {
-            doc.set_focus_to(hit.node_id);
+            doc.set_focus_from_pointer(hit.node_id);
         },
         dispatch_event,
     );
@@ -711,12 +711,14 @@ fn handle_checkbox_click(
     dispatch_event: &mut dyn FnMut(DomEvent),
 ) {
     let mut is_checked = false;
+    doc.set_indeterminate(node_id, false);
     doc.snapshot_node_and(node_id, ElementState::CHECKED, |node| {
         if let Some(el) = node.element_data_mut() {
             is_checked = BaseDocument::toggle_checkbox(el);
         }
         node.mark_ancestors_dirty();
     });
+    doc.flush_form_state(node_id);
     doc.invalidate_paint_epochs_for_node(node_id);
     let value = is_checked.to_string();
     dispatch_event(DomEvent::new(
@@ -726,7 +728,7 @@ fn handle_checkbox_click(
     generate_focus_events(
         doc,
         &mut |doc| {
-            doc.set_focus_to(node_id);
+            doc.set_focus_from_pointer(node_id);
         },
         dispatch_event,
     );
@@ -735,20 +737,11 @@ fn handle_checkbox_click(
 fn handle_radio_click(
     doc: &mut BaseDocument,
     node_id: NodeId,
-    radio_set: Option<String>,
     has_checkbox_data: bool,
     dispatch_event: &mut dyn FnMut(DomEvent),
 ) {
-    if let Some(radio_set) = radio_set {
-        BaseDocument::toggle_radio(doc, radio_set, node_id);
-    } else if has_checkbox_data {
-        doc.snapshot_node_and(node_id, ElementState::CHECKED, |node| {
-            if let Some(el) = node.element_data_mut() {
-                el.set_checkbox_input_checked(true);
-            }
-            node.mark_ancestors_dirty();
-        });
-        doc.invalidate_paint_epochs_for_node(node_id);
+    if has_checkbox_data {
+        doc.toggle_radio(node_id);
     }
     let value = String::from("true");
     dispatch_event(DomEvent::new(
@@ -758,7 +751,7 @@ fn handle_radio_click(
     generate_focus_events(
         doc,
         &mut |doc| {
-            doc.set_focus_to(node_id);
+            doc.set_focus_from_pointer(node_id);
         },
         dispatch_event,
     );
@@ -783,7 +776,7 @@ fn handle_element_click(
             generate_focus_events(
                 doc,
                 &mut |doc| {
-                    doc.set_focus_to(node_id);
+                    doc.set_focus_from_pointer(node_id);
                 },
                 dispatch_event,
             );
@@ -795,9 +788,8 @@ fn handle_element_click(
             return true;
         }
         local_name!("input") if el.input_type().as_deref() == Some("radio") => {
-            let radio_set = el.attr(local_name!("name")).map(str::to_string);
             let has_checkbox_data = el.checkbox_input_checked().is_some();
-            handle_radio_click(doc, node_id, radio_set, has_checkbox_data, dispatch_event);
+            handle_radio_click(doc, node_id, has_checkbox_data, dispatch_event);
             return true;
         }
         local_name!("summary") => {
@@ -819,7 +811,7 @@ fn handle_element_click(
                     generate_focus_events(
                         doc,
                         &mut |doc| {
-                            doc.set_focus_to(node_id);
+                            doc.set_focus_from_pointer(node_id);
                         },
                         dispatch_event,
                     );
@@ -933,7 +925,7 @@ pub(crate) fn handle_click(
             generate_focus_events(
                 doc,
                 &mut |doc| {
-                    doc.set_focus_to(select);
+                    doc.set_focus_from_pointer(select);
                 },
                 dispatch_event,
             );

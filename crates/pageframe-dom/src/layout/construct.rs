@@ -33,7 +33,10 @@ use crate::{
 };
 
 use super::{
-    damage::ALL_DAMAGE, list::number_list_items, replaced::is_inline_box_element,
+    damage::ALL_DAMAGE,
+    list::number_list_items,
+    replaced::is_inline_box_element,
+    skipped_contents::{evict_skipped_contents, restore_skipped_contents, skips_contents},
     table::build_table_context,
 };
 
@@ -625,7 +628,7 @@ fn collect_flow_layout_children(
     collect_complex_layout_children(doc, container_node_id, out, false, block_item_needs_wrap);
 }
 
-fn evict_display_none_subtree(doc: &mut BaseDocument, root_id: NodeId) {
+pub(super) fn evict_display_none_subtree(doc: &mut BaseDocument, root_id: NodeId) {
     let mut stack = vec![root_id];
     while let Some(node_id) = stack.pop() {
         if !doc.nodes.contains_key(node_id) {
@@ -716,6 +719,11 @@ fn collect_layout_children_with_wrap(
     if try_construct_special_element(doc, container_node_id) {
         return;
     }
+    if skips_contents(&doc.nodes[container_node_id]) {
+        evict_skipped_contents(doc, container_node_id);
+        return;
+    }
+    restore_skipped_contents(doc, container_node_id);
 
     // Skip further construction if the node has no children or pseudo-children
     {
@@ -910,7 +918,7 @@ fn create_pseudo_element(
         doc.nodes.sync_sibling_indices(new_node_id, 0);
     }
 
-    doc.nodes[new_node_id].record_out_of_flow(pe_style);
+    doc.nodes[new_node_id].record_positioning(pe_style);
     let mut element_data = StyloElementData::default();
     element_data.styles.primary = Some(pe_style.clone());
     element_data.set_restyled();
@@ -972,7 +980,7 @@ fn update_pseudo_element(
         (None, None) => {}
     }
 
-    doc.nodes[pe_node_id].record_out_of_flow(&pe_style);
+    doc.nodes[pe_node_id].record_positioning(&pe_style);
     if let Some(mut node_styles) = doc.nodes[pe_node_id]
         .try_stylo_element_data_mut()
         .and_then(crate::node::StyloData::get_mut)

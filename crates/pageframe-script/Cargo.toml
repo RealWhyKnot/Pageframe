@@ -38,6 +38,7 @@ url = { workspace = true }
 data-url = { workspace = true }
 image = { workspace = true, features = ["jpeg", "png", "webp"] }
 num-traits = { workspace = true }
+smallvec = { workspace = true }
 web-time = { workspace = true }
 tracing = { workspace = true }
 

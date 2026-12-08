@@ -1,16 +1,168 @@
 //! Native CSS namespace, transform parsing, and computed-style bindings.
 
-use boa_engine::object::JsObject;
-use boa_engine::{Context, JsNativeError, JsResult, JsString, JsValue, js_string};
+use boa_engine::object::{FunctionObjectBuilder, JsObject};
+use boa_engine::property::{PropertyDescriptor, PropertyKey};
+use boa_engine::{Context, JsNativeError, JsResult, JsString, JsValue, NativeFunction, js_string};
 
+use pageframe_dom::StylePseudo;
+
+use crate::dom::element::set_inline_property;
+use crate::dom::style::{
+    NativeStyle, PseudoStyleRef, inline_property_value, native_style, resolved_property_value,
+};
 use crate::dom::{NodeRef, dom_ctx, node_id_of_value, to_rust_string, wrap_style_object};
 
-pub(super) fn css_property_names(context: &mut Context) -> JsValue {
+pub(super) fn install_style_accessors(
+    _: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let Some(proto) = args.first().and_then(JsValue::as_object) else {
+        return Ok(JsValue::undefined());
+    };
     let names = style::properties::NonCustomPropertyId::iter()
         .map(style::properties::NonCustomPropertyId::name)
-        .filter(|name| pageframe_dom::css_property_is_supported(name))
-        .map(|name| JsValue::from(js_string!(name)));
-    boa_engine::object::builtins::JsArray::from_iter(names, context).into()
+        .filter(|name| pageframe_dom::css_property_is_supported(name));
+    for name in names {
+        let camel = camel_case(name);
+        let lower_webkit = name.starts_with("-webkit-").then(|| lower_first(&camel));
+        let css_float = (name == "float").then_some("cssFloat");
+        let aliases = [
+            Some(name),
+            Some(camel.as_str()),
+            lower_webkit.as_deref(),
+            css_float,
+        ];
+        let mut descriptor = None;
+        for alias in aliases.into_iter().flatten() {
+            let key = PropertyKey::from(JsString::from(alias));
+            if proto.has_own_property(key.clone(), context)? {
+                continue;
+            }
+            let shared = descriptor
+                .get_or_insert_with(|| style_accessor(name, context))
+                .clone();
+            proto.define_property_or_throw(key, shared, context)?;
+        }
+    }
+    Ok(JsValue::undefined())
+}
+
+fn camel_case(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut chars = name.chars().peekable();
+    while let Some(current) = chars.next() {
+        if current == '-'
+            && let Some(next) = chars.next_if(char::is_ascii_lowercase)
+        {
+            out.push(next.to_ascii_uppercase());
+        } else {
+            out.push(current);
+        }
+    }
+    out
+}
+
+fn lower_first(word: &str) -> String {
+    let mut out = word.to_owned();
+    if let Some(first) = out.get_mut(..1) {
+        first.make_ascii_lowercase();
+    }
+    out
+}
+
+fn style_accessor(name: &'static str, context: &mut Context) -> PropertyDescriptor {
+    let getter = FunctionObjectBuilder::new(
+        context.realm(),
+        NativeFunction::from_copy_closure(move |this, _, context| {
+            style_property_get(this, name, context)
+        }),
+    )
+    .name(js_string!("get"))
+    .length(0)
+    .build();
+    let setter = FunctionObjectBuilder::new(
+        context.realm(),
+        NativeFunction::from_copy_closure(move |this, args, context| {
+            style_property_set(this, args, name, context)
+        }),
+    )
+    .name(js_string!("set"))
+    .length(1)
+    .build();
+    PropertyDescriptor::builder()
+        .get(getter)
+        .set(setter)
+        .enumerable(true)
+        .configurable(true)
+        .build()
+}
+
+fn style_property_get(
+    this: &JsValue,
+    name: &'static str,
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    if let Ok(ctx) = dom_ctx(context)
+        && let Some(target) = native_style(this, &ctx)
+    {
+        let value = match target {
+            NativeStyle::Inline(node_id) => inline_property_value(&ctx, node_id, name),
+            NativeStyle::Computed(target) => resolved_property_value(&ctx, target, name),
+        };
+        return Ok(JsString::from(value).into());
+    }
+    call_style_method(
+        this,
+        js_string!("getPropertyValue"),
+        &[JsString::from(name).into()],
+        context,
+    )
+}
+
+fn style_property_set(
+    this: &JsValue,
+    args: &[JsValue],
+    name: &'static str,
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let value = args.first().cloned().unwrap_or_default();
+    let text = if value.is_null_or_undefined() {
+        js_string!("")
+    } else if let Some(symbol) = value.as_symbol() {
+        symbol.descriptive_string()
+    } else {
+        value.to_string(context)?
+    };
+    if let Ok(ctx) = dom_ctx(context)
+        && let Some(NativeStyle::Inline(node_id)) = native_style(this, &ctx)
+    {
+        let text = text.to_std_string_lossy();
+        set_inline_property(context, &ctx, node_id, name, &text, false);
+        return Ok(JsValue::undefined());
+    }
+    call_style_method(
+        this,
+        js_string!("setProperty"),
+        &[JsString::from(name).into(), text.into()],
+        context,
+    )?;
+    Ok(JsValue::undefined())
+}
+
+fn call_style_method(
+    this: &JsValue,
+    method: JsString,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let function = this.to_object(context)?.get(method, context)?;
+    let Some(function) = function.as_callable() else {
+        return Err(JsNativeError::typ()
+            .with_message("CSSStyleDeclaration method is not a function")
+            .into());
+    };
+    function.call(this, args, context)
 }
 
 pub(super) fn css_property_supported(
@@ -185,7 +337,19 @@ pub(super) fn get_computed_style(
             .with_message("getComputedStyle: argument is not an Element")
             .into());
     };
+    let pseudo_arg = args.get(1).filter(|value| !value.is_null_or_undefined());
+    let pseudo = match pseudo_arg {
+        Some(value) => Some(to_rust_string(value, context)?),
+        None => None,
+    };
+    let selector = pseudo.as_deref().filter(|text| text.starts_with(':'));
     let proto = ctx.state.borrow().protos().computed_style.clone();
-    let obj = JsObject::from_proto_and_data(Some(proto), NodeRef::new(node_id));
+    let obj = match selector {
+        None => JsObject::from_proto_and_data(Some(proto), NodeRef::new(node_id)),
+        Some(selector) => JsObject::from_proto_and_data(
+            Some(proto),
+            PseudoStyleRef::new(node_id, StylePseudo::parse(selector)),
+        ),
+    };
     Ok(wrap_style_object(obj, context))
 }

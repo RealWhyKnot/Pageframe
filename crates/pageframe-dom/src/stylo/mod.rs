@@ -1,5 +1,6 @@
 //! Enable the dom to participate in styling by servo
 
+mod lang;
 mod table_border;
 
 use num_traits::ToPrimitive as _;
@@ -25,6 +26,7 @@ use style::animation::{AnimationSetKey, AnimationState, ElementAnimationSet};
 use style::applicable_declarations::ApplicableDeclarationBlock;
 use style::bloom::each_relevant_element_hash;
 use style::color::AbsoluteColor;
+use style::computed_values::direction::T as StyloDirection;
 use style::data::{ElementDataMut, ElementDataRef};
 use style::global_style_data::STYLE_THREAD_POOL;
 use style::invalidation::element::restyle_hints::RestyleHint;
@@ -49,7 +51,7 @@ use style::{
     dom::{LayoutIterator, NodeInfo, OpaqueNode, TDocument, TElement, TNode, TShadowRoot},
     global_style_data::GLOBAL_STYLE_DATA,
     properties::PropertyDeclarationBlock,
-    selector_parser::{NonTSPseudoClass, SelectorImpl},
+    selector_parser::{HorizontalDirection, NonTSPseudoClass, SelectorImpl},
     servo_arc::{Arc, ArcBorrow},
     shared_lock::{Locked, SharedRwLock, StylesheetGuards},
     stylist::RuleInclusion,
@@ -164,13 +166,17 @@ impl crate::document::BaseDocument {
                 continue;
             }
             let node_id = opaque_node_id(node);
+            if self.nodes.has_web_animation_rule(node_id) {
+                continue;
+            }
             if let Some(data) = self.nodes.get(node_id).and_then(|node| node.element_data()) {
                 data.may_have_animations.store(false, Ordering::Relaxed);
             }
         }
         self.has_active_animations = sets
             .values()
-            .any(ElementAnimationSet::needs_animation_ticks);
+            .any(ElementAnimationSet::needs_animation_ticks)
+            || self.web_animations_ticking();
     }
 
     pub fn resolve_stylist(&mut self, now: f64) {
@@ -178,6 +184,16 @@ impl crate::document::BaseDocument {
     }
 
     pub(crate) fn resolve_stylist_inner(&mut self, now: f64) -> bool {
+        self.tick_web_animations();
+        let traversed = self.restyle_pass(now);
+        self.queue_stale_web_animation_effects();
+        if self.web_animations.is_awaiting_style() && self.retry_web_animations_awaiting_style() {
+            return self.restyle_pass(now) || traversed;
+        }
+        traversed
+    }
+
+    fn restyle_pass(&mut self, now: f64) -> bool {
         style::thread_state::enter(ThreadState::LAYOUT);
 
         let Some(root_id) = TDocument::as_node(&&self.nodes[self.root_node_id])
@@ -358,7 +374,7 @@ impl<'a> TDocument for PageframeNode<'a> {
     }
 
     fn quirks_mode(&self) -> QuirksMode {
-        QuirksMode::NoQuirks
+        self.tree().quirks_mode()
     }
 
     fn shared_lock(&self) -> &SharedRwLock {
@@ -587,27 +603,37 @@ impl selectors::Element for PageframeNode<'_> {
             NonTSPseudoClass::Modal => self.element_state().contains(ElementState::MODAL),
             NonTSPseudoClass::MozInert => self.element_state().contains(ElementState::INERT),
             NonTSPseudoClass::Open => self.element_state().contains(ElementState::OPEN),
-            NonTSPseudoClass::Valid
-            | NonTSPseudoClass::Invalid
-            | NonTSPseudoClass::Defined
-            | NonTSPseudoClass::FocusVisible
-            | NonTSPseudoClass::Fullscreen
-            | NonTSPseudoClass::Indeterminate
-            | NonTSPseudoClass::Lang(_)
-            | NonTSPseudoClass::CustomState(_)
+            NonTSPseudoClass::FocusVisible
             | NonTSPseudoClass::PlaceholderShown
             | NonTSPseudoClass::ReadWrite
             | NonTSPseudoClass::ReadOnly
+            | NonTSPseudoClass::Required
+            | NonTSPseudoClass::Optional
+            | NonTSPseudoClass::Valid
+            | NonTSPseudoClass::Invalid
+            | NonTSPseudoClass::Target => self.element_state().contains(pseudo_class.state_flag()),
+            NonTSPseudoClass::Indeterminate => {
+                self.element_state().contains(ElementState::INDETERMINATE)
+                    && self.element_data().is_some_and(|element| {
+                        element.name.local == local_name!("progress")
+                            || element.input_type().as_deref() == Some("checkbox")
+                    })
+            }
+            NonTSPseudoClass::Dir(ref dir) => dir.as_horizontal_direction().is_some_and(|wanted| {
+                (wanted == HorizontalDirection::Rtl)
+                    == (crate::dir_auto::directionality(self) == StyloDirection::Rtl)
+            }),
+            NonTSPseudoClass::Lang(ref lang) => self.match_element_lang(None, lang),
+            NonTSPseudoClass::Defined
+            | NonTSPseudoClass::Fullscreen
+            | NonTSPseudoClass::CustomState(_)
             | NonTSPseudoClass::ServoNonZeroBorder
-            | NonTSPseudoClass::Target
             | NonTSPseudoClass::Visited
             | NonTSPseudoClass::Autofill
             | NonTSPseudoClass::Default
             | NonTSPseudoClass::InRange
-            | NonTSPseudoClass::Optional
             | NonTSPseudoClass::OutOfRange
             | NonTSPseudoClass::PopoverOpen
-            | NonTSPseudoClass::Required
             | NonTSPseudoClass::UserInvalid
             | NonTSPseudoClass::UserValid
             | NonTSPseudoClass::MozMeterOptimum
@@ -1316,6 +1342,9 @@ impl<'a> TElement for PageframeNode<'a> {
         if !self.may_have_animations() {
             return false;
         }
+        if self.tree().has_web_animation_rule(self.id) {
+            return true;
+        }
         let key = AnimationSetKey::new_for_non_pseudo(TNode::opaque(&TElement::as_node(self)));
         context
             .animations
@@ -1351,11 +1380,19 @@ impl<'a> TElement for PageframeNode<'a> {
         context: &SharedStyleContext,
     ) -> Option<Arc<Locked<PropertyDeclarationBlock>>> {
         let opaque = TNode::opaque(&TElement::as_node(self));
-        context.animations.get_animation_declarations(
+        let css = context.animations.get_animation_declarations(
             &AnimationSetKey::new_for_non_pseudo(opaque),
             context.current_time_for_animations,
             self.guard(),
-        )
+        );
+        match self.tree().web_animation_rule(self.id) {
+            Some(web) => Some(crate::web_animations::merge_animation_rules(
+                css,
+                web,
+                self.guard(),
+            )),
+            None => css,
+        }
     }
 
     fn transition_rule(
@@ -1387,15 +1424,20 @@ impl<'a> TElement for PageframeNode<'a> {
     }
 
     fn lang_attr(&self) -> Option<style::selector_parser::AttrValue> {
-        None
+        self.element_data()
+            .and_then(lang::lang_attr)
+            .map(AtomString::from)
     }
 
     fn match_element_lang(
         &self,
-        _override_lang: Option<Option<style::selector_parser::AttrValue>>,
-        _value: &style::selector_parser::Lang,
+        override_lang: Option<Option<style::selector_parser::AttrValue>>,
+        value: &style::selector_parser::Lang,
     ) -> bool {
-        false
+        match override_lang {
+            Some(lang) => lang::matches_range(lang.as_ref().map(AsRef::<str>::as_ref), value),
+            None => lang::matches_range(lang::inherited_lang(self), value),
+        }
     }
 
     fn is_html_document_body_element(&self) -> bool {
@@ -1441,15 +1483,11 @@ impl<'a> TElement for PageframeNode<'a> {
             ));
         }
 
+        let mut block: Option<PropertyDeclarationBlock> = None;
         let mut push_style = |decl: PropertyDeclaration| {
-            hints.push(ApplicableDeclarationBlock::from_declarations(
-                Arc::new(
-                    self.guard()
-                        .wrap(PropertyDeclarationBlock::with_one(decl, Importance::Normal)),
-                ),
-                CascadeLevel::new(CascadeOrigin::PresHints),
-                LayerOrder::root(),
-            ));
+            block
+                .get_or_insert_with(PropertyDeclarationBlock::new)
+                .push(decl, Importance::Normal);
         };
 
         if crate::dir_auto::has_auto_direction(elem) {
@@ -1502,6 +1540,14 @@ impl<'a> TElement for PageframeNode<'a> {
 
         if let Some(lang) = lang {
             push_style(PropertyDeclaration::XLang(XLang(Atom::from(lang))));
+        }
+
+        if let Some(block) = block {
+            hints.push(ApplicableDeclarationBlock::from_declarations(
+                Arc::new(self.guard().wrap(block)),
+                CascadeLevel::new(CascadeOrigin::PresHints),
+                LayerOrder::root(),
+            ));
         }
     }
 
@@ -1637,7 +1683,7 @@ impl<'dom> DomTraversal<PageframeNode<'dom>> for RecalcStyle<'_> {
                     .push(el.id);
             }
             if let Some(style) = data.styles.get_primary() {
-                el.record_out_of_flow(style);
+                el.record_positioning(style);
                 if !style.get_box().container_type.is_normal()
                     || el
                         .element_data()
@@ -1760,7 +1806,7 @@ fn sync_pseudo_element_styles(
                     .push(pe_node_id);
             }
         }
-        pe_node.record_out_of_flow(&pe_style);
+        pe_node.record_positioning(&pe_style);
         pe_data.styles.primary = Some(pe_style);
         pe_data.set_restyled();
     }

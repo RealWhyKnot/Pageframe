@@ -48,63 +48,64 @@ impl ElementCx<'_, '_> {
             return;
         }
 
-        self.context.layer_manager.maybe_with_layer(
-            scene,
-            needs_clip,
-            Mix::Normal.into(),
-            1.0,
-            self.transform,
-            &self.frame.shadow_clip(max_shadow_rect),
-            None,
-            None,
-            |scene| {
-                for shadow in box_shadow.iter().filter(|shadow| !shadow.inset).rev() {
-                    let shadow_color = shadow
-                        .base
-                        .color
-                        .resolve_to_absolute(&current_color)
-                        .as_srgb_color();
+        if needs_clip {
+            self.context.layer_manager.maybe_with_layer(
+                scene,
+                true,
+                Mix::Normal.into(),
+                1.0,
+                self.transform,
+                &self.frame.shadow_clip(max_shadow_rect),
+                None,
+                None,
+                |scene| self.fill_outset_box_shadows(scene),
+            );
+        } else {
+            self.fill_outset_box_shadows(scene);
+        }
+    }
 
-                    let alpha = shadow_color.components[3];
-                    if alpha != 0.0 {
-                        let transform = self.transform.then_translate(Vec2 {
-                            x: f64::from(shadow.base.horizontal.px()) * self.scale,
-                            y: f64::from(shadow.base.vertical.px()) * self.scale,
-                        });
+    fn fill_outset_box_shadows(&self, scene: &mut impl PaintScene) {
+        let current_color = self.style.clone_color();
+        let box_shadow = &self.style.get_effects().box_shadow.0;
+        for shadow in box_shadow.iter().filter(|shadow| !shadow.inset).rev() {
+            let shadow_color = shadow
+                .base
+                .color
+                .resolve_to_absolute(&current_color)
+                .as_srgb_color();
 
-                        let spread = f64::from(shadow.spread.px()) * self.scale;
-                        let blur = f64::from(shadow.base.blur.px()) * self.scale;
+            let alpha = shadow_color.components[3];
+            if alpha != 0.0 {
+                let transform = self.transform.then_translate(Vec2 {
+                    x: f64::from(shadow.base.horizontal.px()) * self.scale,
+                    y: f64::from(shadow.base.vertical.px()) * self.scale,
+                });
 
-                        let grown = self.frame.outset_border_box(spread);
-                        let rect = grown.border_box;
-                        if rect.width() <= 0.0 || rect.height() <= 0.0 {
-                            continue;
-                        }
-                        if blur == 0.0 {
-                            scene.fill(
-                                Fill::NonZero,
-                                transform,
-                                shadow_color,
-                                None,
-                                &grown.border_box_path(),
-                            );
-                            continue;
-                        }
+                let spread = f64::from(shadow.spread.px()) * self.scale;
+                let blur = f64::from(shadow.base.blur.px()) * self.scale;
 
-                        let radius = grown.border_radii.average();
-
-                        // Fill the color
-                        scene.draw_box_shadow(
-                            transform,
-                            rect,
-                            shadow_color,
-                            radius,
-                            blur * FRAC_1_SQRT_2,
-                        );
-                    }
+                let grown = self.frame.outset_border_box(spread);
+                let rect = grown.border_box;
+                if rect.width() <= 0.0 || rect.height() <= 0.0 {
+                    continue;
                 }
-            },
-        );
+                if blur == 0.0 {
+                    scene.fill(
+                        Fill::NonZero,
+                        transform,
+                        shadow_color,
+                        None,
+                        &grown.border_box_shape(),
+                    );
+                    continue;
+                }
+
+                let radius = grown.border_radii.average();
+
+                scene.draw_box_shadow(transform, rect, shadow_color, radius, blur * FRAC_1_SQRT_2);
+            }
+        }
     }
 
     pub(super) fn draw_inset_box_shadow(&self, scene: &mut impl PaintScene) {

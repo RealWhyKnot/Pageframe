@@ -17,6 +17,10 @@ pub(crate) const MOD_LOCATION: u16 = 1 << 7;
 pub(crate) const MOD_STYLE: u16 = 1 << 8;
 pub(crate) const MOD_EVENTS_EXT: u16 = 1 << 9;
 pub(crate) const MOD_ELEMENTS: u16 = 1 << 10;
+pub(crate) const MOD_RANGE: u16 = 1 << 11;
+pub(crate) const MOD_FORMS: u16 = 1 << 12;
+pub(crate) const MOD_TRAVERSAL: u16 = 1 << 13;
+pub(crate) const MOD_ANIMATIONS: u16 = 1 << 14;
 
 macro_rules! bootstrap_js {
     ($rel:literal) => {
@@ -32,7 +36,7 @@ macro_rules! lazy_iife {
 
 const GEOMETRY_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/geometry.js"));
 const MEDIA_JS: &str = lazy_iife!("media.js");
-const STYLESHEETS_JS: &str = lazy_iife!("stylesheets.js", "fonts.js");
+const STYLESHEETS_JS: &str = lazy_iife!("stylesheets.js", "stylesheets_rules.js", "fonts.js");
 const CANVAS_JS: &str = lazy_iife!("canvas.js");
 const NETWORK_JS: &str = lazy_iife!("url_search_params.js", "fetch.js", "event_source.js");
 const OBSERVERS_JS: &str = lazy_iife!("observers.js", "mutation_observer.js");
@@ -41,6 +45,10 @@ const LOCATION_JS: &str = lazy_iife!("location.js");
 const STYLE_JS: &str = lazy_iife!("style.js");
 const EVENTS_EXT_JS: &str = lazy_iife!("events_ext.js");
 const ELEMENTS_JS: &str = lazy_iife!("elements.js");
+const RANGE_JS: &str = lazy_iife!("range.js");
+const FORMS_JS: &str = lazy_iife!("forms.js");
+const TRAVERSAL_JS: &str = lazy_iife!("traversal.js", "traversal_hooks.js");
+const ANIMATIONS_JS: &str = lazy_iife!("animations_timing.js", "animations.js");
 
 pub(super) fn register_globals(ctx: &DomCtx, context: &mut Context) {
     register_window_globals(ctx, context);
@@ -113,6 +121,22 @@ pub(crate) fn ensure_lazy_module(
         MOD_ELEMENTS => {
             register_elements_natives(ctx, context);
             ELEMENTS_JS
+        }
+        MOD_RANGE => {
+            crate::dom::range::register(context);
+            RANGE_JS
+        }
+        MOD_FORMS => {
+            crate::dom::parser::register_forms(context);
+            FORMS_JS
+        }
+        MOD_TRAVERSAL => {
+            crate::dom::parser::register_parser(context);
+            TRAVERSAL_JS
+        }
+        MOD_ANIMATIONS => {
+            crate::dom::animations::register(ctx, context);
+            ANIMATIONS_JS
         }
         _ => return Ok(()),
     };
@@ -243,9 +267,9 @@ fn register_style_natives(ctx: &DomCtx, context: &mut Context) {
     );
     register_global_fn(
         context,
-        "__pageframe_css_property_names",
-        0,
-        |_, _, context| Ok(css::css_property_names(context)),
+        "__pageframe_install_style_accessors",
+        1,
+        css::install_style_accessors,
     );
     register_global_fn(
         context,

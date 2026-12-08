@@ -12,6 +12,11 @@ pub struct Attribute {
     pub value: String,
 }
 
+pub(crate) fn is_inline_handler_attr(name: &str) -> bool {
+    name.get(..2)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("on"))
+}
+
 #[derive(Clone, Debug)]
 pub struct Attributes {
     inner: ThinVec<Attribute>,

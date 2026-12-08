@@ -128,6 +128,9 @@ impl BaseDocument {
             }
             node.mark_ancestors_dirty();
         });
+        if let Some(select) = self.option_select(option) {
+            self.flush_form_state(select);
+        }
     }
 
     pub(crate) fn set_selected_option(&mut self, select: NodeId, option: NodeId) {

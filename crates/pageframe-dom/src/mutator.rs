@@ -8,22 +8,28 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::mem;
 use std::ops::{Deref, DerefMut, Range};
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, PoisonError};
 
+use crate::form_validation::RadioGroupKey;
 use crate::layout::damage::ALL_DAMAGE;
 use crate::net::{ImageHandler, ResourceHandler, StylesheetHandler};
-use crate::node::{CanvasData, NodeFlags, SpecialElementData};
+use crate::node::{CanvasData, NodeFlags, SpecialElementData, is_inline_handler_attr};
 use crate::stylo_device::DeviceChanges;
+use crate::url::DocumentUrl;
 use crate::util::ImageType;
 use crate::{
-    Attribute, BaseDocument, Document, ElementData, Node, NodeData, QualName, local_name, qual_name,
+    Attribute, BaseDocument, Document, ElementData, InlineStyle, Node, NodeData, QualName,
+    local_name, qual_name,
 };
 use pageframe_traits::shell::Viewport;
 use selectors::matching::ElementSelectorFlags;
 use style::Atom;
 use style::invalidation::element::relative_selector::DomMutationOperation;
 use style::invalidation::element::restyle_hints::RestyleHint;
+use style::properties::PropertyDeclarationBlock;
+use style::servo_arc::Arc as ServoArc;
+use style::shared_lock::SharedRwLock;
 use style::stylesheets::OriginSet;
 use style_dom::ElementState;
 use thin_vec::ThinVec;
@@ -71,6 +77,34 @@ enum BulkParseState {
     Active { dirty: bool },
 }
 
+#[derive(Default)]
+struct DeferredRefresh(u8);
+
+impl DeferredRefresh {
+    const SELECTS: u8 = 1 << 0;
+    const URL_TARGET: u8 = 1 << 1;
+
+    fn mark_selects(&mut self) {
+        self.0 |= Self::SELECTS;
+    }
+
+    fn mark_url_target(&mut self) {
+        self.0 |= Self::URL_TARGET;
+    }
+
+    fn take_selects(&mut self) -> bool {
+        let hit = self.0 & Self::SELECTS != 0;
+        self.0 &= !Self::SELECTS;
+        hit
+    }
+
+    fn take_url_target(&mut self) -> bool {
+        let hit = self.0 & Self::URL_TARGET != 0;
+        self.0 &= !Self::URL_TARGET;
+        hit
+    }
+}
+
 pub struct DocumentMutator<'doc> {
     /// Document is public as an escape hatch, but users of this API should ideally avoid using it
     /// and prefer exposing additional functionality in `DocumentMutator`.
@@ -82,11 +116,14 @@ pub struct DocumentMutator<'doc> {
     title_node: Option<NodeId>,
     style_nodes: HashSet<NodeId>,
     form_nodes: HashSet<NodeId>,
+    form_state_nodes: HashSet<NodeId>,
     picked_options: Vec<NodeId>,
     disabled_roots: Vec<NodeId>,
+    radio_groups: HashSet<RadioGroupKey>,
+    radio_nodes: HashSet<NodeId>,
     changed_options: Vec<NodeId>,
     changed_selects: HashSet<NodeId>,
-    selects_changed: bool,
+    deferred_refresh: DeferredRefresh,
 
     /// Whether an element/attribute that affect animation status has been seen
     recompute_is_animating: bool,
@@ -114,6 +151,33 @@ impl Drop for DocumentMutator<'_> {
     }
 }
 
+pub(crate) enum AttrSource {
+    Reparse,
+    Parsed(PropertyDeclarationBlock),
+    Updated,
+    Classes(ThinVec<Atom>),
+}
+
+fn apply_style_source(
+    element: &mut ElementData,
+    source: AttrSource,
+    guard: &SharedRwLock,
+    url: &DocumentUrl,
+) {
+    match source {
+        AttrSource::Parsed(block) => {
+            element.style_attribute = Some(ServoArc::new(guard.wrap(block)));
+        }
+        AttrSource::Reparse => element.flush_style_attribute(guard, &url.url_extra_data()),
+        AttrSource::Updated | AttrSource::Classes(_) => {}
+    }
+}
+
+fn is_named_anchor(node: &Node) -> bool {
+    node.data.is_element_with_tag_name(&local_name!("a"))
+        && node.attr(local_name!("name")).is_some()
+}
+
 fn attribute_change_status(element: &ElementData, name: &QualName, value: &str) -> (bool, bool) {
     let unchanged = element
         .attrs
@@ -135,7 +199,12 @@ fn attribute_change_status(element: &ElementData, name: &QualName, value: &str) 
     (unchanged, !unchanged || state_changed)
 }
 
-fn flush_changed_element_attribute(element: &mut ElementData, attr: &LocalName, value: &str) {
+fn flush_changed_element_attribute(
+    element: &mut ElementData,
+    attr: &LocalName,
+    value: &str,
+    classes: Option<ThinVec<Atom>>,
+) {
     if *attr == local_name!("tabindex")
         || *attr == local_name!("href")
         || *attr == local_name!("disabled")
@@ -152,7 +221,7 @@ fn flush_changed_element_attribute(element: &mut ElementData, attr: &LocalName, 
         element.id = Some(Atom::from(value));
     }
     if *attr == local_name!("class") {
-        element.classes = crate::node::parse_classes(value);
+        element.classes = classes.unwrap_or_else(|| crate::node::parse_classes(value));
     }
 }
 
@@ -164,11 +233,14 @@ impl DocumentMutator<'_> {
             title_node: None,
             style_nodes: HashSet::new(),
             form_nodes: HashSet::new(),
+            form_state_nodes: HashSet::new(),
             picked_options: Vec::new(),
             disabled_roots: Vec::new(),
+            radio_groups: HashSet::new(),
+            radio_nodes: HashSet::new(),
             changed_options: Vec::new(),
             changed_selects: HashSet::new(),
-            selects_changed: false,
+            deferred_refresh: DeferredRefresh::default(),
             recompute_is_animating: false,
             mutations_occurred: false,
             bulk_parse: BulkParseState::Off,
@@ -383,6 +455,7 @@ impl DocumentMutator<'_> {
             }
 
             self.maybe_record_node(parent_id);
+            self.invalidate_inline_svg(parent_id);
             if node_is_in_document && !self.is_bulk_parse() {
                 self.restyle_auto_direction_ancestors(parent_id);
             }
@@ -420,6 +493,7 @@ impl DocumentMutator<'_> {
                     }
                     if node_is_in_document {
                         self.restyle_auto_direction_ancestors(parent_id);
+                        self.invalidate_inline_svg(parent_id);
                     }
                 }
                 Ok(())
@@ -455,32 +529,109 @@ impl DocumentMutator<'_> {
         reason = "preserving public DocumentMutator::set_attribute signature"
     )]
     pub fn set_attribute(&mut self, node_id: NodeId, name: QualName, value: &str) {
+        if is_inline_handler_attr(&name.local) {
+            self.doc.nodes[node_id]
+                .flags
+                .insert(NodeFlags::HAS_INLINE_ON_ATTR);
+        }
+        self.queue_radio_attr_change(node_id, &name.local);
+        self.write_attribute(node_id, &name, value, AttrSource::Reparse);
+        self.queue_derived_state(node_id, &name.local);
+    }
+
+    fn queue_radio_attr_change(&mut self, node_id: NodeId, attr: &LocalName) {
+        if *attr == local_name!("id")
+            && self
+                .doc
+                .get_node(node_id)
+                .is_some_and(|node| node.data.is_element_with_tag_name(&local_name!("form")))
+        {
+            let root = self.doc.tree_root(node_id);
+            self.doc
+                .collect_radio_group_keys(root, &mut self.radio_groups);
+            self.doc.collect_radio_inputs(root, &mut self.radio_nodes);
+            return;
+        }
+        if !matches!(
+            *attr,
+            local_name!("name")
+                | local_name!("type")
+                | local_name!("required")
+                | local_name!("disabled")
+                | local_name!("checked")
+                | local_name!("form")
+        ) {
+            return;
+        }
+        if let Some(key) = self.doc.radio_group_key(node_id) {
+            self.radio_groups.insert(key);
+        }
+        self.radio_nodes.insert(node_id);
+    }
+
+    fn queue_radio_removal(&mut self, node_id: NodeId) {
+        self.doc
+            .collect_radio_group_keys(node_id, &mut self.radio_groups);
+    }
+
+    fn refresh_radio_groups(&mut self) {
+        let mut keys = mem::take(&mut self.radio_groups);
+        for node_id in mem::take(&mut self.radio_nodes) {
+            keys.extend(self.doc.radio_group_key(node_id));
+        }
+        if !keys.is_empty() {
+            self.doc.refresh_radio_groups(&keys);
+        }
+    }
+
+    fn queue_derived_state(&mut self, node_id: NodeId, attr: &LocalName) {
+        if matches!(*attr, local_name!("id") | local_name!("name")) {
+            self.deferred_refresh.mark_url_target();
+        }
+        if matches!(
+            *attr,
+            local_name!("type")
+                | local_name!("value")
+                | local_name!("placeholder")
+                | local_name!("required")
+                | local_name!("readonly")
+                | local_name!("contenteditable")
+                | local_name!("form")
+                | local_name!("checked")
+                | local_name!("multiple")
+                | local_name!("size")
+                | local_name!("min")
+                | local_name!("max")
+                | local_name!("step")
+                | local_name!("minlength")
+                | local_name!("maxlength")
+        ) {
+            self.form_state_nodes.insert(node_id);
+        }
+    }
+
+    pub fn set_inline_style(&mut self, node_id: NodeId, style: InlineStyle) {
+        let (block, css) = style.into_parts();
+        let name = QualName::new(None, markup5ever::ns!(), local_name!("style"));
+        self.write_attribute(node_id, &name, &css, AttrSource::Parsed(block));
+    }
+
+    pub(crate) fn write_attribute(
+        &mut self,
+        node_id: NodeId,
+        name: &QualName,
+        value: &str,
+        source: AttrSource,
+    ) {
         let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
         let Some(element) = self.doc.nodes[node_id].element_data() else {
             return;
         };
-        let (unchanged, needs_restyle) = attribute_change_status(element, &name, value);
+        let (unchanged, needs_restyle) = attribute_change_status(element, name, value);
         let bulk = self.is_bulk_parse();
 
         if node_is_in_document && needs_restyle {
-            if bulk {
-                self.mark_bulk_parse_dirty();
-            } else {
-                self.doc.snapshot_node(node_id, &name.local);
-                self.restyle_for_attribute_change(node_id, &name.local);
-                if !unchanged {
-                    self.doc
-                        .restyle_siblings_for_nth_of_attr(node_id, &name.local, Some(value));
-                }
-            }
-            if !unchanged
-                && matches!(
-                    name.local,
-                    local_name!("start") | local_name!("reversed") | local_name!("lang")
-                )
-            {
-                self.doc.generated_content_dirty = true;
-            }
+            self.restyle_for_written_attribute(node_id, &name.local, value, unchanged);
         }
 
         if !unchanged
@@ -505,7 +656,7 @@ impl DocumentMutator<'_> {
         if !unchanged {
             #[cfg(feature = "custom-widget")]
             if let SpecialElementData::CustomWidget(widget_data) = &mut element.special_data {
-                let old_value = element.attrs.get(&name).as_ref().map(|attr| &*attr.value);
+                let old_value = element.attrs.get(name).as_ref().map(|attr| &*attr.value);
                 widget_data
                     .widget
                     .attribute_changed(&name.local, old_value, Some(value));
@@ -523,8 +674,12 @@ impl DocumentMutator<'_> {
         }
 
         let attr = &name.local;
+        let (style_source, classes) = match source {
+            AttrSource::Classes(classes) => (AttrSource::Updated, Some(classes)),
+            other => (other, None),
+        };
         if !unchanged {
-            flush_changed_element_attribute(element, attr, value);
+            flush_changed_element_attribute(element, attr, value, classes);
         }
 
         if *attr == local_name!("value") {
@@ -535,7 +690,11 @@ impl DocumentMutator<'_> {
                 );
             if let Some(input_data) = element.text_input_data_mut() {
                 input_data.set_text(
-                    &mut self.doc.font_ctx.lock().expect("font_ctx mutex poisoned"),
+                    &mut self
+                        .doc
+                        .font_ctx
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner),
                     &mut self.doc.layout_ctx,
                     value,
                 );
@@ -547,7 +706,7 @@ impl DocumentMutator<'_> {
         }
         if *attr == local_name!("style") {
             if !unchanged {
-                element.flush_style_attribute(&self.doc.guard, &self.doc.url.url_extra_data());
+                apply_style_source(element, style_source, &self.doc.guard, &self.doc.url);
                 if !bulk {
                     node.set_restyle_hint(RestyleHint::RESTYLE_STYLE_ATTRIBUTE);
                 }
@@ -562,6 +721,41 @@ impl DocumentMutator<'_> {
         }
 
         self.apply_set_attribute_side_effects(node_id, attr, value, unchanged);
+    }
+
+    fn restyle_for_written_attribute(
+        &mut self,
+        node_id: NodeId,
+        attr: &LocalName,
+        value: &str,
+        unchanged: bool,
+    ) {
+        if self.is_bulk_parse() {
+            self.mark_bulk_parse_dirty();
+        } else {
+            let attr_ident = style::values::GenericAtomIdent::cast(attr);
+            let selector_dependent = *attr != local_name!("style")
+                || self.doc.stylist.iter_origins().any(|(data, _)| {
+                    data.might_have_attribute_dependency(attr_ident)
+                        || data.might_have_nth_of_attribute_dependency(attr_ident)
+                });
+            if selector_dependent {
+                self.doc.snapshot_node(node_id, attr);
+            }
+            self.restyle_for_attribute_change(node_id, attr);
+            if selector_dependent && !unchanged {
+                self.doc
+                    .restyle_siblings_for_nth_of_attr(node_id, attr, Some(value));
+            }
+        }
+        if !unchanged
+            && matches!(
+                *attr,
+                local_name!("start") | local_name!("reversed") | local_name!("lang")
+            )
+        {
+            self.doc.generated_content_dirty = true;
+        }
     }
 
     fn apply_set_attribute_side_effects(
@@ -624,7 +818,7 @@ impl DocumentMutator<'_> {
             || (tag, attr) == tag_and_attr!("option", "disabled")
         {
             if !unchanged {
-                self.selects_changed = true;
+                self.deferred_refresh.mark_selects();
             }
         } else if (tag, attr) == tag_and_attr!("img", "src")
             || (tag, attr) == tag_and_attr!("video", "poster")
@@ -655,6 +849,8 @@ impl DocumentMutator<'_> {
         reason = "preserving public DocumentMutator::clear_attribute signature"
     )]
     pub fn clear_attribute(&mut self, node_id: NodeId, name: QualName) {
+        self.queue_radio_attr_change(node_id, &name.local);
+        self.queue_derived_state(node_id, &name.local);
         if name.local == local_name!("open") {
             self.doc.remove_from_top_layer(node_id);
         }
@@ -743,7 +939,11 @@ impl DocumentMutator<'_> {
             && let Some(input_data) = element.text_input_data_mut()
         {
             input_data.set_text(
-                &mut self.doc.font_ctx.lock().expect("font_ctx mutex poisoned"),
+                &mut self
+                    .doc
+                    .font_ctx
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner),
                 &mut self.doc.layout_ctx,
                 "",
             );
@@ -802,7 +1002,7 @@ impl DocumentMutator<'_> {
             || (tag, attr) == tag_and_attr!("select", "size")
             || (tag, attr) == tag_and_attr!("option", "disabled")
         {
-            self.selects_changed = true;
+            self.deferred_refresh.mark_selects();
         } else if (tag, attr) == tag_and_attr!("img", "src")
             || (tag, attr) == tag_and_attr!("video", "poster")
         {
@@ -872,6 +1072,7 @@ impl DocumentMutator<'_> {
         // Process the subtree *before* severing the parent link so that
         // interaction state referencing removed nodes can retarget to the
         // nearest surviving ancestor.
+        self.queue_radio_removal(node_id);
         self.process_removed_subtree(node_id);
 
         let parent_id = self.doc.nodes[node_id].parent;
@@ -910,6 +1111,7 @@ impl DocumentMutator<'_> {
                 );
             }
             self.maybe_record_node(parent_id);
+            self.invalidate_inline_svg(Some(parent_id));
         } else {
             self.doc.nodes[node_id]
                 .sibling_index
@@ -934,6 +1136,7 @@ impl DocumentMutator<'_> {
             self.doc
                 .invalidate_relative_selectors_for_mutation(node_id, DomMutationOperation::Remove);
         }
+        self.queue_radio_removal(node_id);
         self.process_removed_subtree(node_id);
 
         let node = self.doc.drop_node_ignoring_parent_with(node_id, on_drop);
@@ -987,6 +1190,7 @@ impl DocumentMutator<'_> {
             }
 
             self.maybe_record_node(parent_id);
+            self.invalidate_inline_svg(Some(parent_id));
         }
 
         node
@@ -1020,6 +1224,7 @@ impl DocumentMutator<'_> {
         }
 
         for child_id in children {
+            self.queue_radio_removal(child_id);
             self.process_removed_subtree(child_id);
             let _ = self.doc.drop_node_ignoring_parent(child_id);
             if parent_is_in_doc {
@@ -1033,6 +1238,7 @@ impl DocumentMutator<'_> {
             }
         }
         self.maybe_record_node(node_id);
+        self.invalidate_inline_svg(Some(node_id));
     }
 
     /// Restyle an in-document element whose attribute is about to change. Only the element
@@ -1078,8 +1284,9 @@ impl DocumentMutator<'_> {
                 matches!(element.special_data, SpecialElementData::DateField(_))
             }));
         // A table's `cellpadding` is a presentational hint on its cells, not on the table.
-        let restyles_cells = *attr == local_name!("cellpadding")
-            && node.data.is_element_with_tag_name(&local_name!("table"));
+        let restyles_descendants = matches!(*attr, local_name!("dir") | local_name!("lang"))
+            || (*attr == local_name!("cellpadding")
+                && node.data.is_element_with_tag_name(&local_name!("table")));
         if let Some(mut data) = node
             .try_stylo_element_data_mut()
             .and_then(crate::node::StyloData::get_mut)
@@ -1089,7 +1296,7 @@ impl DocumentMutator<'_> {
             } else {
                 RestyleHint::RESTYLE_SELF
             };
-            if restyles_cells {
+            if restyles_descendants {
                 data.hint |= RestyleHint::RESTYLE_DESCENDANTS;
             }
             if read_by_layout {
@@ -1101,6 +1308,18 @@ impl DocumentMutator<'_> {
         }
         // Mark ancestors dirty so the style traversal visits this subtree.
         node.mark_ancestors_dirty();
+        if is_svg {
+            self.doc.invalidate_inline_svg_root(node_id);
+        }
+    }
+
+    fn invalidate_inline_svg(&mut self, node_id: Option<NodeId>) {
+        if let Some(node_id) = node_id
+            && !self.is_bulk_parse()
+            && self.doc.nodes[node_id].flags.is_in_document()
+        {
+            self.doc.invalidate_inline_svg_root(node_id);
+        }
     }
 
     /// Restyle an in-document element whose child list changed, `changed` being the position
@@ -1264,6 +1483,7 @@ impl DocumentMutator<'_> {
                     .store(u32::MAX, Ordering::Relaxed);
                 continue;
             };
+            self.queue_radio_removal(child_id);
             let index = self.doc.nodes[old_parent_id].index_of_child(child_id);
             let child = &mut self.doc.nodes[child_id];
             child.parent = None;
@@ -1296,6 +1516,7 @@ impl DocumentMutator<'_> {
             }
 
             self.maybe_record_node(old_parent_id);
+            self.invalidate_inline_svg(Some(old_parent_id));
         }
         focus_within_old_chain
     }
@@ -1337,6 +1558,8 @@ impl DocumentMutator<'_> {
                 child.set_restyle_hint(RestyleHint::restyle_subtree());
             }
             self.queue_disabled_refresh(child_id, parent_id);
+            self.doc
+                .collect_radio_inputs(child_id, &mut self.radio_nodes);
 
             if new_parent_is_in_document {
                 devtools!(
@@ -1390,6 +1613,7 @@ impl DocumentMutator<'_> {
         }
 
         self.maybe_record_node(parent_id);
+        self.invalidate_inline_svg(Some(parent_id));
     }
 
     /// The nearest preceding sibling of `node_id` in `parent_id`'s children
@@ -1595,10 +1819,10 @@ impl DocumentMutator<'_> {
                 Some(select) => {
                     self.changed_selects.insert(select);
                 }
-                None => self.selects_changed = true,
+                None => self.deferred_refresh.mark_selects(),
             }
         }
-        if std::mem::take(&mut self.selects_changed) {
+        if self.deferred_refresh.take_selects() {
             self.changed_selects.clear();
             self.doc.reset_selects();
         }
@@ -1606,6 +1830,13 @@ impl DocumentMutator<'_> {
             if self.doc.is_select(select) {
                 self.doc.reset_select(select);
             }
+        }
+        for node_id in mem::take(&mut self.form_state_nodes) {
+            self.doc.flush_form_state(node_id);
+        }
+        self.refresh_radio_groups();
+        if self.deferred_refresh.take_url_target() && self.doc.url_target.is_active() {
+            self.doc.refresh_url_target();
         }
 
         #[cfg(feature = "autofocus")]
@@ -1661,10 +1892,20 @@ impl DocumentMutator<'_> {
             // If the node has an "id" attribute, store it in the ID map.
             if let Some(id_attr) = node.attr(local_name!("id")).map(ToString::to_string) {
                 doc.add_to_id_map(&id_attr, node_id);
+                self.deferred_refresh.mark_url_target();
+            } else if is_named_anchor(node) {
+                self.deferred_refresh.mark_url_target();
             }
 
             let node = &mut doc.nodes[node_id];
             let NodeData::Element(ref mut element) = node.data else {
+                if let Some(parent) = node.parent
+                    && doc.nodes[parent]
+                        .data
+                        .is_element_with_tag_name(&local_name!("textarea"))
+                {
+                    self.form_state_nodes.insert(parent);
+                }
                 return;
             };
 
@@ -1692,11 +1933,15 @@ impl DocumentMutator<'_> {
                     self.eager_op_queue
                         .push(SpecialOp::ProcessButtonInput(node_id));
                     self.form_nodes.insert(node_id);
+                    self.form_state_nodes.insert(node_id);
                     if tag == "select" {
                         self.changed_selects.insert(node_id);
                     }
                 }
                 "option" | "optgroup" => self.changed_options.push(node_id),
+                "progress" => {
+                    self.form_state_nodes.insert(node_id);
+                }
                 _ => {}
             }
 
@@ -1763,6 +2008,9 @@ impl DocumentMutator<'_> {
             // If the node has an "id" attribute remove it from the ID map.
             if let Some(id_attr) = node.attr(local_name!("id")).map(ToString::to_string) {
                 doc.remove_from_id_map(&id_attr, node_id);
+                self.deferred_refresh.mark_url_target();
+            } else if is_named_anchor(node) {
+                self.deferred_refresh.mark_url_target();
             }
 
             let node = &mut doc.nodes[node_id];
@@ -1771,7 +2019,7 @@ impl DocumentMutator<'_> {
             };
 
             if matches!(element.name.local.as_ref(), "option" | "optgroup") {
-                self.selects_changed = true;
+                self.deferred_refresh.mark_selects();
             }
 
             match &element.special_data {
@@ -2108,9 +2356,7 @@ impl DocumentMutator<'_> {
 
 /// Set 'checked' state on an input based on given attributevalue
 fn set_input_checked_state(element: &mut ElementData, value: &str) {
-    let Ok(checked) = value.parse() else {
-        return;
-    };
+    let checked = !value.eq_ignore_ascii_case("false");
     match element.special_data {
         SpecialElementData::CheckboxInput(_) => element.set_checkbox_input_checked(checked),
         // If we have just constructed the element, set the node attribute,

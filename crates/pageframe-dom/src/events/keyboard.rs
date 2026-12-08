@@ -13,12 +13,41 @@ pub(super) enum KeyboardOrTextInputEvent {
     AppleStandardKeyBinding(SmolStr),
 }
 
+fn is_modifier_key(key: &Key) -> bool {
+    matches!(
+        key,
+        Key::Named(
+            NamedKey::Shift
+                | NamedKey::Control
+                | NamedKey::Alt
+                | NamedKey::AltGraph
+                | NamedKey::Meta
+                | NamedKey::CapsLock
+                | NamedKey::NumLock
+                | NamedKey::ScrollLock
+                | NamedKey::Fn
+                | NamedKey::FnLock
+                | NamedKey::Symbol
+                | NamedKey::SymbolLock
+        )
+    )
+}
+
 pub(crate) fn handle_key_or_input_event<F: FnMut(DomEvent)>(
     doc: &mut BaseDocument,
     target: NodeId,
     event: KeyboardOrTextInputEvent,
     mut dispatch_event: F,
 ) {
+    if let KeyboardOrTextInputEvent::KeyPress(event) = &event
+        && event.state.is_pressed()
+        && !is_modifier_key(&event.key)
+        && !event
+            .modifiers
+            .intersects(Modifiers::CONTROL | Modifiers::META | Modifiers::ALT)
+    {
+        doc.show_focus_ring();
+    }
     if let KeyboardOrTextInputEvent::KeyPress(event) = &event
         && event.state.is_pressed()
         && !event.modifiers.contains(ACTION_MOD)
@@ -155,6 +184,8 @@ impl BaseDocument {
                 if crate::dir_auto::has_auto_direction(element_data) {
                     node.set_restyle_hint(RestyleHint::RESTYLE_SELF);
                 }
+                self.note_user_edit(node_id);
+                self.flush_form_state(node_id);
                 dispatch_event(DomEvent::new(
                     node_id,
                     DomEventData::Input(PageframeInputEvent { value }),

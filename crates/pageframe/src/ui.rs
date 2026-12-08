@@ -1,4 +1,4 @@
-use pageframe_dom::{BaseDocument, LocalName, QualName, ns};
+use pageframe_dom::{BaseDocument, LocalName, QualName, local_name, ns};
 use pageframe_traits::NodeId;
 use style_dom::ElementState;
 
@@ -158,7 +158,7 @@ impl Selection<'_> {
         let element = node.element_data()?;
         match element.text_input_data() {
             Some(input) => Some(input.value().to_owned()),
-            None => element.attr(LocalName::from("value")).map(str::to_owned),
+            None => element.attr(local_name!("value")).map(str::to_owned),
         }
     }
 
@@ -252,6 +252,7 @@ impl Selection<'_> {
                     }
                     target.mark_ancestors_dirty();
                 });
+            self.doc.flush_form_state(node);
         }
         self.doc.shell_provider.request_redraw();
         self
@@ -278,8 +279,8 @@ impl Selection<'_> {
             return None;
         }
         Some(Canvas::size_from_attrs(
-            node.attr(LocalName::from("width")),
-            node.attr(LocalName::from("height")),
+            node.attr(local_name!("width")),
+            node.attr(local_name!("height")),
         ))
     }
 
@@ -326,7 +327,7 @@ impl Selection<'_> {
             .nodes
             .iter()
             .filter_map(|&node| {
-                let current = self.doc.get_node(node)?.attr(LocalName::from("class"));
+                let current = self.doc.get_node(node)?.attr(local_name!("class"));
                 let mut classes: Vec<String> = current
                     .unwrap_or_default()
                     .split_ascii_whitespace()

@@ -11,11 +11,9 @@ use selectors::matching::QuirksMode;
 use style::computed_values::box_sizing::T as BoxSizing;
 use style::computed_values::position::T as Position;
 use style::parser::ParserContext;
-use style::properties::declaration_block::{Importance, parse_style_attribute};
 use style::properties::{
-    ComputedValues, LonghandId, NonCustomPropertyId, PropertyDeclaration, PropertyDeclarationBlock,
-    PropertyDeclarationId, PropertyId, ShorthandId, SourcePropertyDeclaration,
-    parse_one_declaration_into,
+    ComputedValues, LonghandId, NonCustomPropertyId, PropertyDeclaration, PropertyDeclarationId,
+    PropertyId, ShorthandId, SourcePropertyDeclaration, parse_one_declaration_into,
 };
 use style::servo_arc::Arc as ServoArc;
 use style::stylesheets::supports_rule::parse_condition_or_declaration;
@@ -38,8 +36,17 @@ use crate::layout::replaced::is_replaced_element;
 use crate::local_name;
 
 /// Serialize a used length (in CSS pixels) the way stylo serializes computed lengths
-fn format_px(px: f32) -> String {
+pub(crate) fn format_px(px: f32) -> String {
     CSSPixelLength::new(px).to_css_string()
+}
+
+fn content_box_size(layout: Option<&taffy::Layout>) -> (f32, f32) {
+    layout.map_or((0.0, 0.0), |pl| {
+        (
+            pl.size.width - pl.border.left - pl.border.right - pl.padding.left - pl.padding.right,
+            pl.size.height - pl.border.top - pl.border.bottom - pl.padding.top - pl.padding.bottom,
+        )
+    })
 }
 
 /// Resolve a computed inset value to CSS pixels against the given percentage
@@ -188,112 +195,6 @@ impl BaseDocument {
         .is_ok()
     }
 
-    /// Parse a `style` attribute string into a [`PropertyDeclarationBlock`].
-    /// Invalid declarations are dropped (per CSS error recovery).
-    fn parse_style_attr_block(&self, style_attr: &str) -> PropertyDeclarationBlock {
-        parse_style_attribute(
-            style_attr,
-            &self.url.url_extra_data(),
-            None,
-            QuirksMode::NoQuirks,
-            CssRuleType::Style,
-        )
-    }
-
-    /// The canonical CSSOM serialization of a `style` attribute string
-    /// (`CSSStyleDeclaration.cssText` getter).
-    pub fn style_attr_serialize(&self, style_attr: &str) -> String {
-        let block = self.parse_style_attr_block(style_attr);
-        let mut css = CssStringWriter::new();
-        let _ = block.to_css(&mut css);
-        css
-    }
-
-    /// The canonical serialization of `property`'s value in a `style` attribute
-    /// string (`CSSStyleDeclaration.getPropertyValue()`). Handles shorthands.
-    /// Returns an empty string if the property is not set or not recognised.
-    pub fn style_attr_get_property(&self, style_attr: &str, property: &str) -> String {
-        let Ok(property_id) = PropertyId::parse_enabled_for_all_content(property) else {
-            return String::new();
-        };
-        let block = self.parse_style_attr_block(style_attr);
-        let mut css = CssStringWriter::new();
-        let _ = block.property_value_to_css(&property_id, &mut css);
-        css
-    }
-
-    /// Set `property` to `value` in a `style` attribute string
-    /// (`CSSStyleDeclaration.setProperty()`), expanding shorthands.
-    ///
-    /// Returns the new (canonically serialized) style attribute, or `None` if
-    /// the declaration was invalid (in which case the style is unchanged, per
-    /// CSSOM). An empty `value` removes the property.
-    pub fn style_attr_set_property(
-        &self,
-        style_attr: &str,
-        property: &str,
-        value: &str,
-        important: bool,
-    ) -> Option<String> {
-        let property_id = PropertyId::parse_enabled_for_all_content(property).ok()?;
-        let mut block = self.parse_style_attr_block(style_attr);
-
-        if value.trim().is_empty() {
-            if let Some(first_declaration) = block.first_declaration_to_remove(&property_id) {
-                block.remove_property(&property_id, first_declaration);
-            }
-        } else {
-            let mut source = SourcePropertyDeclaration::default();
-            parse_one_declaration_into(
-                &mut source,
-                property_id,
-                value,
-                Origin::Author,
-                &self.url.url_extra_data(),
-                None,
-                ParsingMode::DEFAULT,
-                QuirksMode::NoQuirks,
-                CssRuleType::Style,
-            )
-            .ok()?;
-            let importance = if important {
-                Importance::Important
-            } else {
-                Importance::Normal
-            };
-            block.extend(source.drain(), importance);
-        }
-
-        let mut css = CssStringWriter::new();
-        let _ = block.to_css(&mut css);
-        Some(css)
-    }
-
-    /// Remove `property` from a `style` attribute string
-    /// (`CSSStyleDeclaration.removeProperty()`), removing all longhands if it
-    /// is a shorthand.
-    ///
-    /// Returns the new (canonically serialized) style attribute and the removed
-    /// property's previous serialized value.
-    pub fn style_attr_remove_property(
-        &self,
-        style_attr: &str,
-        property: &str,
-    ) -> Option<(String, String)> {
-        let property_id = PropertyId::parse_enabled_for_all_content(property).ok()?;
-        let mut block = self.parse_style_attr_block(style_attr);
-
-        let mut removed_value = CssStringWriter::new();
-        let _ = block.property_value_to_css(&property_id, &mut removed_value);
-        if let Some(first_declaration) = block.first_declaration_to_remove(&property_id) {
-            block.remove_property(&property_id, first_declaration);
-        }
-
-        let mut css = CssStringWriter::new();
-        let _ = block.to_css(&mut css);
-        Some((css, removed_value))
-    }
-
     /// Evaluate a `@supports` condition (e.g. `(display: grid)`,
     /// `selector(:hover)`) or a bare declaration (e.g. `display: grid`), as
     /// used by the CSSOM `CSS.supports(conditionText)` API. Returns `false`
@@ -431,13 +332,7 @@ impl BaseDocument {
             return used;
         }
 
-        // General case: serialize the stylo computed value
-        let css = match property_id.as_shorthand() {
-            // Serialize shorthands from the resolved values of their longhands
-            Ok(shorthand) => serialize_resolved_shorthand(styles, shorthand, scale),
-            Err(declaration_id) => styles.computed_value_to_string(declaration_id),
-        };
-        canonicalize_computed_alignment(property_name, css)
+        serialize_computed(styles, &property_id, property_name, scale)
     }
 
     fn resolved_used_value(
@@ -621,20 +516,7 @@ impl BaseDocument {
                 // to the negation of the opposite side. When both sides
                 // are set the axis is overconstrained and each side
                 // resolves to its computed value instead.
-                let (cb_width, cb_height) = parent_layout.map_or((0.0, 0.0), |pl| {
-                    (
-                        pl.size.width
-                            - pl.border.left
-                            - pl.border.right
-                            - pl.padding.left
-                            - pl.padding.right,
-                        pl.size.height
-                            - pl.border.top
-                            - pl.border.bottom
-                            - pl.padding.top
-                            - pl.padding.bottom,
-                    )
-                });
+                let (cb_width, cb_height) = content_box_size(parent_layout.as_ref());
                 let pos_styles = styles.get_position();
                 let is_vertical = matches!(property_name, "top" | "bottom");
                 let basis = if is_vertical { cb_height } else { cb_width };
@@ -713,8 +595,24 @@ impl BaseDocument {
                 };
                 Some(format_used_px(used))
             }
-            // `static` and `sticky` boxes resolve to the computed value
-            _ => None,
+            Position::Sticky => {
+                let (cb_width, cb_height) = content_box_size(parent_layout.as_ref());
+                let pos_styles = styles.get_position();
+                let (inset, basis) = match property_name {
+                    "top" => (&pos_styles.top, cb_height),
+                    "bottom" => (&pos_styles.bottom, cb_height),
+                    "left" => (&pos_styles.left, cb_width),
+                    "right" => (&pos_styles.right, cb_width),
+                    _ => return None,
+                };
+                match inset {
+                    GenericInset::LengthPercentage(lp) if lp.has_percentage() => {
+                        resolve_inset(inset, basis).map(format_used_px)
+                    }
+                    _ => None,
+                }
+            }
+            Position::Static => None,
         }
     }
 
@@ -834,7 +732,11 @@ fn serialize_sides(sides: &[String]) -> String {
 /// its longhands and re-serializing them as the shorthand (as
 /// `getComputedStyle()` does for shorthands). Returns an empty string if the
 /// longhand values cannot be represented as the shorthand.
-fn line_width_px(styles: &ComputedValues, longhand: LonghandId, scale: f32) -> Option<f32> {
+pub(crate) fn line_width_px(
+    styles: &ComputedValues,
+    longhand: LonghandId,
+    scale: f32,
+) -> Option<f32> {
     let border = styles.get_border();
     let (width, style) = match longhand {
         LonghandId::BorderTopWidth => (border.border_top_width.0, Some(border.border_top_style)),
@@ -868,6 +770,19 @@ fn line_width_declaration(longhand: LonghandId, px: f32) -> Option<PropertyDecla
         LonghandId::ColumnRuleWidth => PropertyDeclaration::ColumnRuleWidth(width),
         _ => return None,
     })
+}
+
+pub(crate) fn serialize_computed(
+    styles: &ComputedValues,
+    property_id: &PropertyId,
+    property_name: &str,
+    scale: f32,
+) -> String {
+    let css = match property_id.as_shorthand() {
+        Ok(shorthand) => serialize_resolved_shorthand(styles, shorthand, scale),
+        Err(declaration_id) => styles.computed_value_to_string(declaration_id),
+    };
+    canonicalize_computed_alignment(property_name, css)
 }
 
 fn serialize_resolved_shorthand(

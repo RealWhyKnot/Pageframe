@@ -1352,4 +1352,8 @@
             },
         });
     }
+    Object.defineProperty(globalThis, "__pageframe_rect_list", {
+        value: (rects) => makeRectList(rects.map((rect) => makeRect(DOMRect, rect.x, rect.y, rect.width, rect.height))),
+        configurable: true,
+    });
 })();

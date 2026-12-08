@@ -525,10 +525,25 @@ fn family_name(
     }
 }
 
-pub(crate) fn style(
-    span_id: NodeId,
-    style: &stylo::ComputedValues,
-) -> parley::TextStyle<'static, 'static, TextBrush> {
+struct SpanScalars {
+    font_size: f32,
+    font_width: parley::FontWidth,
+    font_style: parley::FontStyle,
+    font_weight: parley::FontWeight,
+    line_height: parley::LineHeight,
+    vertical_align: parley::VerticalAlign,
+    word_spacing: f32,
+    letter_spacing: f32,
+    word_break: parley::WordBreak,
+    line_break: parley::LineBreak,
+    overflow_wrap: parley::OverflowWrap,
+    text_wrap_mode: parley::TextWrapMode,
+    white_space_collapse: parley::WhiteSpaceCollapse,
+    tab_size: parley::TabSize,
+    upright_glyphs: parley::UprightGlyphs,
+}
+
+fn span_scalars(style: &stylo::ComputedValues) -> SpanScalars {
     let font_styles = style.get_font();
     let itext_styles = style.get_inherited_text();
 
@@ -539,7 +554,6 @@ pub(crate) fn style(
         stylo::LineHeight::Number(num) => parley::LineHeight::FontSizeRelative(num.0),
         stylo::LineHeight::Length(value) => parley::LineHeight::Absolute(value.0.px()),
     };
-    let vertical_align = self::vertical_align(style);
 
     let letter_spacing = itext_styles
         .letter_spacing
@@ -551,27 +565,6 @@ pub(crate) fn style(
         .word_spacing
         .resolve(Length::new(font_size))
         .px();
-
-    // Convert Bold/Italic
-    let font_weight = self::font_weight(font_styles.font_weight);
-    let font_style = self::font_style(font_styles.font_style);
-    let font_width = self::font_width(font_styles.font_width);
-    let font_variations = self::font_variations(font_styles, font_size);
-    let font_features = self::font_features(font_styles);
-
-    let locale = parley::Language::parse(&font_styles._x_lang.0).ok();
-    // Convert font family
-    let families: Vec<_> = font_styles
-        .font_family
-        .families
-        .list
-        .iter()
-        .flat_map(|family| {
-            let substitutes = crate::script_fallback::metric_compatible_substitutes(family);
-            std::iter::once(family_name(family, font_styles))
-                .chain(substitutes.into_iter().map(parley::FontFamilyName::named))
-        })
-        .collect();
 
     // Wrapping and breaking
     let word_break = match itext_styles.word_break {
@@ -594,30 +587,70 @@ pub(crate) fn style(
         stylo::OverflowWrap::BreakWord => parley::OverflowWrap::BreakWord,
         stylo::OverflowWrap::Anywhere => parley::OverflowWrap::Anywhere,
     };
-    let text_wrap_mode = text_wrap_mode(itext_styles.text_wrap_mode);
 
-    parley::TextStyle {
-        // font_family: parley::FontFamily::Single(FontFamilyName::Generic(GenericFamily::SystemUi)),
-        font_family: parley::FontFamily::List(Cow::Owned(families)),
+    SpanScalars {
         font_size,
-        font_width,
-        font_style,
-        font_weight,
-        font_variations: parley::FontVariations::List(Cow::Owned(font_variations)),
-        font_features: parley::FontFeatures::List(Cow::Owned(font_features)),
-        locale,
+        font_width: self::font_width(font_styles.font_width),
+        font_style: self::font_style(font_styles.font_style),
+        font_weight: self::font_weight(font_styles.font_weight),
         line_height,
-        vertical_align,
+        vertical_align: self::vertical_align(style),
         word_spacing,
         letter_spacing,
-        text_wrap_mode,
+        word_break,
+        line_break,
+        overflow_wrap,
+        text_wrap_mode: text_wrap_mode(itext_styles.text_wrap_mode),
         white_space_collapse: white_space_collapse(itext_styles.white_space_collapse),
         tab_size: tab_size(itext_styles.tab_size),
         upright_glyphs: upright_glyphs(style.writing_mode),
+    }
+}
+
+pub(crate) fn style(
+    span_id: NodeId,
+    style: &stylo::ComputedValues,
+) -> parley::TextStyle<'static, 'static, TextBrush> {
+    let font_styles = style.get_font();
+    let scalars = span_scalars(style);
+
+    let font_variations = self::font_variations(font_styles, scalars.font_size);
+    let font_features = self::font_features(font_styles);
+
+    let locale = parley::Language::parse(&font_styles._x_lang.0).ok();
+    let families: Vec<_> = font_styles
+        .font_family
+        .families
+        .list
+        .iter()
+        .flat_map(|family| {
+            let substitutes = crate::script_fallback::metric_compatible_substitutes(family);
+            std::iter::once(family_name(family, font_styles))
+                .chain(substitutes.into_iter().map(parley::FontFamilyName::named))
+        })
+        .collect();
+
+    parley::TextStyle {
+        font_family: parley::FontFamily::List(Cow::Owned(families)),
+        font_size: scalars.font_size,
+        font_width: scalars.font_width,
+        font_style: scalars.font_style,
+        font_weight: scalars.font_weight,
+        font_variations: parley::FontVariations::List(Cow::Owned(font_variations)),
+        font_features: parley::FontFeatures::List(Cow::Owned(font_features)),
+        locale,
+        line_height: scalars.line_height,
+        vertical_align: scalars.vertical_align,
+        word_spacing: scalars.word_spacing,
+        letter_spacing: scalars.letter_spacing,
+        text_wrap_mode: scalars.text_wrap_mode,
+        white_space_collapse: scalars.white_space_collapse,
+        tab_size: scalars.tab_size,
+        upright_glyphs: scalars.upright_glyphs,
         inline_edge: None,
-        overflow_wrap,
-        word_break,
-        line_break,
+        overflow_wrap: scalars.overflow_wrap,
+        word_break: scalars.word_break,
+        line_break: scalars.line_break,
 
         // Contains NodeId
         brush: TextBrush::from_id(span_id),
@@ -636,6 +669,44 @@ pub(crate) fn style(
         strikethrough_size: None,
         strikethrough_brush: None,
     }
+}
+
+const SPAN_MODIFICATION_LEN: usize = 25;
+
+pub(crate) fn style_modification(
+    span_id: NodeId,
+    style: &stylo::ComputedValues,
+) -> [parley::StyleProperty<'static, TextBrush>; SPAN_MODIFICATION_LEN] {
+    use parley::StyleProperty as Prop;
+
+    let scalars = span_scalars(style);
+    [
+        Prop::FontSize(scalars.font_size),
+        Prop::FontWidth(scalars.font_width),
+        Prop::FontStyle(scalars.font_style),
+        Prop::FontWeight(scalars.font_weight),
+        Prop::Brush(TextBrush::from_id(span_id)),
+        Prop::Underline(false),
+        Prop::UnderlineOffset(None),
+        Prop::UnderlineSize(None),
+        Prop::UnderlineBrush(None),
+        Prop::Strikethrough(false),
+        Prop::StrikethroughOffset(None),
+        Prop::StrikethroughSize(None),
+        Prop::StrikethroughBrush(None),
+        Prop::LineHeight(scalars.line_height),
+        Prop::VerticalAlign(scalars.vertical_align),
+        Prop::WordSpacing(scalars.word_spacing),
+        Prop::LetterSpacing(scalars.letter_spacing),
+        Prop::WordBreak(scalars.word_break),
+        Prop::LineBreak(scalars.line_break),
+        Prop::OverflowWrap(scalars.overflow_wrap),
+        Prop::TextWrapMode(scalars.text_wrap_mode),
+        Prop::WhiteSpaceCollapse(scalars.white_space_collapse),
+        Prop::TabSize(scalars.tab_size),
+        Prop::UprightGlyphs(scalars.upright_glyphs),
+        Prop::InlineEdge(None),
+    ]
 }
 
 #[cfg(test)]

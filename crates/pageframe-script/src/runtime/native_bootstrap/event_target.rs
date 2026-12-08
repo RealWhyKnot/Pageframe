@@ -12,7 +12,8 @@ use super::{
     wire_constructor_prototype,
 };
 use crate::dom::event::EventRef;
-use crate::dom::{define_method, define_value, dom_ctx, dom_exception, js_str, to_rust_string};
+use crate::dom::event_fields::{AT_TARGET, NONE, set_current_target, set_phase, set_target};
+use crate::dom::{define_method, dom_ctx, dom_exception, js_str, to_rust_string};
 
 #[derive(Clone, Trace, Finalize)]
 struct TargetListener {
@@ -301,12 +302,11 @@ fn dispatch_event(this: &JsValue, args: &[JsValue], context: &mut Context) -> Js
         ));
     }
 
-    define_value(&event_obj, "target", this.clone(), context);
-    define_value(&event_obj, "srcElement", this.clone(), context);
-    define_value(&event_obj, "currentTarget", this.clone(), context);
-    define_value(&event_obj, "eventPhase", JsValue::from(2), context);
+    set_target(&event_obj, this, context);
+    set_current_target(&event_obj, this, context);
+    set_phase(&event_obj, AT_TARGET, context);
 
-    let event_type = to_rust_string(&event_obj.get(js_string!("type"), context)?, context)?;
+    let event_type = crate::dom::event_fields::event_type(&event_obj, context)?;
     let target_obj = this.as_object();
     let entries = collect_dispatch_entries(target_obj.as_ref(), &event_type, context)?;
 
@@ -338,8 +338,8 @@ fn dispatch_event(this: &JsValue, args: &[JsValue], context: &mut Context) -> Js
         }
     }
 
-    define_value(&event_obj, "currentTarget", JsValue::null(), context);
-    define_value(&event_obj, "eventPhase", JsValue::from(0), context);
+    set_current_target(&event_obj, &JsValue::null(), context);
+    set_phase(&event_obj, NONE, context);
     let prevented = event_obj.downcast_ref::<EventRef>().is_some_and(|state| {
         state.stopped.set(false);
         state.stopped_immediate.set(false);

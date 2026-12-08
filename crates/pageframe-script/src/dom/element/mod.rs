@@ -9,25 +9,34 @@ use super::{
 };
 use crate::convert::to_f64;
 
+mod adjacent;
 mod attributes;
+mod form_api;
 mod form_controls;
 mod geometry;
 mod markup;
 mod scrolling;
 mod select;
-mod selectors;
+pub(crate) mod selectors;
+mod validation;
 
-pub(crate) use attributes::{clear_attr, read_attr, write_attr};
+pub(crate) use attributes::{
+    clear_attr, read_attr, remove_inline_property, set_inline_property, write_attr,
+    write_inline_style,
+};
+pub(crate) use form_api::init_form_proto;
 pub(crate) use scrolling::parse_scroll_to_args;
 
 pub(crate) fn init_element_proto(proto: &JsObject, context: &mut Context) {
     init_element_attr_accessors(proto, context);
     init_element_layout_accessors(proto, context);
     init_element_methods(proto, context);
+    form_api::init_control_accessors(proto, context);
+    validation::init_control_validation(proto, context);
 }
 
 fn init_element_attr_accessors(proto: &JsObject, context: &mut Context) {
-    let accessors: [(&str, Option<NativeFnPtr>, Option<NativeFnPtr>); 23] = [
+    let accessors: [(&str, Option<NativeFnPtr>, Option<NativeFnPtr>); 24] = [
         ("tagName", Some(tag_name), None),
         ("localName", Some(local_name), None),
         ("namespaceURI", Some(namespace_uri), None),
@@ -51,6 +60,11 @@ fn init_element_attr_accessors(proto: &JsObject, context: &mut Context) {
             "checked",
             Some(form_controls::get_checked),
             Some(form_controls::set_checked),
+        ),
+        (
+            "indeterminate",
+            Some(form_controls::get_indeterminate),
+            Some(form_controls::set_indeterminate),
         ),
         ("options", Some(select::get_options), None),
         (
@@ -124,7 +138,11 @@ fn init_element_attr_accessors(proto: &JsObject, context: &mut Context) {
 
 fn init_element_layout_accessors(proto: &JsObject, context: &mut Context) {
     let accessors: [(&str, Option<NativeFnPtr>, Option<NativeFnPtr>); 23] = [
-        ("outerHTML", Some(markup::get_outer_html), None),
+        (
+            "outerHTML",
+            Some(markup::get_outer_html),
+            Some(adjacent::set_outer_html),
+        ),
         // The setter is approximated with `textContent` semantics (no `<br>` insertion)
         (
             "innerText",
@@ -172,7 +190,7 @@ fn init_element_layout_accessors(proto: &JsObject, context: &mut Context) {
 }
 
 fn init_element_methods(proto: &JsObject, context: &mut Context) {
-    let methods: [(&str, usize, NativeFnPtr); 25] = [
+    let methods: [(&str, usize, NativeFnPtr); 30] = [
         ("setSelectionRange", 2, form_controls::set_selection_range),
         ("select", 0, form_controls::select),
         ("scroll", 2, scrolling::scroll_to_method),
@@ -183,6 +201,14 @@ fn init_element_methods(proto: &JsObject, context: &mut Context) {
         ("setAttribute", 2, attributes::set_attribute),
         ("removeAttribute", 1, attributes::remove_attribute),
         ("hasAttribute", 1, attributes::has_attribute),
+        ("toggleAttribute", 1, attributes::toggle_attribute),
+        ("insertAdjacentHTML", 2, adjacent::insert_adjacent_html),
+        (
+            "insertAdjacentElement",
+            2,
+            adjacent::insert_adjacent_element,
+        ),
+        ("insertAdjacentText", 2, adjacent::insert_adjacent_text),
         ("getAttributeNames", 0, attributes::get_attribute_names),
         ("focus", 0, form_controls::focus),
         ("blur", 0, form_controls::blur),
@@ -192,6 +218,7 @@ fn init_element_methods(proto: &JsObject, context: &mut Context) {
             geometry::get_bounding_client_rect,
         ),
         ("getClientRects", 0, geometry::get_client_rects),
+        ("checkVisibility", 0, geometry::check_visibility),
         // ParentNode mixin mutation helpers
         ("append", 1, super::node::append),
         ("prepend", 1, super::node::prepend),
@@ -226,7 +253,13 @@ fn tag_name(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<Js
     let name = doc
         .get_node(node_id)
         .and_then(|node| node.element_data())
-        .map_or_default(|element| element.name.local.to_uppercase());
+        .map_or_default(|element| {
+            if element.name.ns == pageframe_dom::ns!(html) {
+                str::to_ascii_uppercase(&element.name.local)
+            } else {
+                element.name.local.to_string()
+            }
+        });
     Ok(js_str(&name))
 }
 
@@ -253,26 +286,27 @@ fn namespace_uri(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResu
 }
 
 /// The ids of the node's element children (in tree order)
-pub(crate) fn element_child_ids(doc: &pageframe_dom::BaseDocument, node_id: NodeId) -> Vec<NodeId> {
-    doc.get_node(node_id).map_or_default(|node| {
-        node.children
-            .iter()
-            .copied()
-            .filter(|child_id| {
-                doc.get_node(*child_id)
-                    .is_some_and(pageframe_dom::Node::is_element)
-            })
-            .collect()
-    })
+fn element_children(
+    doc: &pageframe_dom::BaseDocument,
+    node_id: NodeId,
+) -> impl DoubleEndedIterator<Item = NodeId> + '_ {
+    doc.get_node(node_id)
+        .map_or_default(|node| node.children.as_slice())
+        .iter()
+        .copied()
+        .filter(|child_id| {
+            doc.get_node(*child_id)
+                .is_some_and(pageframe_dom::Node::is_element)
+        })
 }
 
 pub(crate) fn children(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
-    let child_ids = element_child_ids(&ctx.doc.borrow(), node_id);
+    let child_ids: Vec<NodeId> = element_children(&ctx.doc.borrow(), node_id).collect();
     let wrappers: Vec<JsValue> = child_ids
-        .into_iter()
-        .map(|child_id| node_wrapper(&ctx, child_id, context).into())
+        .iter()
+        .map(|&child_id| node_wrapper(&ctx, child_id, context).into())
         .collect();
     Ok(boa_engine::object::builtins::JsArray::from_iter(wrappers, context).into())
 }
@@ -284,7 +318,7 @@ pub(crate) fn child_element_count(
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
-    let count = element_child_ids(&ctx.doc.borrow(), node_id).len();
+    let count = element_children(&ctx.doc.borrow(), node_id).count();
     Ok(JsValue::from(to_f64(count)))
 }
 
@@ -295,9 +329,7 @@ pub(crate) fn first_element_child(
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
-    let child_id = element_child_ids(&ctx.doc.borrow(), node_id)
-        .first()
-        .copied();
+    let child_id = element_children(&ctx.doc.borrow(), node_id).next();
     Ok(super::node_or_null(&ctx, child_id, context))
 }
 
@@ -308,9 +340,7 @@ pub(crate) fn last_element_child(
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
-    let child_id = element_child_ids(&ctx.doc.borrow(), node_id)
-        .last()
-        .copied();
+    let child_id = element_children(&ctx.doc.borrow(), node_id).next_back();
     Ok(super::node_or_null(&ctx, child_id, context))
 }
 

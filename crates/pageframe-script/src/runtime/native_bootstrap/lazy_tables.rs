@@ -1,6 +1,7 @@
 use crate::runtime::bootstrap::{
-    MOD_CANVAS, MOD_ELEMENTS, MOD_EVENTS_EXT, MOD_GEOMETRY, MOD_LOCATION, MOD_MEDIA, MOD_NETWORK,
-    MOD_OBSERVERS, MOD_STYLE, MOD_STYLESHEETS, MOD_WEB_APIS,
+    MOD_ANIMATIONS, MOD_CANVAS, MOD_ELEMENTS, MOD_EVENTS_EXT, MOD_FORMS, MOD_GEOMETRY,
+    MOD_LOCATION, MOD_MEDIA, MOD_NETWORK, MOD_OBSERVERS, MOD_RANGE, MOD_STYLE, MOD_STYLESHEETS,
+    MOD_TRAVERSAL, MOD_WEB_APIS,
 };
 
 pub(super) const GLOBAL_GROUPS: &[(u16, &[&str])] = &[
@@ -132,6 +133,8 @@ pub(super) const GLOBAL_GROUPS: &[(u16, &[&str])] = &[
             "File",
             "FileReader",
             "Clipboard",
+            "VisualViewport",
+            "visualViewport",
         ],
     ),
     (MOD_LOCATION, &["Location", "history", "History"]),
@@ -167,6 +170,22 @@ pub(super) const GLOBAL_GROUPS: &[(u16, &[&str])] = &[
         ],
     ),
     (MOD_ELEMENTS, &["Image"]),
+    (MOD_RANGE, &["AbstractRange", "StaticRange", "Range"]),
+    (MOD_FORMS, &["FormData"]),
+    (
+        MOD_TRAVERSAL,
+        &["NodeFilter", "TreeWalker", "NodeIterator", "DOMParser"],
+    ),
+    (
+        MOD_ANIMATIONS,
+        &[
+            "Animation",
+            "KeyframeEffect",
+            "AnimationTimeline",
+            "DocumentTimeline",
+            "AnimationPlaybackEvent",
+        ],
+    ),
 ];
 
 pub(super) const ELEMENT_METHODS: &[(u16, &[&str])] = &[
@@ -186,6 +205,7 @@ pub(super) const ELEMENT_METHODS: &[(u16, &[&str])] = &[
             "click",
         ],
     ),
+    (MOD_ANIMATIONS, &["animate", "getAnimations"]),
 ];
 
 pub(super) const ELEMENT_RW_ACCESSORS: &[(u16, &str)] =
@@ -198,4 +218,10 @@ pub(super) const DOCUMENT_RO_GETTERS: &[(u16, &str)] = &[
     (MOD_LOCATION, "baseURI"),
     (MOD_LOCATION, "visibilityState"),
     (MOD_LOCATION, "hidden"),
+    (MOD_ANIMATIONS, "timeline"),
+];
+
+pub(super) const DOCUMENT_METHODS: &[(u16, &[&str])] = &[
+    (MOD_TRAVERSAL, &["createTreeWalker", "createNodeIterator"]),
+    (MOD_ANIMATIONS, &["getAnimations"]),
 ];

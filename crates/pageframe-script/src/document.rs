@@ -140,6 +140,11 @@ impl ScriptDocument {
     /// unless [`with_virtual_time`](Self::with_virtual_time) was used.
     pub fn advance_clock_to(&mut self, deadline: Instant) {
         self.clock.advance_to(deadline);
+        if let Some(runtime) = &self.runtime
+            && self.inner.borrow().has_web_animations()
+        {
+            crate::dom::animations::sync_timeline(&runtime.ctx);
+        }
     }
 
     /// Override the [`ScriptFetcher`] used to load external (`src="..."`) scripts

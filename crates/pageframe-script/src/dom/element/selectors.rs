@@ -16,7 +16,7 @@ fn invalid_selector_error(context: &mut Context, selector: &str) -> boa_engine::
     )
 }
 
-pub(super) fn query_selector(
+pub(crate) fn query_selector(
     this: &JsValue,
     args: &[JsValue],
     context: &mut Context,
@@ -31,7 +31,7 @@ pub(super) fn query_selector(
     Ok(crate::dom::node_or_null(&ctx, result, context))
 }
 
-pub(super) fn query_selector_all(
+pub(crate) fn query_selector_all(
     this: &JsValue,
     args: &[JsValue],
     context: &mut Context,

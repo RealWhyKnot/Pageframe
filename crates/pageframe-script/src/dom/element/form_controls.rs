@@ -84,6 +84,9 @@ pub(super) fn get_value(this: &JsValue, _: &[JsValue], context: &mut Context) ->
                 None if element.is_range_input() => {
                     pageframe_dom::format_input_number(element.range_value())
                 }
+                None if element.name.local == pageframe_dom::local_name!("textarea") => doc
+                    .get_node(node_id)
+                    .map_or_default(pageframe_dom::Node::text_content),
                 None => element
                     .attrs()
                     .iter()
@@ -110,6 +113,12 @@ pub(super) fn set_value(
         let value = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
         ctx.doc.borrow_mut().set_range_input_text(node_id, &value);
         return Ok(JsValue::undefined());
+    }
+    if ctx.doc.borrow().is_text_control(node_id) {
+        let value = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
+        if ctx.doc.borrow_mut().set_text_control_value(node_id, &value) {
+            return Ok(JsValue::undefined());
+        }
     }
     attr_setter("value", this, args, context)
 }
@@ -229,6 +238,9 @@ pub(super) fn set_checked(
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
     let checked = args.first().is_some_and(JsValue::to_boolean);
+    if ctx.doc.borrow_mut().set_input_checkedness(node_id, checked) {
+        return Ok(JsValue::undefined());
+    }
     // pageframe-dom's checked handling parses the value as a boolean
     store_attr(
         &ctx,
@@ -236,6 +248,31 @@ pub(super) fn set_checked(
         "checked",
         if checked { "true" } else { "false" },
     );
+    Ok(JsValue::undefined())
+}
+
+pub(super) fn get_indeterminate(
+    this: &JsValue,
+    _: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let node_id = this_node_id(this)?;
+    let indeterminate = ctx.doc.borrow().is_indeterminate(node_id);
+    Ok(JsValue::from(indeterminate))
+}
+
+pub(super) fn set_indeterminate(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let node_id = this_node_id(this)?;
+    let indeterminate = args.first().is_some_and(JsValue::to_boolean);
+    ctx.doc
+        .borrow_mut()
+        .set_indeterminate(node_id, indeterminate);
     Ok(JsValue::undefined())
 }
 

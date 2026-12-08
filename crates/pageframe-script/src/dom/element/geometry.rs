@@ -6,7 +6,8 @@ use crate::dom::{dom_ctx, this_node_id};
 use boa_engine::js_string;
 use boa_engine::object::{JsObject, ObjectInitializer};
 use boa_engine::property::Attribute as PropAttribute;
-use boa_engine::{Context, JsResult, JsValue};
+use boa_engine::{Context, JsNativeError, JsResult, JsValue};
+use pageframe_dom::VisibilityCheck;
 
 // === Geometry ===
 
@@ -241,4 +242,46 @@ pub(super) fn get_client_rects(
         .map(|rect| make_rect_object(context, rect.x, rect.y, rect.width, rect.height).into())
         .collect();
     Ok(boa_engine::object::builtins::JsArray::from_iter(rect_objects, context).into())
+}
+
+fn option_flag(options: &JsObject, names: [&str; 2], context: &mut Context) -> JsResult<bool> {
+    let mut enabled = false;
+    for name in names {
+        enabled |= options.get(js_string!(name), context)?.to_boolean();
+    }
+    Ok(enabled)
+}
+
+fn visibility_check(arg: &JsValue, context: &mut Context) -> JsResult<VisibilityCheck> {
+    if arg.is_null_or_undefined() {
+        return Ok(VisibilityCheck::default());
+    }
+    let Some(options) = arg.as_object() else {
+        return Err(JsNativeError::typ()
+            .with_message(
+                "Failed to execute 'checkVisibility' on 'Element': The provided value is not of type 'CheckVisibilityOptions'.",
+            )
+            .into());
+    };
+    Ok(VisibilityCheck {
+        opacity: option_flag(&options, ["checkOpacity", "opacityProperty"], context)?,
+        visibility_css: option_flag(
+            &options,
+            ["checkVisibilityCSS", "visibilityProperty"],
+            context,
+        )?,
+    })
+}
+
+pub(super) fn check_visibility(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let node_id = this_node_id(this)?;
+    let check = visibility_check(args.first().unwrap_or(&JsValue::undefined()), context)?;
+    let ctx = dom_ctx(context)?;
+    let mut doc = ctx.doc.borrow_mut();
+    doc.resolve(0.0);
+    Ok(JsValue::from(doc.check_visibility(node_id, check)))
 }

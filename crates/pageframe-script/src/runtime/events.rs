@@ -8,6 +8,7 @@ use pageframe_traits::events::{DomEvent, DomEventData, EventState};
 use super::ScriptRuntime;
 use crate::dom::dispatch::{dispatch_on_window, dispatch_to_chain};
 use crate::dom::event::{EventInit, EventRef, create_event, create_event_for_dom_event};
+use crate::dom::event_fields::set_current_target;
 use crate::dom::{dom_ctx, js_str, node_wrapper};
 use crate::state::{DomCtx, Listener};
 
@@ -55,7 +56,7 @@ fn dispatch_error_event(ctx: &DomCtx, context: &mut Context, error: &JsError) {
     let fallback = if listeners.iter().any(|listener| listener.handler) {
         None
     } else {
-        crate::dom::listeners::own_data_handler(&global_object, "error", context)
+        crate::dom::listeners::own_data_handler(&global_object, &js_string!("onerror"), context)
     };
     if listeners.is_empty() && fallback.is_none() {
         return;
@@ -70,9 +71,8 @@ fn dispatch_error_event(ctx: &DomCtx, context: &mut Context, error: &JsError) {
             cancelable: true,
         },
         &global,
-        context,
     );
-    crate::dom::define_value(&event_obj, "currentTarget", global.clone(), context);
+    set_current_target(&event_obj, &global, context);
     let error_value = error
         .clone()
         .into_opaque(context)
@@ -215,9 +215,7 @@ impl ScriptRuntime {
                 chain,
                 "change",
                 true,
-                |ctx, target, context| {
-                    create_event(ctx, "change", EventInit::BUBBLES, target, context)
-                },
+                |ctx, target, _| create_event(ctx, "change", EventInit::BUBBLES, target),
                 &mut change_state,
             );
             if change_state.redraw_is_requested() {
@@ -338,7 +336,7 @@ impl ScriptRuntime {
             crate::dom::define_value(&window, "event", previous_event.clone(), context);
         };
 
-        crate::dom::define_value(&event_obj, "currentTarget", JsValue::null(), context);
+        set_current_target(&event_obj, &JsValue::null(), context);
         restore_event(context);
 
         // Feed `preventDefault` / `stopPropagation` back into Pageframe
@@ -363,7 +361,7 @@ impl ScriptRuntime {
             &[root_id],
             name,
             true,
-            |ctx, target, context| create_event(ctx, name, EventInit::BUBBLES, target, context),
+            |ctx, target, _| create_event(ctx, name, EventInit::BUBBLES, target),
             &mut event_state,
         );
         if ran {
@@ -377,7 +375,7 @@ impl ScriptRuntime {
         let ctx = self.ctx.clone();
         let context = &mut self.context;
         let global: JsValue = context.global_object().into();
-        let event_obj = create_event(&ctx, name, EventInit::PLAIN, &global, context);
+        let event_obj = create_event(&ctx, name, EventInit::PLAIN, &global);
         let any_called = dispatch_on_window(&ctx, context, name, &event_obj);
         if any_called {
             self.run_jobs("event microtasks");

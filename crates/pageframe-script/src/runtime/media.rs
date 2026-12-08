@@ -9,6 +9,7 @@ use super::ScriptRuntime;
 use crate::convert::{saturate, to_f32};
 use crate::dom::dispatch::dispatch_to_chain;
 use crate::dom::event::{EventInit, create_event};
+use crate::dom::event_fields::{NONE, set_current_target, set_phase};
 use crate::dom::image::{ImageState, image_state};
 use crate::dom::{dom_ctx, js_str, node_wrapper, to_rust_string};
 use crate::state::DomCtx;
@@ -72,13 +73,13 @@ impl ScriptRuntime {
         let ctx = self.ctx.clone();
         for (node_id, name) in settled {
             let target: JsValue = node_wrapper(&ctx, node_id, &mut self.context).into();
-            let event = create_event(&ctx, name, EventInit::PLAIN, &target, &mut self.context);
+            let event = create_event(&ctx, name, EventInit::PLAIN, &target);
             if let Some(state) = event.downcast_ref::<crate::dom::event::EventRef>() {
                 state.cancelable.set(false);
             }
             dispatch_to_chain(&ctx, &mut self.context, &[node_id], name, false, &event);
-            crate::dom::define_value(&event, "currentTarget", JsValue::null(), &mut self.context);
-            crate::dom::define_value(&event, "eventPhase", JsValue::from(0), &mut self.context);
+            set_current_target(&event, &JsValue::null(), &mut self.context);
+            set_phase(&event, NONE, &mut self.context);
         }
         self.run_jobs("image events");
         true

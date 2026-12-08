@@ -205,6 +205,9 @@ impl BaseDocument {
         attr: &markup5ever::LocalName,
         new_value: Option<&str>,
     ) {
+        if !self.parent_has_nth_of_selectors(node_id) {
+            return;
+        }
         let old_value = self.nodes[node_id].attr(attr.clone());
         let attr_ident = GenericAtomIdent(attr.clone());
         let depends = |value: Option<&str>| {
@@ -241,28 +244,33 @@ impl BaseDocument {
         node_id: NodeId,
         state: ElementState,
     ) {
-        if self
-            .stylist
-            .iter_origins()
-            .any(|(data, _)| data.has_nth_of_state_dependency(state))
+        if self.parent_has_nth_of_selectors(node_id)
+            && self
+                .stylist
+                .iter_origins()
+                .any(|(data, _)| data.has_nth_of_state_dependency(state))
         {
             self.restyle_siblings_for_nth_of(node_id);
         }
+    }
+
+    fn parent_has_nth_of_selectors(&self, node_id: NodeId) -> bool {
+        self.nodes[node_id]
+            .parent
+            .and_then(|parent_id| self.nodes.get(parent_id))
+            .is_some_and(|parent| {
+                parent
+                    .selector_flags()
+                    .get()
+                    .contains(ElementSelectorFlags::HAS_SLOW_SELECTOR_NTH_OF)
+            })
     }
 
     fn restyle_siblings_for_nth_of(&mut self, node_id: NodeId) {
         let Some(parent_id) = self.nodes[node_id].parent else {
             return;
         };
-        let parent = &self.nodes[parent_id];
-        if !parent
-            .selector_flags()
-            .get()
-            .contains(ElementSelectorFlags::HAS_SLOW_SELECTOR_NTH_OF)
-        {
-            return;
-        }
-        let siblings = parent.children.clone();
+        let siblings = self.nodes[parent_id].children.clone();
         for sibling in siblings {
             if sibling != node_id && self.nodes[sibling].is_element() {
                 self.nodes[sibling].set_restyle_hint(RestyleHint::RESTYLE_SELF);

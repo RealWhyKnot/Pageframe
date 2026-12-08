@@ -1,13 +1,16 @@
 //! Versioned storage for the nodes of the DOM tree.
 
+use std::collections::HashMap;
 use std::ops::{Index, IndexMut};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use pageframe_traits::node_id::NodeId;
 use slotmap::{Key as _, KeyData, SlotMap};
+use style::context::QuirksMode;
 use style::shared_lock::SharedRwLock;
 
 use crate::Node;
+use crate::web_animations::AnimationRule;
 
 slotmap::new_key_type! {
     /// The internal [`slotmap`] key for node storage. Only used at the
@@ -43,7 +46,10 @@ pub struct NodeTree {
     /// Scroll offset of the viewport (the root element scrolls the viewport,
     /// so its offset lives here rather than on the node).
     viewport_scroll: crate::Point<f64>,
+    viewport_size: taffy::Size<f32>,
     device_scale: f32,
+    quirks_mode: QuirksMode,
+    web_animation_rules: HashMap<NodeId, AnimationRule>,
 }
 
 impl NodeTree {
@@ -53,7 +59,10 @@ impl NodeTree {
             guard,
             geometry_generation: AtomicU64::new(1),
             viewport_scroll: crate::Point::ZERO,
+            viewport_size: taffy::Size::ZERO,
             device_scale: 1.0,
+            quirks_mode: QuirksMode::NoQuirks,
+            web_animation_rules: HashMap::new(),
         }
     }
 
@@ -78,6 +87,28 @@ impl NodeTree {
         }
     }
 
+    pub(crate) fn web_animation_rule(&self, id: NodeId) -> Option<&AnimationRule> {
+        if self.web_animation_rules.is_empty() {
+            return None;
+        }
+        self.web_animation_rules.get(&id)
+    }
+
+    pub(crate) fn has_web_animation_rule(&self, id: NodeId) -> bool {
+        !self.web_animation_rules.is_empty() && self.web_animation_rules.contains_key(&id)
+    }
+
+    pub(crate) fn set_web_animation_rule(&mut self, id: NodeId, rule: Option<AnimationRule>) {
+        match rule {
+            Some(rule) => {
+                self.web_animation_rules.insert(id, rule);
+            }
+            None => {
+                self.web_animation_rules.remove(&id);
+            }
+        }
+    }
+
     pub fn device_scale(&self) -> f32 {
         self.device_scale
     }
@@ -86,8 +117,29 @@ impl NodeTree {
         self.device_scale = scale;
     }
 
+    #[must_use]
+    pub fn quirks_mode(&self) -> QuirksMode {
+        self.quirks_mode
+    }
+
+    pub(crate) fn set_quirks_mode(&mut self, mode: QuirksMode) {
+        self.quirks_mode = mode;
+    }
+
     pub fn viewport_scroll(&self) -> crate::Point<f64> {
         self.viewport_scroll
+    }
+
+    #[must_use]
+    pub fn viewport_size(&self) -> taffy::Size<f32> {
+        self.viewport_size
+    }
+
+    pub(crate) fn set_viewport_size(&mut self, size: taffy::Size<f32>) {
+        if self.viewport_size != size {
+            self.viewport_size = size;
+            self.bump_geometry_generation();
+        }
     }
 
     /// Memoised paint geometry may depend on the viewport scroll, so this
@@ -137,6 +189,9 @@ impl NodeTree {
 
     /// Remove the node with the given id, returning it if it was still live.
     pub(crate) fn remove(&mut self, id: NodeId) -> Option<Node> {
+        if !self.web_animation_rules.is_empty() {
+            self.web_animation_rules.remove(&id);
+        }
         self.map.remove(to_key(id))
     }
 

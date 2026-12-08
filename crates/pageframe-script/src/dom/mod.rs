@@ -6,16 +6,23 @@
 //! node id. Native functions look the document up via the [`DomCtx`] stored as
 //! host-defined data on the Boa [`Context`].
 
+pub(crate) mod animations;
 pub(crate) mod dispatch;
 pub(crate) mod document;
 pub(crate) mod element;
 pub(crate) mod event;
+pub(crate) mod event_fields;
+mod fragment;
 pub(crate) mod hyperlink;
 pub(crate) mod image;
 pub(crate) mod listeners;
 pub(crate) mod mutations;
 pub(crate) mod node;
+mod node_relations;
+pub(crate) mod parser;
+pub(crate) mod range;
 pub(crate) mod selection;
+mod selection_ranges;
 pub(crate) mod style;
 pub(crate) mod stylesheet;
 
@@ -96,8 +103,18 @@ pub(crate) fn node_wrapper(ctx: &DomCtx, node_id: NodeId, context: &mut Context)
         let node_data = doc.get_node(node_id).map(|node| &node.data);
         let proto = match node_data {
             Some(NodeData::Document(_)) => protos.document.clone(),
+            Some(NodeData::Element(_)) if node::is_fragment(&doc, node_id) => {
+                protos.document_fragment.clone()
+            }
+            Some(NodeData::Element(element))
+                if element.name.local == pageframe_dom::local_name!("form")
+                    && element.name.ns == markup5ever::ns!(html) =>
+            {
+                protos.form.clone()
+            }
             Some(NodeData::Element(_) | NodeData::AnonymousBlock(_)) => protos.element.clone(),
-            Some(NodeData::Text(_) | NodeData::Comment { .. }) => protos.character_data.clone(),
+            Some(NodeData::Text(_)) => protos.text.clone(),
+            Some(NodeData::Comment { .. }) => protos.comment.clone(),
             None => protos.node.clone(),
         };
         let is_body = matches!(
@@ -293,6 +310,7 @@ pub(crate) fn define_value(obj: &JsObject, name: &str, value: JsValue, context: 
 pub(crate) fn init_protos(ctx: &DomCtx, context: &mut Context) {
     let node_proto = JsObject::with_object_proto(context.intrinsics());
     node::init_node_proto(&node_proto, context);
+    node_relations::init_node_relations(&node_proto, context);
 
     let element_proto = JsObject::with_object_proto(context.intrinsics());
     element_proto.set_prototype(Some(node_proto.clone()));
@@ -308,9 +326,23 @@ pub(crate) fn init_protos(ctx: &DomCtx, context: &mut Context) {
         context,
     );
 
+    let form_proto = JsObject::with_object_proto(context.intrinsics());
+    form_proto.set_prototype(Some(element_proto.clone()));
+    element::init_form_proto(&form_proto, context);
+
     let character_data_proto = JsObject::with_object_proto(context.intrinsics());
     character_data_proto.set_prototype(Some(node_proto.clone()));
     node::init_character_data_proto(&character_data_proto, context);
+
+    let text_proto = JsObject::with_object_proto(context.intrinsics());
+    text_proto.set_prototype(Some(character_data_proto.clone()));
+
+    let comment_proto = JsObject::with_object_proto(context.intrinsics());
+    comment_proto.set_prototype(Some(character_data_proto.clone()));
+
+    let document_fragment_proto = JsObject::with_object_proto(context.intrinsics());
+    document_fragment_proto.set_prototype(Some(node_proto.clone()));
+    fragment::init_document_fragment_proto(&document_fragment_proto, context);
 
     let document_proto = JsObject::with_object_proto(context.intrinsics());
     document_proto.set_prototype(Some(node_proto.clone()));
@@ -329,6 +361,10 @@ pub(crate) fn init_protos(ctx: &DomCtx, context: &mut Context) {
         node: node_proto,
         element: element_proto,
         character_data: character_data_proto,
+        text: text_proto,
+        comment: comment_proto,
+        document_fragment: document_fragment_proto,
+        form: form_proto,
         document: document_proto,
         event: event_proto,
         style: style_proto,

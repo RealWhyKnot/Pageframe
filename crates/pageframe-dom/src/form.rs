@@ -2,7 +2,7 @@ use markup5ever::{LocalName, local_name};
 use pageframe_traits::node_id::NodeId;
 
 use crate::{
-    BaseDocument, ElementData,
+    BaseDocument, ElementData, Node,
     traversal::{AncestorTraverser, TreeTraverser},
 };
 use core::str::FromStr;
@@ -35,30 +35,19 @@ impl BaseDocument {
     ///
     /// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#reset-the-form-owner>
     pub fn reset_form_owner(&mut self, node_id: NodeId) {
-        let node = &self.nodes[node_id];
-        let Some(element) = node.element_data() else {
-            return;
+        match self.form_owner(node_id) {
+            Some(owner_id) => self.controls_to_form.insert(node_id, owner_id),
+            None => self.controls_to_form.remove(&node_id),
         };
+    }
 
-        // First try explicit form attribute
-        let final_owner_id = element
-            .attr(local_name!("form"))
-            .and_then(|owner| self.get_element_by_id(owner))
-            .filter(|owner_id| {
-                self.get_node(*owner_id)
-                    .is_some_and(|node| node.data.is_element_with_tag_name(&local_name!("form")))
-            })
-            .or_else(|| {
-                AncestorTraverser::new(self, node_id).find(|ancestor_id| {
-                    self.nodes[*ancestor_id]
-                        .data
-                        .is_element_with_tag_name(&local_name!("form"))
-                })
-            });
-
-        if let Some(final_owner_id) = final_owner_id {
-            self.controls_to_form.insert(node_id, final_owner_id);
-        }
+    #[must_use]
+    pub fn form_entries(&self, form_id: NodeId, submitter_id: NodeId) -> Vec<(String, String)> {
+        construct_entry_list(self, form_id, submitter_id)
+            .0
+            .into_iter()
+            .map(|Entry { name, value }| (name, value.as_ref().to_owned()))
+            .collect()
     }
 
     /// Submits a form with the given form node ID and submitter node ID
@@ -183,7 +172,10 @@ fn construct_entry_list(doc: &BaseDocument, form_id: NodeId, submitter_id: NodeI
     let mut entry_list = FormData::new();
 
     // For each element field in controls, in tree order:
-    for control_id in TreeTraverser::new(doc) {
+    let root = AncestorTraverser::new(doc, form_id)
+        .last()
+        .unwrap_or(form_id);
+    for control_id in TreeTraverser::new_with_root(doc, root) {
         let Some(node) = doc.get_node(control_id) else {
             continue;
         };
@@ -192,11 +184,7 @@ fn construct_entry_list(doc: &BaseDocument, form_id: NodeId, submitter_id: NodeI
         };
 
         // Check if the form owner is same as form_id
-        if doc
-            .controls_to_form
-            .get(&control_id)
-            .is_none_or(|owner_id| *owner_id != form_id)
-        {
+        if !doc.is_listed_element(control_id) || doc.form_owner(control_id) != Some(form_id) {
             continue;
         }
 
@@ -328,6 +316,9 @@ fn append_control_entries(
             Some(password) => password.clone(),
             None => text.editor.text().to_string(),
         };
+        create_entry(name, value.as_str().into());
+    } else if element.name.local == local_name!("textarea") {
+        let value = doc.get_node(node_id).map_or_default(Node::text_content);
         create_entry(name, value.as_str().into());
     } else if let Some(value) = element.attr(local_name!("value")) {
         create_entry(name, value.into());

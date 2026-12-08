@@ -19,6 +19,10 @@ pub(crate) struct DomProtos {
     pub node: JsObject,
     pub element: JsObject,
     pub character_data: JsObject,
+    pub text: JsObject,
+    pub comment: JsObject,
+    pub document_fragment: JsObject,
+    pub form: JsObject,
     pub document: JsObject,
     pub event: JsObject,
     pub style: JsObject,
@@ -116,11 +120,13 @@ pub(crate) struct RuntimeState {
     pub lazy: crate::runtime::native_bootstrap::lazy::LazyState,
     pub ipc: crate::runtime::native_bootstrap::ipc::IpcState,
     pub token_list_proto: Option<JsObject>,
+    pub validity_state_proto: Option<JsObject>,
     pub dom_exception_ctor: Option<JsObject>,
     pub event_ctor: Option<JsObject>,
     pub event_target_ctor: Option<JsObject>,
     pub detached_nodes: HashSet<NodeId>,
     pub external_bytes_since_gc: usize,
+    pub released_sheets: crate::dom::stylesheet::ReleasedSheets,
 }
 
 /// Maximum number of errors stored in [`RuntimeState::uncaught_errors`] between

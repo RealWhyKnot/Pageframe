@@ -3,6 +3,8 @@
 use pageframe_dom::CopyStyleGetters;
 use std::cell::Cell;
 
+use boa_gc::GcRefCell;
+
 use boa_engine::{
     Context, Finalize, JsData, JsError, JsNativeError, JsResult, JsValue, Trace, object::JsObject,
 };
@@ -16,15 +18,26 @@ use style::values::computed::TextTransform;
 
 use super::{define_method, dom_ctx, dom_exception, js_str, node_id_of_value};
 
-type Point = (NodeId, usize);
+pub(super) type Point = (NodeId, usize);
 type Range = (NodeId, Option<usize>, usize, usize);
 
 #[derive(Trace, Finalize, JsData)]
-struct Selection {
+pub(super) struct Selection {
     #[unsafe_ignore_trace]
     points: Cell<Option<[Point; 2]>>,
     #[unsafe_ignore_trace]
     rendered_range: Cell<Option<[Range; 2]>>,
+    pub(super) range: GcRefCell<Option<JsObject>>,
+}
+
+impl Selection {
+    pub(super) fn script_points(&self, doc: &BaseDocument) -> Option<[Point; 2]> {
+        if range_endpoints(doc) != self.rendered_range.get() {
+            self.points.set(None);
+            *self.range.borrow_mut() = None;
+        }
+        self.points.get()
+    }
 }
 
 pub(crate) fn get_selection(
@@ -41,6 +54,7 @@ pub(crate) fn get_selection(
         Selection {
             points: Cell::new(None),
             rendered_range: Cell::new(None),
+            range: GcRefCell::new(None),
         },
     );
     define_method(
@@ -60,23 +74,24 @@ pub(crate) fn get_selection(
     define_method(&selection, "toString", 0, to_string, context);
     define_method(&selection, "removeAllRanges", 0, remove_all_ranges, context);
     define_method(&selection, "empty", 0, remove_all_ranges, context);
+    super::selection_ranges::init_selection_ranges(&selection, context);
     ctx.state.borrow_mut().selection = Some(selection.clone());
     Ok(selection.into())
 }
 
-fn not_selection() -> JsError {
+pub(super) fn not_selection() -> JsError {
     JsNativeError::typ()
         .with_message("`this` is not a Selection")
         .into()
 }
 
-fn selection_object(this: &JsValue) -> JsResult<JsObject> {
+pub(super) fn selection_object(this: &JsValue) -> JsResult<JsObject> {
     this.as_object()
         .filter(|object| object.is::<Selection>())
         .ok_or_else(not_selection)
 }
 
-fn set_base_and_extent(
+pub(super) fn set_base_and_extent(
     this: &JsValue,
     args: &[JsValue],
     context: &mut Context,
@@ -133,6 +148,7 @@ fn set_base_and_extent(
         .ok_or_else(not_selection)?;
     data.points.set(Some(points));
     data.rendered_range.set(range_endpoints(&doc));
+    *data.range.borrow_mut() = None;
     Ok(JsValue::undefined())
 }
 
@@ -157,13 +173,18 @@ fn select_all_children(
     set_base_and_extent(this, &[node.clone(), 0.into(), node, length], context)
 }
 
-fn remove_all_ranges(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+pub(super) fn remove_all_ranges(
+    this: &JsValue,
+    _: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
     let object = selection_object(this)?;
     let data = object
         .downcast_ref::<Selection>()
         .ok_or_else(not_selection)?;
     data.points.set(None);
     data.rendered_range.set(None);
+    *data.range.borrow_mut() = None;
     dom_ctx(context)?.doc.borrow_mut().clear_text_selection();
     Ok(JsValue::undefined())
 }
@@ -175,10 +196,7 @@ fn to_string(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<J
         .ok_or_else(not_selection)?;
     let ctx = dom_ctx(context)?;
     let mut doc = ctx.doc.borrow_mut();
-    // A pointer selection replaces a selection previously made by script.
-    if range_endpoints(&doc) != data.rendered_range.get() {
-        data.points.set(None);
-    }
+    data.script_points(&doc);
     doc.resolve(0.0);
     if let Some(points) = data.points.get() {
         apply_points(&mut doc, points);
@@ -224,7 +242,7 @@ fn apply_points(doc: &mut BaseDocument, points: [Point; 2]) {
     }
 }
 
-fn rendered_point(doc: &BaseDocument, point: Point) -> Option<Point> {
+pub(super) fn rendered_point(doc: &BaseDocument, point: Point) -> Option<Point> {
     let node = doc.get_node(point.0)?;
     if !node.flags.is_in_document() {
         return None;

@@ -65,6 +65,8 @@ bitflags! {
         const IS_INLINE_WITH_ONLY_BLOCK_CHILDREN = 0b0000_1000;
         const HOISTS_INLINE_LAYERS = 0b0001_0000;
         const IN_TOP_LAYER = 0b0010_0000;
+        const HAS_INLINE_ON_ATTR = 0b0100_0000;
+        const SKIPPED_CONTENTS = 0b1000_0000;
     }
 }
 
@@ -99,6 +101,12 @@ impl NodeFlags {
         self.contains(Self::HOISTS_INLINE_LAYERS)
     }
 
+    #[must_use]
+    #[inline]
+    pub fn has_inline_on_attr(self) -> bool {
+        self.contains(Self::HAS_INLINE_ON_ATTR)
+    }
+
     #[inline]
     pub fn reset_construction_flags(&mut self) {
         self.remove(Self::IS_INLINE_ROOT);
@@ -126,6 +134,7 @@ pub struct Node {
     /// Written by the style traversal from the node's new primary style, so that layout
     /// passes can test it without reading styles.
     pub out_of_flow: AtomicBool,
+    sticky: AtomicBool,
     pub(crate) sibling_index: AtomicU32,
 
     /// Node type (Element, `TextNode`, etc) specific data.
@@ -640,6 +649,13 @@ impl Node {
 
 impl Node {
     pub(crate) fn new(tree: *mut crate::NodeTree, id: NodeId, data: NodeData) -> Self {
+        let has_inline_on_attr = match &data {
+            NodeData::Element(element) | NodeData::AnonymousBlock(element) => element
+                .attrs()
+                .iter()
+                .any(|attr| super::is_inline_handler_attr(&attr.name.local)),
+            _ => false,
+        };
         Self {
             tree,
 
@@ -648,8 +664,13 @@ impl Node {
             children: ThinVec::new(),
             layout_parent: Cell::new(None),
 
-            flags: NodeFlags::empty(),
+            flags: if has_inline_on_attr {
+                NodeFlags::HAS_INLINE_ON_ATTR
+            } else {
+                NodeFlags::empty()
+            },
             out_of_flow: AtomicBool::new(false),
+            sticky: AtomicBool::new(false),
             sibling_index: AtomicU32::new(u32::MAX),
             data,
         }
@@ -1566,9 +1587,18 @@ impl Node {
 
     /// Record in [`Node::out_of_flow`] whether `style` (the node's new primary style)
     /// makes its box out of flow.
-    pub(crate) fn record_out_of_flow(&self, style: &ComputedValues) {
+    pub(crate) fn record_positioning(&self, style: &ComputedValues) {
         self.out_of_flow
             .store(style_is_out_of_flow(style), Ordering::Relaxed);
+        self.sticky.store(
+            style.get_box().position == Position::Sticky,
+            Ordering::Relaxed,
+        );
+    }
+
+    #[inline]
+    pub(crate) fn may_be_sticky(&self) -> bool {
+        self.sticky.load(Ordering::Relaxed)
     }
 
     pub fn text_content(&self) -> String {
@@ -1805,27 +1835,16 @@ impl Node {
         probe: super::hit_probe::HitProbe,
         control: &mut Option<crate::node::OverflowControl>,
     ) -> Option<(HitResult, HitPhase)> {
-        use style::computed_values::pointer_events::T as PointerEvents;
-        use style::computed_values::visibility::T as Visibility;
-
-        // Don't hit on visbility:hidden elements
-        if let Some(style) = self.primary_styles()
-            && matches!(
-                style.clone_visibility(),
-                Visibility::Hidden | Visibility::Collapse
-            )
-        {
+        let style = self.hit_style();
+        if style.contains(super::hit_style::HitStyle::HIDDEN) {
             return None;
         }
+        let pointer_events_none = style.contains(super::hit_style::HitStyle::POINTER_EVENTS_NONE);
+        let is_rtl = style.contains(super::hit_style::HitStyle::RTL);
 
-        // pointer-events:none makes this element transparent to hits, but its
-        // descendants are still tested (one may restore pointer-events:auto).
-        let pointer_events_none = self
-            .primary_styles()
-            .is_some_and(|style| style.clone_pointer_events() == PointerEvents::None);
-
-        let mut local_x = x_pos - self.final_layout().location.x;
-        let mut local_y = y_pos - self.final_layout().location.y;
+        let origin = self.hit_origin(style);
+        let mut local_x = x_pos - origin.x;
+        let mut local_y = y_pos - origin.y;
 
         let scale = probe.scale;
         let mut probe = probe;
@@ -1833,9 +1852,7 @@ impl Node {
             (local_x, local_y, probe) = probe.through(transform.inverse(), local_x, local_y);
         }
 
-        if self.clip_path().is_some_and(|clip| {
-            !clip.contains(kurbo::Point::new(f64::from(local_x), f64::from(local_y)))
-        }) {
+        if self.hit_clip_path_excludes(style, local_x, local_y) {
             return None;
         }
 
@@ -1848,7 +1865,7 @@ impl Node {
         local_y += scroll_y;
 
         let span = probe.span(local_x, local_y);
-        let bounds = self.hit_bounds_check(span, scroll_x, scroll_y, scale);
+        let bounds = self.hit_bounds_check(span, (scroll_x, scroll_y), scale, is_rtl);
         if !bounds.matches_any {
             return None;
         }
@@ -2006,26 +2023,73 @@ impl Node {
     fn hit_bounds_check(
         &self,
         span: taffy::Rect<f32>,
-        scroll_x: f32,
-        scroll_y: f32,
+        (scroll_x, scroll_y): (f32, f32),
         scale: f64,
+        is_rtl: bool,
     ) -> HitBounds {
+        let matches_self = self.hit_matches_self(span, (scroll_x, scroll_y));
+
+        let matches_hoisted_content = match self.stacking_context() {
+            Some(sc) => {
+                let bbox = sc.hoisted_content_bbox(self.tree(), self.id, scale);
+                span.right >= bbox.left
+                    && span.left <= bbox.right
+                    && span.bottom >= bbox.top
+                    && span.top <= bbox.bottom
+            }
+            None => false,
+        };
+
+        HitBounds {
+            matches_self,
+            matches_hoisted_content,
+            matches_any: matches_self
+                || matches_hoisted_content
+                || self.hit_matches_content(span, is_rtl)
+                || self.hit_matches_overflow(span, scale),
+        }
+    }
+
+    fn hit_matches_self(&self, span: taffy::Rect<f32>, (scroll_x, scroll_y): (f32, f32)) -> bool {
         let unsnapped = self.layout_data().unsnapped;
         let (left, top) = (unsnapped.offset.x + scroll_x, unsnapped.offset.y + scroll_y);
-        let matches_self = unsnapped.size.width > 0.0
+        unsnapped.size.width > 0.0
             && unsnapped.size.height > 0.0
             && !(span.right <= left
                 || span.left >= unsnapped.size.width + left
                 || span.bottom <= top
-                || span.top >= unsnapped.size.height + top);
+                || span.top >= unsnapped.size.height + top)
+    }
 
+    fn hit_leaf_misses(&self, x_pos: f32, y_pos: f32, probe: super::hit_probe::HitProbe) -> bool {
+        if self.may_be_sticky()
+            || self.transform().is_some()
+            || self.flags.is_inline_root()
+            || self
+                .stacking_context()
+                .is_some_and(|sc| !sc.children.is_empty())
+            || self
+                .paint_children()
+                .is_some_and(|children| !children.is_empty())
+        {
+            return false;
+        }
+        let location = self.final_layout().location;
+        let scroll = self.scroll_offset();
+        let scroll = (
+            num_traits::ToPrimitive::to_f32(&scroll.x).unwrap_or(0.0),
+            num_traits::ToPrimitive::to_f32(&scroll.y).unwrap_or(0.0),
+        );
+        let span = probe.span(x_pos - location.x + scroll.0, y_pos - location.y + scroll.1);
+        !(self.hit_matches_self(span, scroll)
+            || self.hit_matches_content(span, false)
+            || self.hit_matches_content(span, true)
+            || self.hit_matches_overflow(span, probe.scale))
+    }
+
+    fn hit_matches_content(&self, span: taffy::Rect<f32>, is_rtl: bool) -> bool {
         let layout = self.final_layout();
         let overflow_rect = layout.scrollable_overflow_rect;
-        // Not `layout_style()`: hit testing also reaches elements that have no computed styles
-        // yet (a pointer event before the first resolve). Those count as left-to-right.
-        let is_rtl = self.primary_styles().is_some_and(|style| {
-            style.clone_direction() == style::computed_values::direction::T::Rtl
-        });
         let (gutter_left, gutter_top) = (is_rtl, false);
         #[cfg(feature = "writing-mode")]
         let (gutter_left, gutter_top) = {
@@ -2048,41 +2112,21 @@ impl Node {
             } else {
                 0.0
             };
-        let matches_content = !(span.right < overflow_rect.left() + client_x
+        !(span.right < overflow_rect.left() + client_x
             || span.left > overflow_rect.right() + client_x
             || span.bottom < overflow_rect.top() + client_y
-            || span.top > overflow_rect.bottom() + client_y);
+            || span.top > overflow_rect.bottom() + client_y)
+    }
 
-        let matches_hoisted_content = match self.stacking_context() {
-            Some(sc) => {
-                // Both the point (after the scroll adjustment above) and the
-                // bbox are in this node's unscrolled content coordinates.
-                let bbox = sc.hoisted_content_bbox(self.tree(), self.id, scale);
-                span.right >= bbox.left
-                    && span.left <= bbox.right
-                    && span.bottom >= bbox.top
-                    && span.top <= bbox.bottom
-            }
-            None => false,
-        };
-
+    fn hit_matches_overflow(&self, span: taffy::Rect<f32>, scale: f64) -> bool {
         // `scrollable_overflow` is stored in device (scaled) pixels, whereas the
         // coordinates here are in CSS pixels, so unscale it before comparing.
         let overflow = *self.scrollable_overflow();
         let unscaled = |edge: f64| num_traits::ToPrimitive::to_f32(&(edge / scale)).unwrap_or(0.0);
-        let matches_overflow = span.right >= unscaled(overflow.x0)
+        span.right >= unscaled(overflow.x0)
             && span.left <= unscaled(overflow.x1)
             && span.bottom >= unscaled(overflow.y0)
-            && span.top <= unscaled(overflow.y1);
-
-        HitBounds {
-            matches_self,
-            matches_hoisted_content,
-            matches_any: matches_self
-                || matches_content
-                || matches_hoisted_content
-                || matches_overflow,
-        }
+            && span.top <= unscaled(overflow.y1)
     }
 
     fn hit_hoisted_children<'a>(
@@ -2099,6 +2143,9 @@ impl Node {
             let child_origin = hoisted_child.position(self.tree(), self.id);
             let child_x = pos.x - child_origin.x;
             let child_y = pos.y - child_origin.y;
+            if child.hit_leaf_misses(child_x, child_y, probe) {
+                continue;
+            }
             if hoisted_child.is_clipped_at(self.tree(), self.id, probe.span(child_x, child_y)) {
                 continue;
             }
@@ -2126,7 +2173,9 @@ impl Node {
             if is_inline_root && child.is_float_under_text() {
                 continue;
             }
-            let is_reached = if child.is_hit_layer() {
+            let is_reached = if reaches_layers == reaches_flow {
+                reaches_flow
+            } else if child.is_hit_layer() {
                 reaches_layers
             } else {
                 reaches_flow
@@ -2265,6 +2314,9 @@ impl Node {
             child_x -= offset.x;
             child_y -= offset.y;
         }
+        if child.hit_leaf_misses(child_x, child_y, probe) {
+            return None;
+        }
         child.hit_phased(child_x, child_y, probe, control)
     }
 
@@ -2280,8 +2332,9 @@ impl Node {
             .lifted_paint_offset(self.id)
             .unwrap_or(taffy::Point::ZERO);
         let layout = root.final_layout();
-        let local_x = x_pos - offset.x - layout.location.x;
-        let local_y = y_pos - offset.y - layout.location.y;
+        let origin = layout.location + root.sticky_offset();
+        let local_x = x_pos - offset.x - origin.x;
+        let local_y = y_pos - offset.y - origin.y;
         let hit = root.inline_hit(
             local_x,
             local_y,
@@ -2643,7 +2696,7 @@ impl Node {
         mut scroller: ScrollerBox,
     ) -> crate::util::Point<f32> {
         let location = self.final_layout().location;
-        let point = ScrollOffsets::Applied.apply(point, self) + location;
+        let point = ScrollOffsets::Applied.apply(point, self) + location + self.sticky_offset();
         scroller.leave(self, location, self.final_layout().size);
         let Some(parent) = self.containing_block().map(|id| self.with(id)) else {
             return crate::util::Point {
@@ -2881,8 +2934,9 @@ impl Node {
 
         loop {
             let layout = current.final_layout();
-            offset_x += layout.location.x;
-            offset_y += layout.location.y;
+            let sticky = current.sticky_offset();
+            offset_x += layout.location.x + sticky.x;
+            offset_y += layout.location.y + sticky.y;
 
             let Some(parent_id) = current.containing_block() else {
                 break;

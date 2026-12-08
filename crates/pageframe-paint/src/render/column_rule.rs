@@ -1,7 +1,6 @@
 use kurbo::{Insets, Rect};
 use pageframe_dom::{ColumnLayout, CopyStyleGetters as _};
 use pageframe_render::PaintScene;
-use style::servo_arc::Arc;
 use style::values::computed::BorderStyle;
 
 use crate::color::ToColorColor as _;
@@ -67,7 +66,7 @@ impl ElementCx<'_, '_> {
             .on_pixels(pixel_phase(self.transform));
             let rule = ElementCx {
                 frame,
-                style: Arc::clone(&self.style),
+                style: self.style.shared(),
                 ..*self
             };
             rule.draw_sides(scene, sides, [color; 4], false);

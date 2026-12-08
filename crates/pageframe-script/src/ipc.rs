@@ -75,7 +75,6 @@ pub(crate) fn dispatch_document_event(runtime: &mut ScriptRuntime, name: &str) {
             cancelable: false,
             composed: false,
         },
-        &mut runtime.context,
     );
     if let Err(error) = node_dispatch_event(&doc_value, &[event.into()], &mut runtime.context) {
         report_js_error(
@@ -89,12 +88,7 @@ pub(crate) fn dispatch_document_event(runtime: &mut ScriptRuntime, name: &str) {
 }
 
 pub(crate) fn dispatch_window_event(runtime: &mut ScriptRuntime, name: &str) {
-    let event = construct_event_object(
-        &runtime.ctx,
-        name,
-        EventFlags::default(),
-        &mut runtime.context,
-    );
+    let event = construct_event_object(&runtime.ctx, name, EventFlags::default());
     if let Err(error) =
         window_dispatch_event(&JsValue::undefined(), &[event.into()], &mut runtime.context)
     {

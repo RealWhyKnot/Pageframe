@@ -8,10 +8,12 @@
 
 use kurbo::{Insets, Vec2};
 
+mod box_path;
 mod corner;
 mod css_box;
 mod non_uniform_radii;
 
+pub(crate) use box_path::BoxPath;
 pub(crate) use corner::flatten_quarter_arcs;
 pub(crate) use css_box::CssBox;
 pub(crate) use non_uniform_radii::NonUniformRoundedRectRadii;

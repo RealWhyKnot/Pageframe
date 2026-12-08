@@ -132,12 +132,7 @@ impl LayoutPassState<'_> {
         let style = self.nodes[node].primary_styles()?;
         let font_size = style.slow_clone_font_size().used_size().px();
         let scale = self.viewport.scale();
-        let metrics = crate::font_metrics::form_control_metrics(
-            &mut *self.font_ctx.lock().ok()?,
-            style.get_font(),
-            font_size,
-            scale,
-        )?;
+        let metrics = self.cached_form_control_metrics(style.get_font(), font_size, scale)?;
         let vertical = style.writing_mode.is_vertical();
         Some(em_ascent(metrics.ascent, metrics.descent, font_size * scale, vertical) / scale)
     }
@@ -208,12 +203,7 @@ impl LayoutPassState<'_> {
         let style = self.nodes[node].primary_styles()?;
         let font_size = style.slow_clone_font_size().used_size().px();
         let scale = self.viewport.scale();
-        let metrics = crate::font_metrics::form_control_metrics(
-            &mut *self.font_ctx.lock().ok()?,
-            style.get_font(),
-            font_size,
-            scale,
-        )?;
+        let metrics = self.cached_form_control_metrics(style.get_font(), font_size, scale)?;
         Some((
             metrics.ascent.round() / scale,
             metrics.descent.round() / scale,

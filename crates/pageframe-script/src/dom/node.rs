@@ -105,7 +105,11 @@ fn node_name(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<J
         // Fragments' special `#document-fragment` name is not uppercased
         Some(NodeData::Element(data)) if is_fragment(&doc, node_id) => data.name.local.to_string(),
         Some(NodeData::Element(data) | NodeData::AnonymousBlock(data)) => {
-            data.name.local.to_uppercase()
+            if data.name.ns == pageframe_dom::ns!(html) {
+                str::to_ascii_uppercase(&data.name.local)
+            } else {
+                data.name.local.to_string()
+            }
         }
         Some(NodeData::Text(_)) => "#text".to_string(),
         Some(NodeData::Comment { .. }) => "#comment".to_string(),

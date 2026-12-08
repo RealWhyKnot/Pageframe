@@ -231,8 +231,12 @@ impl StyleSheets {
                 .find(|rule| &rule.path == path)
                 .expect("validated rule path must exist in new_rules");
             let css = &new_text[rule.style.0..rule.style.1];
-            doc.stylesheet_rule_style_set_css_text(owner, path, css)
-                .map_err(|_err| "Could not edit rule")?;
+            doc.stylesheet_rule_style_set_css_text(
+                pageframe_dom::StylesheetKey::Node(owner),
+                path,
+                css,
+            )
+            .map_err(|_err| "Could not edit rule")?;
         }
 
         let result = edited
@@ -296,8 +300,12 @@ impl StyleSheets {
 
         let new_rule = &new_rules[index];
         let (start, end) = new_rule.selector_list().ok_or("Invalid selector")?;
-        doc.stylesheet_rule_set_selector_text(owner, &new_rule.path, &new_text[start..end])
-            .map_err(|_err| "Could not set selector")?;
+        doc.stylesheet_rule_set_selector_text(
+            pageframe_dom::StylesheetKey::Node(owner),
+            &new_rule.path,
+            &new_text[start..end],
+        )
+        .map_err(|_err| "Could not set selector")?;
         if live_selector_text(doc, owner, &new_rule.path).as_deref()
             != Some(new_rule.selector_text.as_str())
         {
@@ -370,8 +378,13 @@ impl StyleSheets {
             return Err("Invalid rule");
         }
 
-        doc.stylesheet_insert_rule(owner, parent, rule_text, new_index)
-            .map_err(|_err| "Could not add rule")?;
+        doc.stylesheet_insert_rule(
+            pageframe_dom::StylesheetKey::Node(owner),
+            parent,
+            rule_text,
+            new_index,
+        )
+        .map_err(|_err| "Could not add rule")?;
         if live_selector_text(doc, owner, new_path).as_deref()
             != Some(new_rules[index].selector_text.as_str())
         {
@@ -448,7 +461,7 @@ fn header_json(doc: &BaseDocument, doc_id: usize, entry: &SheetEntry) -> JsonVal
         "origin": "regular",
         "title": "",
         "ownerNode": crate::session::cdp_node_id(entry.owner),
-        "disabled": doc.stylesheet_disabled(entry.owner),
+        "disabled": doc.stylesheet_disabled(pageframe_dom::StylesheetKey::Node(entry.owner)),
         "hasSourceURL": false,
         "isInline": is_inline,
         "isMutable": false,

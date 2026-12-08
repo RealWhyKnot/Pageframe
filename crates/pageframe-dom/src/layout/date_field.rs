@@ -402,12 +402,7 @@ fn line_metrics(
     styles: &style::properties::ComputedValues,
 ) -> Option<(f32, f32)> {
     let scale = doc.viewport.scale();
-    let metrics = crate::font_metrics::form_control_metrics(
-        &mut *doc.font_ctx.lock().ok()?,
-        font_styles,
-        font_size,
-        scale,
-    )?;
+    let metrics = doc.cached_form_control_metrics(font_styles, font_size, scale)?;
     let ascent = metrics.ascent / scale;
     let descent = metrics.descent / scale;
     let line_height = match styles.clone_line_height() {

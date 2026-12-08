@@ -7,6 +7,7 @@ use debug_timer::debug_timer;
 use kurbo::{Affine, Rect};
 use parley::LayoutContext;
 use selectors::Element as _;
+use smallvec::SmallVec;
 use style::dom::TDocument;
 use style::invalidation::element::restyle_hints::RestyleHint;
 
@@ -123,6 +124,7 @@ impl BaseDocument {
             || !self.pending_device_changes.is_empty()
             || self.has_active_animations
             || !self.animations.sets.read().is_empty()
+            || self.web_animations_need_restyle()
             || self.stylist.stylesheets_have_changed()
             || !self.snapshots.is_empty()
             || !self.deferred_construction_nodes.is_empty()
@@ -226,6 +228,25 @@ impl BaseDocument {
         }
     }
 
+    fn expire_scrollbar_activity(&mut self) {
+        use crate::node::scrollbar::{FADE_DELAY, FADE_DURATION};
+
+        if self.scrollbar_activity.is_empty() {
+            return;
+        }
+        let mut expired: SmallVec<[NodeId; 4]> = SmallVec::new();
+        self.scrollbar_activity.retain(|&node_id, last| {
+            let active = last.elapsed() < FADE_DELAY + FADE_DURATION;
+            if !active {
+                expired.push(node_id);
+            }
+            active
+        });
+        for node_id in expired {
+            self.invalidate_paint_epochs_for_node(node_id);
+        }
+    }
+
     /// Restyle the tree and then relayout it
     pub fn resolve(&mut self, current_time_for_animations: f64) {
         if TDocument::as_node(&self.root_node())
@@ -245,16 +266,7 @@ impl BaseDocument {
         }
 
         self.resolve_scroll_animation();
-
-        if !self.scrollbar_activity.is_empty() {
-            use crate::node::scrollbar::{FADE_DELAY, FADE_DURATION};
-            let before_len = self.scrollbar_activity.len();
-            self.scrollbar_activity
-                .retain(|_, last| last.elapsed() < FADE_DELAY + FADE_DURATION);
-            if self.scrollbar_activity.len() != before_len {
-                self.bump_global_paint_epoch();
-            }
-        }
+        self.expire_scrollbar_activity();
 
         self.canvas_dirty = false;
 

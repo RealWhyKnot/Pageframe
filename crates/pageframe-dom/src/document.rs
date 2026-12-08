@@ -1,5 +1,6 @@
 use crate::NodeTree;
 use crate::events::{DragMode, handle_dom_event};
+use crate::font_metrics_cache::FontMetricsCache;
 use crate::layout::construct::ConstructionTask;
 use crate::layout::damage::{ALL_DAMAGE, ONLY_RELAYOUT};
 use crate::mutator::ViewportMut;
@@ -14,6 +15,7 @@ use crate::stylo_device::{DeviceChanges, initial_font, make_device};
 use crate::stylo_to_cursor_icon::stylo_to_cursor_icon;
 use crate::traversal::TreeTraverser;
 use crate::url::DocumentUrl;
+use crate::url_target::UrlTarget;
 use crate::util::ImageType;
 use crate::{
     DEFAULT_CSS, DocumentConfig, DocumentMutator, DummyHtmlParserProvider, ElementData,
@@ -344,6 +346,7 @@ pub struct BaseDocument {
     /// The Stylo engine
     pub(crate) stylist: Stylist,
     pub(crate) animations: DocumentAnimationSet,
+    pub(crate) web_animations: crate::web_animations::WebAnimationSet,
     /// Stylo shared lock
     pub(crate) guard: SharedRwLock,
     /// Stylo invalidation map. We insert into this map prior to mutating nodes.
@@ -352,6 +355,7 @@ pub struct BaseDocument {
     // Parley contexts
     /// A Parley font context
     pub(crate) font_ctx: Arc<Mutex<parley::FontContext>>,
+    pub(crate) font_metrics_cache: Arc<FontMetricsCache>,
     #[cfg(feature = "parallel-construct")]
     /// Thread-and-document-local copies to the font context
     pub(crate) thread_font_contexts: ThreadLocal<RefCell<Box<FontContext>>>,
@@ -372,6 +376,7 @@ pub struct BaseDocument {
     pub(crate) last_client_pointer_position: Option<taffy::Point<f32>>,
     /// The node which is currently focussed (if any)
     pub(crate) focus_node_id: Option<NodeId>,
+    pub(crate) url_target: UrlTarget,
     pub(crate) top_layer: Vec<NodeId>,
     pub(crate) backdrop_styles: HashMap<NodeId, ServoArc<ComputedValues>>,
     pub(crate) modal_openers: HashMap<NodeId, NodeId>,
@@ -423,8 +428,10 @@ pub struct BaseDocument {
     /// added, replaced or removed), so that CSSOM wrappers can detect that
     /// their cached rule data is stale.
     pub(crate) stylesheet_generation: u64,
+    pub(crate) constructed_sheets: crate::constructed_sheets::ConstructedSheets,
     /// Map from form control node ID's to their associated forms node ID's
     pub(crate) controls_to_form: HashMap<NodeId, NodeId>,
+    pub(crate) form_validation: crate::form_validation::FormValidationState,
     /// Nodes that contain sub documents
     pub(crate) sub_document_nodes: HashSet<NodeId>,
     /// Load state (abort controller and in-flight request id) for each
@@ -600,47 +607,89 @@ fn resolve_providers(config: &mut DocumentConfig) -> ResolvedProviders {
     }
 }
 
+struct DocumentCoreInit {
+    id: usize,
+    font_ctx: Arc<Mutex<FontContext>>,
+    viewport: Viewport,
+    media_type: MediaType,
+    font_metrics_cache: Arc<FontMetricsCache>,
+    stylist: Stylist,
+    guard: SharedRwLock,
+    nodes: Box<NodeTree>,
+    providers: ResolvedProviders,
+    tx: Sender<DocumentEvent>,
+    rx: Receiver<DocumentEvent>,
+}
+
+fn init_document_core(config: &mut DocumentConfig) -> DocumentCoreInit {
+    init_stylo_prefs();
+    let id = NEXT_DOCUMENT_ID.fetch_add(1, Ordering::SeqCst);
+    let font_ctx = resolve_font_context(config.font_ctx.take());
+    let viewport = config.viewport.take().unwrap_or_default();
+    let media_type = config.media_type.take().unwrap_or_else(MediaType::screen);
+    let font_metrics_cache = Arc::new(FontMetricsCache::default());
+    let device = make_device(
+        &viewport,
+        media_type.clone(),
+        Arc::clone(&font_ctx),
+        Arc::clone(&font_metrics_cache),
+    );
+    let stylist = Stylist::new(device, QuirksMode::NoQuirks);
+    let guard = SharedRwLock::new();
+    let mut nodes = Box::new(NodeTree::new(guard.clone()));
+    nodes.set_device_scale(viewport.scale());
+    nodes.set_viewport_size(viewport_css_size(&viewport));
+    let providers = resolve_providers(config);
+    let (tx, rx) = channel();
+    DocumentCoreInit {
+        id,
+        font_ctx,
+        viewport,
+        media_type,
+        font_metrics_cache,
+        stylist,
+        guard,
+        nodes,
+        providers,
+        tx,
+        rx,
+    }
+}
+
 impl BaseDocument {
     /// Create a new (empty) [`BaseDocument`] with the specified configuration
+    #[must_use]
     pub fn new(mut config: DocumentConfig) -> Self {
-        init_stylo_prefs();
-
-        let id = NEXT_DOCUMENT_ID.fetch_add(1, Ordering::SeqCst);
-        let font_ctx = resolve_font_context(config.font_ctx.take());
-        let viewport = config.viewport.take().unwrap_or_default();
-        let media_type = config.media_type.take().unwrap_or_else(MediaType::screen);
-        let device = make_device(&viewport, media_type.clone(), Arc::clone(&font_ctx));
-        let stylist = Stylist::new(device, QuirksMode::NoQuirks);
-        let guard = SharedRwLock::new();
-        let mut nodes = Box::new(NodeTree::new(guard.clone()));
-        nodes.set_device_scale(viewport.scale());
-        let providers = resolve_providers(&mut config);
-        let (tx, rx) = channel();
+        let core = init_document_core(&mut config);
+        let url_target = UrlTarget::from_fragment(core.providers.base_url.fragment());
 
         let mut doc = Self {
             in_quirks_mode: false,
-            id,
-            tx,
-            rx: Some(rx),
-            guard,
-            nodes,
+            id: core.id,
+            tx: core.tx,
+            rx: Some(core.rx),
+            guard: core.guard,
+            nodes: core.nodes,
             root_node_id: NodeId::default(),
-            stylist,
+            stylist: core.stylist,
             animations: DocumentAnimationSet::default(),
+            web_animations: crate::web_animations::WebAnimationSet::default(),
             snapshots: SnapshotMap::new(),
             nodes_to_id: HashMap::new(),
             generated_content: HashMap::new(),
-            viewport,
-            media_type,
+            viewport: core.viewport,
+            media_type: core.media_type,
             pending_device_changes: DeviceChanges::empty(),
             style_threading: config.style_threading,
             incremental_layout: config.incremental.unwrap_or(true),
             subdocument_depth: config.subdocument_depth,
             devtool_settings: DevtoolSettings::default(),
-            url: providers.base_url,
+            url: core.providers.base_url,
             nodes_to_stylesheet: BTreeMap::new(),
             stylesheet_generation: 0,
-            font_ctx,
+            constructed_sheets: crate::constructed_sheets::ConstructedSheets::default(),
+            font_ctx: core.font_ctx,
+            font_metrics_cache: core.font_metrics_cache,
             #[cfg(feature = "parallel-construct")]
             thread_font_contexts: ThreadLocal::new(),
             layout_ctx: parley::LayoutContext::new(),
@@ -676,12 +725,13 @@ impl BaseDocument {
             pending_placeholder_hosts: Vec::new(),
             pending_critical_resources: HashSet::new(),
             page_hidden: false,
-            local_files: providers.local_files,
+            local_files: core.providers.local_files,
             controls_to_form: HashMap::new(),
-            net_provider: providers.net,
-            navigation_provider: providers.navigation,
-            shell_provider: providers.shell,
-            html_parser_provider: providers.html_parser,
+            form_validation: crate::form_validation::FormValidationState::default(),
+            net_provider: core.providers.net,
+            navigation_provider: core.providers.navigation,
+            shell_provider: core.providers.shell,
+            html_parser_provider: core.providers.html_parser,
             abort_signal: config.abort_signal,
             #[cfg(feature = "devtools")]
             devtools_provider: config.devtools_provider,
@@ -701,6 +751,7 @@ impl BaseDocument {
             paint_epoch_counter: 1,
             global_paint_epoch: 1,
             retained_scene_cache: RefCell::new(None),
+            url_target,
         };
 
         doc.init_root_node(config.ua_stylesheets);
@@ -787,6 +838,8 @@ impl BaseDocument {
     /// Set base url for resolving linked resources (stylesheets, images, fonts, etc)
     pub fn set_base_url(&mut self, url: &str) {
         self.url = DocumentUrl::from(Url::parse(url).expect("base URL must be valid"));
+        let fragment = self.url.fragment().unwrap_or_default().to_owned();
+        self.set_target_fragment(&fragment);
         self.local_files
             .store(may_read_local_files(&self.url), Ordering::Release);
         self.clear_retained_scene_cache();
@@ -940,23 +993,9 @@ impl BaseDocument {
         checked
     }
 
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "preserving public BaseDocument::toggle_radio signature"
-    )]
-    pub fn toggle_radio(&mut self, radio_set_name: String, target_radio_id: NodeId) {
-        let radio_ids: Vec<NodeId> = self
-            .nodes
-            .iter()
-            .filter_map(|(node_id, node)| {
-                let el = node.data.downcast_element()?;
-                (el.attr(local_name!("name")) == Some(&radio_set_name)
-                    && el.checkbox_input_checked().is_some())
-                .then_some(node_id)
-            })
-            .collect();
-
-        for node_id in radio_ids {
+    pub fn toggle_radio(&mut self, target_radio_id: NodeId) {
+        let group = self.radio_group(target_radio_id);
+        for &node_id in &group {
             let checked = node_id == target_radio_id;
             self.snapshot_node_and(node_id, ElementState::CHECKED, |node| {
                 if let Some(el) = node.element_data_mut() {
@@ -965,6 +1004,9 @@ impl BaseDocument {
                 node.mark_ancestors_dirty();
             });
             self.invalidate_paint_epochs_for_node(node_id);
+        }
+        for member_id in group {
+            self.flush_form_state(member_id);
         }
     }
 
@@ -1129,6 +1171,7 @@ impl BaseDocument {
     /// (hover/active/focus/mousedown/selection/drag/scrollbar) that references
     /// it so that stale `NodeIds` are never dereferenced after the slot is freed.
     pub(crate) fn remove_node_from_tree(&mut self, node_id: NodeId) -> Option<Node> {
+        self.form_validation.forget(node_id);
         self.clear_interaction_state_for_removed_node(node_id);
         #[cfg(feature = "custom-widget")]
         if self.custom_widget_nodes.remove(&node_id) {
@@ -1218,8 +1261,10 @@ impl BaseDocument {
                 }
             }
             self.focus_node_id = None;
-            self.select_popup = None;
-            self.bump_global_paint_epoch();
+            if self.select_popup.take().is_some() {
+                self.bump_global_paint_epoch();
+            }
+            self.invalidate_paint_epochs_for_node(node_id);
         }
         if self.mousedown_node_id == Some(node_id) {
             self.mousedown_node_id = None;
@@ -1230,16 +1275,17 @@ impl BaseDocument {
             self.text_selection.clear();
             self.bump_global_paint_epoch();
         }
+        let mut overflow_control_changed = false;
         if self
             .hovered_scrollbar
             .is_some_and(|scrollbar| scrollbar.node_id == node_id)
         {
             self.hovered_scrollbar = None;
-            self.bump_global_paint_epoch();
+            overflow_control_changed = true;
         }
         if self.hovered_resizer == Some(node_id) {
             self.hovered_resizer = None;
-            self.bump_global_paint_epoch();
+            overflow_control_changed = true;
         }
         let drag_references_node = match &self.drag_mode {
             DragMode::Panning(state) => state.target == node_id,
@@ -1250,10 +1296,13 @@ impl BaseDocument {
         };
         if drag_references_node {
             self.drag_mode = DragMode::None;
-            self.bump_global_paint_epoch();
+            overflow_control_changed = true;
         }
         if self.scrollbar_activity.remove(&node_id).is_some() {
-            self.bump_global_paint_epoch();
+            overflow_control_changed = true;
+        }
+        if overflow_control_changed {
+            self.invalidate_paint_epochs_for_node(node_id);
         }
     }
 
@@ -1431,7 +1480,15 @@ impl BaseDocument {
         self.add_stylesheet_for_node(sheet, target_id);
     }
 
-    pub fn set_quirks_mode(&mut self, quirks: bool) {
+    #[must_use]
+    pub fn quirks_mode(&self) -> QuirksMode {
+        self.nodes.quirks_mode()
+    }
+
+    pub fn set_compat_mode(&mut self, mode: QuirksMode) {
+        let quirks = mode == QuirksMode::Quirks;
+        self.nodes.set_quirks_mode(mode);
+        self.stylist.set_quirks_mode(mode);
         self.in_quirks_mode = quirks;
         self.resolve_dirty = true;
         let sheet = UserAgentStylesheet::quirks_sheet();
@@ -1556,14 +1613,12 @@ impl BaseDocument {
             .nodes_to_stylesheet
             .range((Bound::Excluded(node_id), Bound::Unbounded))
             .next()
-            .map(|(_, sheet)| sheet);
+            .map(|(_, sheet)| sheet.clone())
+            .or_else(|| self.constructed_sheets.first_in_stylist());
 
         if let Some(insertion_point) = insertion_point {
-            self.stylist.insert_stylesheet_before(
-                stylesheet,
-                insertion_point.clone(),
-                &self.guard.read(),
-            );
+            self.stylist
+                .insert_stylesheet_before(stylesheet, insertion_point, &self.guard.read());
         } else {
             self.stylist
                 .append_stylesheet(stylesheet, &self.guard.read());
@@ -1744,6 +1799,7 @@ impl BaseDocument {
                 .collection
                 .register_fonts(font, Some(info_override));
         }
+        self.font_metrics_cache.bump_generation();
         drop(global_font_ctx);
 
         // TODO: see if we can only invalidate if resolved fonts may have changed
@@ -1977,7 +2033,10 @@ impl BaseDocument {
             return None;
         }
 
-        let Some(hit) = self.hit_with_control(pos_x, pos_y).0 else {
+        let scroll = self.viewport_scroll();
+        let doc_x = pos_x + scroll.x.to_f32().unwrap_or(0.0);
+        let doc_y = pos_y + scroll.y.to_f32().unwrap_or(0.0);
+        let Some(hit) = self.hit_with_control(doc_x, doc_y).0 else {
             // The point is within the viewport but over no box: the root element
             // (which covers the viewport in an HTML document) is the hit target
             return self.try_root_element().map(|root| root.id);
@@ -2075,8 +2134,10 @@ impl BaseDocument {
                 });
             }
             self.focus_node_id = None;
-            self.select_popup = None;
-            self.bump_global_paint_epoch();
+            if self.select_popup.take().is_some() {
+                self.bump_global_paint_epoch();
+            }
+            self.invalidate_paint_epochs_for_node(id);
             self.shell_provider.request_redraw();
         }
     }
@@ -2085,6 +2146,46 @@ impl BaseDocument {
         self.mousedown_node_id = node_id.and_then(|id| self.nearest_non_anonymous_ancestor(id));
     }
     pub fn set_focus_to(&mut self, focus_node_id: NodeId) -> bool {
+        self.move_focus(focus_node_id, FocusRing::Shown)
+    }
+
+    pub fn set_focus_from_pointer(&mut self, focus_node_id: NodeId) -> bool {
+        let takes_text = self
+            .nearest_non_anonymous_ancestor(focus_node_id)
+            .and_then(|id| self.nodes[id].element_data())
+            .is_some_and(|element| {
+                element.text_input_data().is_some()
+                    || element.element_state.contains(ElementState::READWRITE)
+            });
+        let ring = if takes_text {
+            FocusRing::Shown
+        } else {
+            FocusRing::Hidden
+        };
+        self.move_focus(focus_node_id, ring)
+    }
+
+    pub(crate) fn show_focus_ring(&mut self) {
+        let Some(focus_node_id) = self.focus_node_id else {
+            return;
+        };
+        let hidden = self.nodes[focus_node_id]
+            .element_data()
+            .is_some_and(|element| !element.element_state.contains(ElementState::FOCUSRING));
+        if !hidden {
+            return;
+        }
+        self.snapshot_node_and(focus_node_id, ElementState::FOCUSRING, |node| {
+            if let Some(element) = node.element_data_mut() {
+                element.element_state.insert(ElementState::FOCUSRING);
+            }
+            node.mark_ancestors_dirty();
+        });
+        self.invalidate_paint_epochs_for_node(focus_node_id);
+        self.shell_provider.request_redraw();
+    }
+
+    fn move_focus(&mut self, focus_node_id: NodeId, ring: FocusRing) -> bool {
         let Some(focus_node_id) = self.nearest_non_anonymous_ancestor(focus_node_id) else {
             return false;
         };
@@ -2112,7 +2213,14 @@ impl BaseDocument {
         self.snapshot_node_and(
             focus_node_id,
             ElementState::FOCUS | ElementState::FOCUSRING,
-            |node| node.focus(shell_provider),
+            |node| {
+                node.focus(shell_provider);
+                if ring == FocusRing::Hidden
+                    && let Some(element) = node.element_data_mut()
+                {
+                    element.element_state.remove(ElementState::FOCUSRING);
+                }
+            },
         );
 
         // Update :focus-within on the ancestor chains (shared prefix stays)
@@ -2134,11 +2242,18 @@ impl BaseDocument {
             });
         }
 
+        if let Some(old_focus_id) = self.focus_node_id {
+            self.invalidate_paint_epochs_for_node(old_focus_id);
+        }
+        self.invalidate_paint_epochs_for_node(focus_node_id);
         self.focus_node_id = Some(focus_node_id);
-        self.select_popup = self
+        if self
             .select_popup
-            .filter(|popup| popup.is_for(focus_node_id));
-        self.bump_global_paint_epoch();
+            .take_if(|popup| !popup.is_for(focus_node_id))
+            .is_some()
+        {
+            self.bump_global_paint_epoch();
+        }
 
         // The focus is styled (:focus, :focus-visible, :focus-within), so
         // moving it changes what is on screen. Nothing else asks for the
@@ -2228,7 +2343,7 @@ impl BaseDocument {
     pub(crate) fn show_scrollbars(&mut self, node_id: NodeId) {
         if cfg!(feature = "scrollbars") {
             self.scrollbar_activity.insert(node_id, Instant::now());
-            self.bump_global_paint_epoch();
+            self.invalidate_paint_epochs_for_node(node_id);
         }
     }
 
@@ -2300,8 +2415,13 @@ impl BaseDocument {
                 self.show_scrollbars(scrollbar.node_id);
             }
         }
-        if scrollbar_changed || prev_hovered_resizer != self.hovered_resizer {
-            self.bump_global_paint_epoch();
+        if prev_hovered_resizer != self.hovered_resizer {
+            for resizer_id in [prev_hovered_resizer, self.hovered_resizer]
+                .into_iter()
+                .flatten()
+            {
+                self.invalidate_paint_epochs_for_node(resizer_id);
+            }
         }
         self.hovered_scrollbar = hovered_scrollbar;
 
@@ -2547,9 +2667,12 @@ impl BaseDocument {
             &self.viewport,
             self.media_type.clone(),
             Arc::clone(&self.font_ctx),
+            Arc::clone(&self.font_metrics_cache),
         ));
         self.clamp_viewport_scroll();
         self.nodes.set_device_scale(self.viewport.scale());
+        self.nodes
+            .set_viewport_size(viewport_css_size(&self.viewport));
 
         // Text is shaped at a specific scale factor, so cached inline layouts
         // must be invalidated when the scale changes.
@@ -2787,7 +2910,7 @@ impl BaseDocument {
         span: FragmentSpan,
     ) -> (taffy::Point<f32>, taffy::Size<f32>) {
         let node = &self.nodes[node_id];
-        let pos = node.unrounded_layout().location;
+        let pos = node.unrounded_layout().location + node.sticky_offset();
         self.column_mapped_content(node.containing_block(), pos, size, scrolls, span)
     }
 
@@ -2809,7 +2932,7 @@ impl BaseDocument {
             pos = scrolls.apply(pos, node);
             let location = node.unrounded_layout().location;
             scroller.leave(node, location, node.unrounded_layout().size);
-            pos = pos + location;
+            pos = pos + location + node.sticky_offset();
             current = node.containing_block();
         }
         (pos, size)
@@ -3006,15 +3129,11 @@ impl BaseDocument {
     pub(crate) fn primary_font_extent(&self, node: &Node) -> Option<crate::node::FontExtent> {
         let style = node.primary_styles()?;
         let font = style.get_font();
-        let metrics = {
-            let mut font_ctx = self.font_ctx.lock().ok()?;
-            crate::font_metrics::form_control_metrics(
-                &mut font_ctx,
-                font,
-                font.font_size.used_size.0.px(),
-                self.viewport().scale(),
-            )?
-        };
+        let metrics = self.cached_form_control_metrics(
+            font,
+            font.font_size.used_size.0.px(),
+            self.viewport().scale(),
+        )?;
         Some(crate::node::FontExtent {
             ascent: metrics.ascent,
             descent: metrics.descent,
@@ -3591,6 +3710,12 @@ impl BoundingRect {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FocusRing {
+    Shown,
+    Hidden,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ScrollOffsets {
     Applied,
     Ignored,
@@ -3666,13 +3791,18 @@ impl ScrollerBox {
 /// `LayoutUnit`, which lays out in device pixels). Layout values are accumulated in `f32`, so
 /// e.g. seven `55/7`-wide flex items would otherwise end at `55.0000005` and appear to overflow
 /// their 55px container.
-fn snap_to_layout_unit(value: f64, scale: f64) -> f64 {
+pub(crate) fn snap_to_layout_unit(value: f64, scale: f64) -> f64 {
     let steps = if scale.is_finite() && scale > 0.0 {
         64.0 * scale
     } else {
         64.0
     };
     (value * steps).round() / steps
+}
+
+fn viewport_css_size(viewport: &Viewport) -> taffy::Size<f32> {
+    let (width, height) = viewport.logical_size();
+    taffy::Size { width, height }
 }
 
 fn distance_to(node: &Node, pos_x: f32, pos_y: f32) -> f32 {

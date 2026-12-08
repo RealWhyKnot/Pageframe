@@ -1,6 +1,7 @@
 use kurbo::{Arc, BezPath, Insets, PathEl, Point, Rect, Shape as _, Vec2};
 use std::{f64::consts::FRAC_PI_2, f64::consts::PI};
 
+use super::box_path::BoxPath;
 use super::corner::arc_points;
 use super::non_uniform_radii::NonUniformRoundedRectRadii;
 use super::{Corner, CssBoxKind, Direction, Edge, EdgeEnd, add_insets, get_corner_insets};
@@ -414,11 +415,34 @@ impl CssBox {
         path
     }
 
-    /// Construct a bezpath drawing the frame content
-    pub(crate) fn content_box_path(&self) -> BezPath {
-        let mut path = BezPath::new();
-        self.shape(&mut path, CssBoxKind::ContentBox, Direction::Clockwise);
-        path
+    pub(crate) fn border_box_shape(&self) -> BoxPath {
+        self.box_shape(CssBoxKind::BorderBox)
+    }
+
+    pub(crate) fn padding_box_shape(&self) -> BoxPath {
+        self.box_shape(CssBoxKind::PaddingBox)
+    }
+
+    pub(crate) fn content_box_shape(&self) -> BoxPath {
+        self.box_shape(CssBoxKind::ContentBox)
+    }
+
+    fn box_shape(&self, kind: CssBoxKind) -> BoxPath {
+        use Corner::{BottomLeft, BottomRight, TopLeft, TopRight};
+
+        let all_sharp = [TopLeft, TopRight, BottomRight, BottomLeft]
+            .into_iter()
+            .all(|corner| self.is_sharp(corner, kind));
+        if !all_sharp {
+            let mut path = BezPath::new();
+            self.shape(&mut path, kind, Direction::Clockwise);
+            return BoxPath::Curved(path);
+        }
+        BoxPath::Open(match kind {
+            CssBoxKind::BorderBox => self.border_box,
+            CssBoxKind::PaddingBox => self.padding_box,
+            CssBoxKind::ContentBox => self.content_box,
+        })
     }
 
     pub(crate) fn text_input_clip_rect(&self) -> Rect {

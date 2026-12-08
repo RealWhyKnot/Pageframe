@@ -1099,6 +1099,44 @@ pub fn to_taffy_style_in(
     taffy_style
 }
 
+#[must_use]
+pub fn border_in(
+    style: &stylo::ComputedValues,
+    layout_wm: stylo::WritingMode,
+    scale: f32,
+) -> taffy::Rect<taffy::LengthPercentage> {
+    use crate::writing_mode::WritingModeExt;
+    layout_wm.logical_rect(style_border(style, scale))
+}
+
+pub struct SizeBounds {
+    pub size: taffy::Size<taffy::Dimension>,
+    pub min_size: taffy::Size<taffy::LengthPercentageAuto>,
+    pub max_size: taffy::Size<taffy::LengthPercentageAuto>,
+}
+
+#[must_use]
+pub fn size_bounds_in(
+    style: &stylo::ComputedValues,
+    layout_wm: stylo::WritingMode,
+    scale: f32,
+) -> SizeBounds {
+    use crate::writing_mode::WritingModeExt;
+    let bounds = SizeBounds {
+        size: style_size(style, scale),
+        min_size: style_min_size(style, scale),
+        max_size: style_max_size(style, scale),
+    };
+    if !layout_wm.swaps_axes() {
+        return bounds;
+    }
+    SizeBounds {
+        size: bounds.size.transpose(),
+        min_size: bounds.min_size.transpose(),
+        max_size: bounds.max_size.transpose(),
+    }
+}
+
 fn style_size(style: &stylo::ComputedValues, scale: f32) -> taffy::Size<taffy::Dimension> {
     let pos = style.get_position();
     crate::gutter::shrink_size(
@@ -1221,17 +1259,52 @@ fn grid_line_pair(
     }
 }
 
+#[cfg(feature = "grid")]
+#[derive(Default)]
+struct GridTemplates {
+    template_rows: Vec<taffy::GridTemplateComponent<Atom>>,
+    template_columns: Vec<taffy::GridTemplateComponent<Atom>>,
+    template_row_names: Vec<Vec<Atom>>,
+    template_column_names: Vec<Vec<Atom>>,
+    template_areas: Option<taffy::GridTemplateAreas<Atom>>,
+    auto_rows: Vec<taffy::TrackSizingFunction>,
+    auto_columns: Vec<taffy::TrackSizingFunction>,
+}
+
+#[cfg(feature = "grid")]
+impl GridTemplates {
+    fn from_style(style: &stylo::ComputedValues, scale: f32) -> Self {
+        let pos = style.get_position();
+        Self {
+            template_rows: self::grid_template_tracks(&pos.grid_template_rows, scale),
+            template_columns: self::grid_template_tracks(&pos.grid_template_columns, scale),
+            template_row_names: self::grid_template_names(&pos.grid_template_rows),
+            template_column_names: self::grid_template_names(&pos.grid_template_columns),
+            template_areas: self::grid_template_areas(&pos.grid_template_areas),
+            auto_rows: self::grid_auto_tracks(&pos.grid_auto_rows, scale),
+            auto_columns: self::grid_auto_tracks(&pos.grid_auto_columns, scale),
+        }
+    }
+}
+
 #[must_use]
 pub fn to_taffy_style(style: &stylo::ComputedValues, scale: f32) -> taffy::Style<Atom> {
     let display = style.clone_display();
     let pos = style.get_position();
     let direction = style.clone_direction();
+    let taffy_display = self::display(display);
     #[cfg(feature = "grid")]
     let is_rtl = direction == stylo::Direction::Rtl;
+    #[cfg(feature = "grid")]
+    let grid = if taffy_display == taffy::Display::Grid {
+        GridTemplates::from_style(style, scale)
+    } else {
+        GridTemplates::default()
+    };
 
     taffy::Style {
         dummy: core::marker::PhantomData,
-        display: self::display(display),
+        display: taffy_display,
         box_sizing: self::box_sizing(style.clone_box_sizing()),
         item_is_table: display.inside() == stylo::DisplayInside::Table,
         item_is_replaced: false,
@@ -1299,19 +1372,19 @@ pub fn to_taffy_style(style: &stylo::ComputedValues, scale: f32) -> taffy::Style
         #[cfg(feature = "grid")]
         grid_auto_flow: self::grid_auto_flow(pos.grid_auto_flow),
         #[cfg(feature = "grid")]
-        grid_template_rows: self::grid_template_tracks(&pos.grid_template_rows, scale),
+        grid_template_rows: grid.template_rows,
         #[cfg(feature = "grid")]
-        grid_template_columns: self::grid_template_tracks(&pos.grid_template_columns, scale),
+        grid_template_columns: grid.template_columns,
         #[cfg(feature = "grid")]
-        grid_template_row_names: grid_template_names(&pos.grid_template_rows),
+        grid_template_row_names: grid.template_row_names,
         #[cfg(feature = "grid")]
-        grid_template_column_names: grid_template_names(&pos.grid_template_columns),
+        grid_template_column_names: grid.template_column_names,
         #[cfg(feature = "grid")]
-        grid_template_areas: self::grid_template_areas(&pos.grid_template_areas),
+        grid_template_areas: grid.template_areas,
         #[cfg(feature = "grid")]
-        grid_auto_rows: self::grid_auto_tracks(&pos.grid_auto_rows, scale),
+        grid_auto_rows: grid.auto_rows,
         #[cfg(feature = "grid")]
-        grid_auto_columns: self::grid_auto_tracks(&pos.grid_auto_columns, scale),
+        grid_auto_columns: grid.auto_columns,
         #[cfg(feature = "grid")]
         grid_row: grid_line_pair(&pos.grid_row_start, &pos.grid_row_end),
         #[cfg(feature = "grid")]

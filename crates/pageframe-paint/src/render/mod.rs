@@ -5,6 +5,7 @@ mod box_shadow;
 mod broken_image;
 mod clip_path;
 mod column_rule;
+mod cx_style;
 mod date_field;
 mod form_controls;
 mod inline_groups;
@@ -27,6 +28,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use self::cx_style::CxStyle;
 use super::kurbo_css::CssBox;
 use crate::blend::convert_blend_mode;
 use crate::color::{Color, ToColorColor};
@@ -48,7 +50,9 @@ use pageframe_dom::node::{
     ListItemLayout, ListItemLayoutPosition, Marker, MarkerShape, MarkerSymbol, NodeData,
     PixelFormat, RasterImageData, SpecialElementData, TextBrush, TextInputData, TextNodeData,
 };
-use pageframe_dom::{BaseDocument, ElementData, HoistedPaintChild, Node, NodeId};
+use pageframe_dom::{
+    BaseDocument, ElementData, HoistedPaintChild, Node, NodeId, skips_contents_for_style,
+};
 use pageframe_render::{PaintScene, RetainedFragment, Scene, replay_scene_ref};
 use pageframe_traits::devtools::DevtoolSettings;
 
@@ -108,6 +112,7 @@ pub(crate) struct PageframeDomPainter<'dom, 'a> {
     /// Reusable scratch allocations shared by all text layouts painted for this document.
     pub(crate) draw_text_context: RefCell<DrawTextContext>,
     pub(crate) deferred_paints: RefCell<Vec<DeferredPaint>>,
+    deferred_batches: RefCell<Vec<Vec<DeferredPaint>>>,
     pub(crate) table_edges: RefCell<HashMap<NodeId, Option<Rc<table_borders::Edges>>>>,
     inline_paints: RefCell<HashMap<NodeId, Rc<inline_groups::InlinePaint>>>,
     /// Cached selection ranges for O(1) lookup: `node_id` -> (`start_offset`, `end_offset`)
@@ -163,6 +168,7 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
             layer_manager,
             draw_text_context: RefCell::new(DrawTextContext::take()),
             deferred_paints: RefCell::new(Vec::new()),
+            deferred_batches: RefCell::new(Vec::new()),
             table_edges: RefCell::new(HashMap::new()),
             inline_paints: RefCell::new(HashMap::new()),
             selection_ranges,
@@ -313,7 +319,7 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
     }
 
     fn node_position(&self, node: &Node, parent: Affine) -> Affine {
-        let location = node.final_layout().location;
+        let location = node.final_layout().location + node.sticky_offset();
         parent
             * Affine::translate(
                 Vec2::new(f64::from(location.x), f64::from(location.y)) * self.scale,
@@ -400,7 +406,7 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
                 BlendMode::default(),
                 1.0,
                 transform,
-                &cx.frame.padding_box_path(),
+                &cx.frame.padding_box_shape(),
                 None,
                 None,
             )
@@ -573,9 +579,7 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
         let Some(styles) = node.primary_styles() else {
             return;
         };
-        if self.capture_state.get().is_some()
-            && self.node_poisons_retained_capture(node, &styles, is_backdrop_root)
-        {
+        if self.node_poisons_retained_capture(node, &styles, is_backdrop_root) {
             self.poison_retained_capture();
             return;
         }
@@ -1114,6 +1118,9 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
         styles: &ComputedValues,
         is_backdrop_root: bool,
     ) -> bool {
+        if self.capture_state.get().is_none() {
+            return false;
+        }
         let local_name = node.local_name();
         let element = node.element_data();
         let effects = styles.get_effects();
@@ -1137,6 +1144,7 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
             || has_blend
             || is_dynamic_media
             || is_custom_widget
+            || styles.get_box().position == StyloPosition::Sticky
     }
 
     fn sc_root_is_ineligible(cx: &ElementCx<'_, '_>, has_visible_scrollbar: bool) -> bool {
@@ -1163,6 +1171,7 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
             || has_fixed_bg
             || !cx.style.get_effects().backdrop_filter.0.is_empty()
             || has_visible_scrollbar
+            || cx.style.get_box().position == StyloPosition::Sticky
     }
 
     fn compute_retained_sc_clips(
@@ -1568,7 +1577,7 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
                 BlendMode::default(),
                 1.0,
                 cx.transform,
-                &cx.frame.padding_box_path(),
+                &cx.frame.padding_box_shape(),
                 None,
                 None,
             ),
@@ -1600,7 +1609,8 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
         };
 
         cx.transform = self.scrolled_transform(body.node, cx.transform);
-        if !hidden {
+        let skips_contents = skips_contents_for_style(&cx.style);
+        if !hidden && !skips_contents {
             cx.draw_image(scene);
             #[cfg(feature = "svg")]
             cx.draw_svg(scene);
@@ -1610,6 +1620,9 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
             cx.draw_input(scene);
             cx.draw_select_arrow(scene);
             cx.draw_text_input_text(scene, content_position);
+        }
+        if skips_contents {
+            return;
         }
         if !body.is_paint_scope && body.node.flags.is_inline_root() {
             self.deferred_paints
@@ -1662,30 +1675,26 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
         }
     }
 
+    fn next_deferred_batch(&self, base: usize, batch: &mut Vec<DeferredPaint>) -> bool {
+        let mut pending = self.deferred_paints.borrow_mut();
+        let Some(tail) = pending.get(base..).filter(|tail| !tail.is_empty()) else {
+            return false;
+        };
+        if tail.iter().any(DeferredPaint::is_foreground) {
+            batch.extend(pending.extract_if(base.., |paint| {
+                paint.is_foreground() && !paint.is_table_borders()
+            }));
+            batch.extend(pending.extract_if(base.., |paint| paint.is_table_borders()));
+        } else {
+            batch.extend(pending.drain(base..));
+        }
+        true
+    }
+
     fn flush_deferred_paints(&'dom self, scene: &mut impl PaintScene, base: usize) {
-        loop {
-            let pending = self.deferred_paints.borrow_mut().split_off(base);
-            if pending.is_empty() {
-                return;
-            }
-            let (foregrounds, elements): (Vec<_>, Vec<_>) =
-                pending.into_iter().partition(|paint| {
-                    !matches!(
-                        paint,
-                        DeferredPaint::Element {
-                            level: ElementLevel::Positioned,
-                            ..
-                        } | DeferredPaint::InlineLayer { .. }
-                    )
-                });
-            let mut batch = if foregrounds.is_empty() {
-                elements
-            } else {
-                self.deferred_paints.borrow_mut().extend(elements);
-                foregrounds
-            };
-            batch.sort_by_key(|paint| matches!(paint, DeferredPaint::TableBorders { .. }));
-            for paint in batch {
+        let mut batch = self.deferred_batches.borrow_mut().pop().unwrap_or_default();
+        while self.next_deferred_batch(base, &mut batch) {
+            for paint in batch.drain(..) {
                 match paint {
                     DeferredPaint::TableBorders { node_id, transform } => {
                         let node = &self.dom.as_ref().tree()[node_id];
@@ -1730,6 +1739,7 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
                 }
             }
         }
+        self.deferred_batches.borrow_mut().push(batch);
     }
 
     fn element_cx(
@@ -1739,17 +1749,15 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
         transform: Affine,
         custom_widget_scene: Option<&'a Scene>,
     ) -> ElementCx<'dom, 'a> {
-        let style = node
-            .stylo_element_data()
-            .primary_styles()
-            .as_ref()
-            .map_or_else(
-                || {
+        let style = node.stylo_element_data().primary_styles().map_or_else(
+            || {
+                CxStyle::Owned(
                     ComputedValues::initial_values_with_font_override(Font::initial_values())
-                        .to_arc()
-                },
-                |styles| (*styles).clone(),
-            );
+                        .to_arc(),
+                )
+            },
+            CxStyle::Node,
+        );
 
         let scale = self.scale;
 
@@ -1934,6 +1942,22 @@ pub(crate) enum DeferredPaint {
     },
 }
 
+impl DeferredPaint {
+    fn is_foreground(&self) -> bool {
+        !matches!(
+            self,
+            Self::Element {
+                level: ElementLevel::Positioned,
+                ..
+            } | Self::InlineLayer { .. }
+        )
+    }
+
+    fn is_table_borders(&self) -> bool {
+        matches!(self, Self::TableBorders { .. })
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum ElementLevel {
     Foreground,
@@ -2013,7 +2037,7 @@ const SIDEWAYS_LR_SYMBOL_SHIFT: f64 = 2.0;
 struct ElementCx<'dom, 'a> {
     context: &'dom PageframeDomPainter<'dom, 'a>,
     frame: CssBox,
-    style: style::servo_arc::Arc<ComputedValues>,
+    style: CxStyle<'dom>,
     scale: f64,
     node: &'dom Node,
     element: &'dom ElementData,
@@ -2538,7 +2562,7 @@ impl ElementCx<'_, '_> {
                 * self.inline_axes(true);
             let logical = ElementCx {
                 frame: self.frame.clone(),
-                style: style::servo_arc::Arc::clone(&self.style),
+                style: self.style.shared(),
                 transform: snap_vertical_baseline(transform, self.transform),
                 ..*self
             };
@@ -3116,7 +3140,7 @@ impl ElementCx<'_, '_> {
                     BlendMode::default(),
                     1.0,
                     transform.pre_translate(offset),
-                    &frame.padding_box_path(),
+                    &frame.padding_box_shape(),
                     None,
                     None,
                 );
@@ -3235,7 +3259,7 @@ impl ElementCx<'_, '_> {
                 BlendMode::default(),
                 1.0,
                 self.transform,
-                &self.frame.content_box_path(),
+                &self.frame.content_box_shape(),
                 None,
                 None,
             )

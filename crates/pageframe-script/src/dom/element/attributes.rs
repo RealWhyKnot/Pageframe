@@ -6,7 +6,7 @@ use crate::dom::{dom_ctx, this_node_id};
 use crate::state::DomCtx;
 use boa_engine::object::JsObject;
 use boa_engine::{Context, JsResult, JsValue};
-use pageframe_dom::{LocalName, NodeId, QualName};
+use pageframe_dom::{InlineStyle, LocalName, NodeId, QualName};
 
 /// Construct a `QualName` for an attribute (no namespace)
 pub(crate) fn attr_name(local: &str) -> QualName {
@@ -40,6 +40,59 @@ pub(crate) fn write_attr(
     } else {
         store_attr(ctx, node_id, name, value);
     }
+}
+
+pub(crate) fn write_inline_style(
+    context: &mut Context,
+    ctx: &DomCtx,
+    node_id: NodeId,
+    style: InlineStyle,
+) {
+    let old = crate::dom::mutations::is_observing(ctx).then(|| read_attr(ctx, node_id, "style"));
+    ctx.doc
+        .borrow_mut()
+        .mutate()
+        .set_inline_style(node_id, style);
+    if let Some(old) = old {
+        crate::dom::mutations::record_attribute(context, ctx, node_id, "style", old);
+    }
+}
+
+pub(crate) fn set_inline_property(
+    context: &mut Context,
+    ctx: &DomCtx,
+    node_id: NodeId,
+    name: &str,
+    value: &str,
+    important: bool,
+) {
+    let old = crate::dom::mutations::is_observing(ctx).then(|| read_attr(ctx, node_id, "style"));
+    let changed = ctx
+        .doc
+        .borrow_mut()
+        .mutate()
+        .set_inline_style_property(node_id, name, value, important);
+    if changed && let Some(old) = old {
+        crate::dom::mutations::record_attribute(context, ctx, node_id, "style", old);
+    }
+}
+
+pub(crate) fn remove_inline_property(
+    context: &mut Context,
+    ctx: &DomCtx,
+    node_id: NodeId,
+    name: &str,
+) -> String {
+    let old = crate::dom::mutations::is_observing(ctx).then(|| read_attr(ctx, node_id, "style"));
+    let (removed, changed) = ctx
+        .doc
+        .borrow_mut()
+        .mutate()
+        .remove_inline_style_property(node_id, name);
+    if changed && let Some(old) = old {
+        crate::dom::mutations::record_attribute(context, ctx, node_id, "style", old);
+    }
+    removed
 }
 
 pub(crate) fn store_attr(ctx: &DomCtx, node_id: NodeId, name: &str, value: &str) {
@@ -238,6 +291,36 @@ pub(super) fn has_attribute(
     Ok(JsValue::from(read_attr(&ctx, node_id, &name).is_some()))
 }
 
+pub(super) fn toggle_attribute(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let node_id = this_node_id(this)?;
+    let raw_name = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
+    if raw_name.is_empty() || raw_name.contains(|ch: char| ch.is_ascii_whitespace() || ch == '>') {
+        return Err(crate::dom::dom_exception(
+            context,
+            "InvalidCharacterError",
+            "The attribute name is not a valid name.",
+        ));
+    }
+    let name = attr_key(&ctx, node_id, raw_name);
+    let present = read_attr(&ctx, node_id, &name).is_some();
+    let force = args
+        .get(1)
+        .filter(|value| !value.is_undefined())
+        .map(JsValue::to_boolean);
+    let wanted = force.unwrap_or(!present);
+    if wanted && !present {
+        write_attr(context, &ctx, node_id, &name, "");
+    } else if !wanted && present {
+        clear_attr(context, &ctx, node_id, &name);
+    }
+    Ok(JsValue::from(wanted))
+}
+
 // === Reflected DOM properties ===
 
 pub(super) fn get_id(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
@@ -279,7 +362,11 @@ pub(super) fn get_disabled(
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
     if element_local_name(&ctx, node_id).is_some_and(|tag| is_stylesheet_owner_tag(&tag)) {
-        return Ok(JsValue::from(ctx.doc.borrow().stylesheet_disabled(node_id)));
+        let disabled = ctx
+            .doc
+            .borrow()
+            .stylesheet_disabled(pageframe_dom::StylesheetKey::Node(node_id));
+        return Ok(JsValue::from(disabled));
     }
     Ok(JsValue::from(
         read_attr(&ctx, node_id, "disabled").is_some(),
@@ -299,7 +386,7 @@ pub(super) fn set_disabled(
     {
         ctx.doc
             .borrow_mut()
-            .set_stylesheet_disabled(node_id, disabled);
+            .set_stylesheet_disabled(pageframe_dom::StylesheetKey::Node(node_id), disabled);
         if &*tag == "style" {
             return Ok(JsValue::undefined());
         }

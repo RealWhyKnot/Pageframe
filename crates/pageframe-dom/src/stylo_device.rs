@@ -19,6 +19,7 @@ use style::queries::values::PrefersColorScheme;
 use style::servo::media_features::PointerCapabilities;
 
 use crate::font_metrics::PageframeFontMetricsProvider;
+use crate::font_metrics_cache::FontMetricsCache;
 
 bitflags! {
     /// The set of changes to the [`Device`] that have accumulated since the
@@ -70,6 +71,7 @@ pub(crate) fn make_device(
     viewport: &Viewport,
     media_type: MediaType,
     font_ctx: Arc<Mutex<FontContext>>,
+    font_metrics_cache: Arc<FontMetricsCache>,
 ) -> Device {
     let (width, height) = viewport.logical_size();
     let viewport_size = euclid::Size2D::new(width, height);
@@ -78,7 +80,10 @@ pub(crate) fn make_device(
 
     Device::new(
         ComputedValues::initial_values_with_font_override(initial_font()),
-        Box::new(PageframeFontMetricsProvider { font_ctx }),
+        Box::new(PageframeFontMetricsProvider {
+            font_ctx,
+            cache: font_metrics_cache,
+        }),
         MediaData {
             media_type,
             viewport_size,

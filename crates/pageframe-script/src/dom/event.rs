@@ -1,10 +1,11 @@
 //! JS `Event` objects dispatched to script event listeners.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use boa_engine::object::JsObject;
 use boa_engine::value::JsValue;
-use boa_engine::{Context, Finalize, JsData, JsResult, Trace};
+use boa_engine::{Context, Finalize, JsData, JsResult, JsString, Trace};
+use boa_gc::GcRefCell;
 use keyboard_types::{Location, Modifiers};
 use pageframe_traits::events::{
     DomEventData, MouseEventButton, PageframeKeyEvent, PageframePointerEvent, PageframeWheelDelta,
@@ -16,7 +17,7 @@ use crate::state::DomCtx;
 
 /// Native data attached to JS `Event` objects. Tracks the flags set by
 /// `preventDefault` / `stopPropagation` so they can be read back after dispatch.
-#[derive(Default, Trace, Finalize, JsData)]
+#[derive(Trace, Finalize, JsData)]
 pub(crate) struct EventRef {
     #[unsafe_ignore_trace]
     pub prevented: Cell<bool>,
@@ -28,9 +29,47 @@ pub(crate) struct EventRef {
     pub cancelable: Cell<bool>,
     #[unsafe_ignore_trace]
     pub dispatching: Cell<bool>,
+    #[unsafe_ignore_trace]
+    pub event_type: RefCell<JsString>,
+    #[unsafe_ignore_trace]
+    pub bubbles: Cell<bool>,
+    #[unsafe_ignore_trace]
+    pub cancelable_attr: Cell<bool>,
+    #[unsafe_ignore_trace]
+    pub composed: Cell<bool>,
+    #[unsafe_ignore_trace]
+    pub is_trusted: Cell<bool>,
+    #[unsafe_ignore_trace]
+    pub event_phase: Cell<u8>,
+    #[unsafe_ignore_trace]
+    pub time_stamp: Cell<f64>,
+    pub target: GcRefCell<JsValue>,
+    pub current_target: GcRefCell<JsValue>,
+}
+
+impl EventRef {
+    fn new(event_type: JsString, init: EventInit, target: &JsValue, time_stamp: f64) -> Self {
+        Self {
+            prevented: Cell::new(false),
+            stopped: Cell::new(false),
+            stopped_immediate: Cell::new(false),
+            cancelable: Cell::new(true),
+            dispatching: Cell::new(false),
+            event_type: RefCell::new(event_type),
+            bubbles: Cell::new(init.bubbles),
+            cancelable_attr: Cell::new(init.cancelable),
+            composed: Cell::new(false),
+            is_trusted: Cell::new(true),
+            event_phase: Cell::new(super::event_fields::AT_TARGET),
+            time_stamp: Cell::new(time_stamp),
+            target: GcRefCell::new(target.clone()),
+            current_target: GcRefCell::new(JsValue::null()),
+        }
+    }
 }
 
 pub(crate) fn init_event_proto(proto: &JsObject, context: &mut Context) {
+    super::event_fields::init_event_field_accessors(proto, context);
     define_method(
         proto,
         "preventDefault",
@@ -214,32 +253,16 @@ impl EventInit {
 
 pub(crate) fn create_event(
     ctx: &DomCtx,
-    event_type: &str,
+    event_type: impl Into<JsString>,
     init: EventInit,
     target: &JsValue,
-    context: &mut Context,
 ) -> JsObject {
-    let proto = ctx.state.borrow().protos().event.clone();
-    let data = EventRef::default();
-    data.cancelable.set(true);
-    let event = JsObject::from_proto_and_data(Some(proto), data);
-    define_value(&event, "type", js_str(event_type), context);
-    define_value(&event, "target", target.clone(), context);
-    define_value(&event, "srcElement", target.clone(), context);
-    define_value(&event, "currentTarget", JsValue::null(), context);
-    define_value(&event, "bubbles", JsValue::from(init.bubbles), context);
-    define_value(
-        &event,
-        "cancelable",
-        JsValue::from(init.cancelable),
-        context,
-    );
-    define_value(&event, "composed", JsValue::from(false), context);
-    define_value(&event, "isTrusted", JsValue::from(true), context);
-    define_value(&event, "eventPhase", JsValue::from(2), context);
-    let timestamp = ctx.state.borrow().high_res_now();
-    define_value(&event, "timeStamp", JsValue::from(timestamp), context);
-    event
+    let (proto, time_stamp) = {
+        let state = ctx.state.borrow();
+        (state.protos().event.clone(), state.high_res_now())
+    };
+    let data = EventRef::new(event_type.into(), init, target, time_stamp);
+    JsObject::from_proto_and_data(Some(proto), data)
 }
 
 fn add_modifiers(event: &JsObject, mods: Modifiers, context: &mut Context) {
@@ -398,7 +421,7 @@ pub(crate) fn create_event_for_dom_event(
     target: &JsValue,
     context: &mut Context,
 ) -> JsObject {
-    let event = create_event(ctx, data.name(), init, target, context);
+    let event = create_event(ctx, data.name(), init, target);
     let iface = interface_name(data);
     if iface != "Event" {
         let _ = crate::runtime::bootstrap::ensure_lazy_module(
@@ -457,7 +480,7 @@ pub(crate) fn create_event_for_dom_event(
         DomEventData::Input(input) => {
             define_value(&event, "data", js_str(&input.value), context);
             define_value(&event, "inputType", js_str("insertText"), context);
-            define_value(&event, "composed", JsValue::from(true), context);
+            super::event_fields::set_composed(&event, true);
         }
 
         _ => {}

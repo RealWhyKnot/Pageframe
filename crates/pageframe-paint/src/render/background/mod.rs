@@ -2,8 +2,9 @@ use super::{ALMOST_OPAQUE, ElementCx, to_image_quality, to_peniko_image};
 use crate::color::{Color, ToColorColor};
 use crate::gradient::{hash_peniko_gradient, to_peniko_gradient};
 use crate::image_cache::ImageCache;
+use crate::kurbo_css::BoxPath;
 use crate::text::is_invisible;
-use kurbo::{self, Affine, BezPath, Point, Rect, Shape as _, Size, Vec2};
+use kurbo::{self, Affine, Point, Rect, Size, Vec2};
 use num_traits::ToPrimitive as _;
 use pageframe_dom::CopyStyleGetters;
 #[cfg(feature = "svg")]
@@ -330,7 +331,7 @@ impl ElementCx<'_, '_> {
             Mix::Normal,
             ALMOST_OPAQUE,
             self.transform,
-            &self.frame.border_box_path(),
+            &self.frame.border_box_shape(),
             None,
             None,
         );
@@ -344,7 +345,7 @@ impl ElementCx<'_, '_> {
             BlendMode::new(Mix::Normal, Compose::DestIn),
             1.0,
             self.transform,
-            &self.frame.border_box_path(),
+            &self.frame.border_box_shape(),
             None,
             None,
         );
@@ -367,24 +368,24 @@ impl ElementCx<'_, '_> {
         }
     }
 
-    fn background_path(&self, css_box: BoxModelBox, outer_clipped: bool) -> BezPath {
+    fn background_path(&self, css_box: BoxModelBox, outer_clipped: bool) -> BoxPath {
         if css_box == BoxModelBox::BorderBox && outer_clipped {
-            return self.frame.border_box.to_path(0.1);
+            return BoxPath::Closed(self.frame.border_box);
         }
         match (css_box, self.covered_border_share()) {
             (BoxModelBox::BorderBox, Some(share)) => {
-                self.frame.border_slice(0.0, share).padding_box_path()
+                self.frame.border_slice(0.0, share).padding_box_shape()
             }
             _ => self.box_path(css_box),
         }
     }
 
     /// The path of the given CSS box model box for this element
-    pub(super) fn box_path(&self, css_box: BoxModelBox) -> BezPath {
+    pub(super) fn box_path(&self, css_box: BoxModelBox) -> BoxPath {
         match css_box {
-            BoxModelBox::BorderBox => self.frame.border_box_path(),
-            BoxModelBox::PaddingBox => self.frame.padding_box_path(),
-            BoxModelBox::ContentBox => self.frame.content_box_path(),
+            BoxModelBox::BorderBox => self.frame.border_box_shape(),
+            BoxModelBox::PaddingBox => self.frame.padding_box_shape(),
+            BoxModelBox::ContentBox => self.frame.content_box_shape(),
         }
     }
 

@@ -155,7 +155,7 @@ impl BaseDocument {
         self.active_modal().is_some() && self.focus_node_id.is_some_and(|id| !self.is_inert(id))
     }
 
-    fn is_inclusive_ancestor(&self, ancestor: NodeId, node_id: NodeId) -> bool {
+    pub(crate) fn is_inclusive_ancestor(&self, ancestor: NodeId, node_id: NodeId) -> bool {
         let mut current = Some(node_id);
         while let Some(id) = current {
             if id == ancestor {

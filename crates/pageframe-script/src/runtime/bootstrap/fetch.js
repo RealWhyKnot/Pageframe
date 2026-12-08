@@ -53,10 +53,23 @@
                 return controller.signal;
             }
             static timeout(ms) {
+                const prefix = "Failed to execute 'timeout' on 'AbortSignal': ";
+                if (arguments.length < 1) {
+                    throw new TypeError(prefix + "1 argument required, but only 0 present.");
+                }
+                const value = +ms;
+                if (!Number.isFinite(value)) {
+                    const kind = Number.isNaN(value) ? "not a number" : "infinite";
+                    throw new TypeError(prefix + "Value is " + kind + " and cannot be converted to unsigned long long.");
+                }
+                const delay = Math.trunc(value);
+                if (delay < 0 || delay > Number.MAX_SAFE_INTEGER) {
+                    throw new TypeError(prefix + "Value is outside the 'unsigned long long' value range.");
+                }
                 const controller = new AbortController();
                 setTimeout(() => {
                     controller.abort(new DOMException("The operation timed out.", "TimeoutError"));
-                }, Number(ms) || 0);
+                }, delay);
                 return controller.signal;
             }
             static any(signals) {
@@ -207,7 +220,13 @@
                     return;
                 }
                 const headers = new Headers(init?.headers ?? input?.headers);
-                const body = init?.body;
+                let body = init?.body;
+                if (body !== null && typeof body === "object" && body[Symbol.toStringTag] === "FormData"
+                    && typeof globalThis.__pageframe_encode_form_data === "function") {
+                    const encoded = globalThis.__pageframe_encode_form_data(body);
+                    if (!headers.has("content-type")) headers.set("content-type", encoded.contentType);
+                    body = encoded.body;
+                }
                 if (body instanceof URLSearchParams && !headers.has("content-type")) {
                     headers.set("content-type", "application/x-www-form-urlencoded;charset=UTF-8");
                 } else if (typeof body === "string" && !headers.has("content-type")) {

@@ -411,6 +411,7 @@ pub(crate) fn install_shared_handler_accessors(
 
 pub(crate) fn has_inline_attr(doc: &BaseDocument, node_id: NodeId, name: &str) -> bool {
     doc.get_node(node_id)
+        .filter(|node| node.flags.has_inline_on_attr())
         .and_then(pageframe_dom::Node::element_data)
         .is_some_and(|element| {
             element
@@ -426,6 +427,14 @@ pub(crate) fn resolve_inline_handler(
     name: &str,
     context: &mut Context,
 ) -> Option<JsObject> {
+    let has_inline_on_attr = ctx
+        .doc
+        .borrow()
+        .get_node(node_id)
+        .is_some_and(|node| node.flags.has_inline_on_attr());
+    if !has_inline_on_attr {
+        return None;
+    }
     let is_cleared = ctx
         .state
         .borrow()
@@ -480,12 +489,15 @@ fn compile_inline_attr(
     }
 }
 
+pub(crate) fn handler_key(name: &str) -> JsString {
+    JsString::from(format!("on{name}"))
+}
+
 pub(crate) fn own_data_handler(
     object: &JsObject,
-    name: &str,
+    key: &JsString,
     context: &mut Context,
 ) -> Option<JsObject> {
-    let key = JsString::from(format!("on{name}"));
     if !object.has_own_property(key.clone(), context).ok()? {
         return None;
     }
@@ -498,7 +510,7 @@ pub(crate) fn own_data_handler(
     let descriptor = describe
         .call(
             &constructor.into(),
-            &[object.clone().into(), key.into()],
+            &[object.clone().into(), key.clone().into()],
             context,
         )
         .ok()?

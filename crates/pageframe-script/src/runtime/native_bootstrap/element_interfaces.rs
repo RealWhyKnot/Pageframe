@@ -121,11 +121,10 @@ fn matches_synthetic_element(
 fn define_element_interface(
     name: &str,
     element_proto: &JsObject,
+    iface_proto: JsObject,
     local_names: Option<&'static [&'static str]>,
     context: &mut Context,
 ) {
-    let iface_proto = JsObject::with_null_proto();
-    iface_proto.set_prototype(Some(element_proto.clone()));
     let iface = make_illegal_constructor(name, &iface_proto, context);
 
     let has_instance = FunctionObjectBuilder::new(
@@ -174,9 +173,23 @@ fn define_element_interface(
 }
 
 pub(super) fn install(ctx: &DomCtx, context: &mut Context) {
-    let element_proto = ctx.state.borrow().protos().element.clone();
-    define_element_interface("SVGElement", &element_proto, None, context);
+    let (element_proto, form_proto) = {
+        let state = ctx.state.borrow();
+        let protos = state.protos();
+        (protos.element.clone(), protos.form.clone())
+    };
+    let fresh_proto = || {
+        let iface_proto = JsObject::with_null_proto();
+        iface_proto.set_prototype(Some(element_proto.clone()));
+        iface_proto
+    };
+    define_element_interface("SVGElement", &element_proto, fresh_proto(), None, context);
     for &(name, tags) in HTML_ELEMENT_INTERFACES {
-        define_element_interface(name, &element_proto, Some(tags), context);
+        let iface_proto = if name == "HTMLFormElement" {
+            form_proto.clone()
+        } else {
+            fresh_proto()
+        };
+        define_element_interface(name, &element_proto, iface_proto, Some(tags), context);
     }
 }

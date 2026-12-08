@@ -274,7 +274,7 @@ impl PageframeDomPainter<'_, '_> {
             true,
             Fill::NonZero,
             cx.transform,
-            &cx.frame.border_box_path(),
+            &cx.frame.border_box_shape(),
             |scene| {
                 scene.draw_image(
                     backdrop.image.as_ref(),

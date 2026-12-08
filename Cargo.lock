@@ -3376,6 +3376,7 @@ dependencies = [
  "pageframe-dom",
  "pageframe-html",
  "pageframe-traits",
+ "smallvec",
  "stylo",
  "tracing",
  "url",

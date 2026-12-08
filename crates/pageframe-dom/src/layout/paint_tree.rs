@@ -114,7 +114,7 @@ fn hoisted_child_geometry(
         let Some(node) = tree.get(id) else {
             break;
         };
-        let location = node.final_layout().location;
+        let location = node.final_layout().location + node.sticky_offset();
         let scroll_offset = *node.scroll_offset();
         position.x += location.x - f64_to_f32(scroll_offset.x);
         position.y += location.y - f64_to_f32(scroll_offset.y);
@@ -268,7 +268,7 @@ impl StackingContext {
         let child_rect = |child: &HoistedPaintChild| -> Option<Rect<f32>> {
             let node = tree.get(child.node_id)?;
             let position = child.position(tree, sc_root_id);
-            let location = node.final_layout().location;
+            let location = node.final_layout().location + node.sticky_offset();
             let mut overflow = *node.scrollable_overflow();
             if let Some(transform) = node.transform() {
                 overflow = transform.transform_rect_bbox(overflow);

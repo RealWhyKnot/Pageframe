@@ -33,6 +33,30 @@ pub(crate) fn auto_direction(node: &Node) -> Direction {
     .unwrap_or(Direction::Ltr)
 }
 
+pub(crate) fn directionality(node: &Node) -> Direction {
+    let mut current = node;
+    loop {
+        if let Some(element) = current.element_data() {
+            if has_auto_direction(element) {
+                return auto_direction(current);
+            }
+            match element.attr(local_name!("dir")) {
+                Some(dir) if dir.eq_ignore_ascii_case("ltr") => return Direction::Ltr,
+                Some(dir) if dir.eq_ignore_ascii_case("rtl") => return Direction::Rtl,
+                _ => {}
+            }
+        }
+        match current
+            .parent
+            .map(|id| current.with(id))
+            .filter(|parent| parent.is_element())
+        {
+            Some(parent) => current = parent,
+            None => return Direction::Ltr,
+        }
+    }
+}
+
 pub(crate) fn blocks_auto_direction(element: &ElementData) -> bool {
     matches!(
         element.name.local,

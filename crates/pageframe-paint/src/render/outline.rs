@@ -1,7 +1,6 @@
 use pageframe_dom::CopyStyleGetters as _;
 use pageframe_render::PaintScene;
 use peniko::Fill;
-use style::servo_arc::Arc;
 use style::values::computed::{BorderStyle, OutlineStyle};
 
 use crate::{color::ToColorColor as _, render::ElementCx};
@@ -43,7 +42,7 @@ impl ElementCx<'_, '_> {
         };
         let ring = ElementCx {
             frame,
-            style: Arc::clone(&self.style),
+            style: self.style.shared(),
             ..*self
         };
         ring.draw_sides(scene, [style; 4], [color; 4], false);

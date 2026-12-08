@@ -518,7 +518,7 @@ impl BaseDocument {
             if index > 0 {
                 scroller.leave(&self.nodes[id], placed.location, placed.size);
             }
-            pos = pos + placed.location;
+            pos = pos + placed.location + self.nodes[id].sticky_offset();
             let columns = self.nodes[id]
                 .containing_block()
                 .and_then(|placer| self.nodes[placer].columns());

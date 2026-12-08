@@ -5,12 +5,14 @@ mod custom_widget;
 mod element;
 mod empty_span;
 mod hit_probe;
+mod hit_style;
 mod inline_hit;
 #[expect(
     clippy::module_inception,
     reason = "node::node holds Node and NodeData re-exported at node::*"
 )]
 mod node;
+mod range_boxes;
 pub(crate) mod resizer;
 pub(crate) mod scrollbar;
 mod serialize;
@@ -19,6 +21,7 @@ mod stylo_data;
 mod svg;
 mod text;
 
+pub(crate) use attributes::is_inline_handler_attr;
 pub use attributes::{Attribute, Attributes};
 #[cfg(feature = "custom-widget")]
 pub use custom_widget::{
@@ -34,8 +37,8 @@ pub(crate) use element::{parse_classes, parse_html_float};
 pub use node::*;
 pub use resizer::{OverflowControl, RESIZER_SIZE, resizer_size};
 pub use scrollbar::{ScrollbarColor, ScrollbarRef, ScrollbarWidth};
-pub use stylo_data::ComputedStyleRef;
 pub(crate) use stylo_data::StyloData;
+pub use stylo_data::{ComputedStyleRef, StyleDataRef};
 #[cfg(feature = "svg")]
 pub use svg::{SvgImageData, SvgIntrinsicDimensions};
 pub use text::{

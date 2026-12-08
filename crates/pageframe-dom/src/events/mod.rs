@@ -57,7 +57,7 @@ pub(crate) fn focus_node(
     generate_focus_events(
         doc,
         &mut |doc| {
-            doc.set_focus_to(target);
+            doc.set_focus_from_pointer(target);
         },
         dispatch_event,
     );

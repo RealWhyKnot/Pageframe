@@ -3,7 +3,9 @@ use boa_engine::property::{PropertyDescriptor, PropertyKey};
 use boa_engine::{Context, JsString, JsSymbol, JsValue, NativeFunction, js_string};
 
 use super::lazy::LazyCleanup;
-use super::lazy_tables::{DOCUMENT_RO_GETTERS, ELEMENT_METHODS, ELEMENT_RW_ACCESSORS};
+use super::lazy_tables::{
+    DOCUMENT_METHODS, DOCUMENT_RO_GETTERS, ELEMENT_METHODS, ELEMENT_RW_ACCESSORS,
+};
 use crate::dom::dom_ctx;
 use crate::runtime::bootstrap::{MOD_LOCATION, MOD_NETWORK, MOD_WEB_APIS, ensure_lazy_module};
 use crate::state::DomCtx;
@@ -271,6 +273,11 @@ pub(super) fn install_proto_traps(
             ProtoAccess::ReadWrite,
             context,
         );
+    }
+    for &(module_bit, methods) in DOCUMENT_METHODS {
+        for &method in methods {
+            define_lazy_proto_method(ctx, document_proto, method, module_bit, context);
+        }
     }
     define_lazy_proto_accessor(
         ctx,

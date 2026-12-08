@@ -9,7 +9,8 @@ use super::{
     resolve_new_target_proto, wire_constructor_prototype,
 };
 use crate::dom::event::{EventInit, EventRef, create_event};
-use crate::dom::{define_method, define_value, dom_ctx, js_str, to_rust_string};
+use crate::dom::event_fields::{NONE, init_fields};
+use crate::dom::{define_method, dom_ctx};
 use crate::state::DomCtx;
 use crate::timers::TimerArgs;
 
@@ -29,21 +30,20 @@ pub(crate) struct EventFlags {
 
 pub(crate) fn construct_event_object(
     ctx: &DomCtx,
-    event_type: &str,
+    event_type: impl Into<JsString>,
     flags: EventFlags,
-    context: &mut Context,
 ) -> JsObject {
     let init = EventInit {
         bubbles: flags.bubbles,
         cancelable: flags.cancelable,
     };
-    let event = create_event(ctx, event_type, init, &JsValue::null(), context);
+    let event = create_event(ctx, event_type, init, &JsValue::null());
     if let Some(state) = event.downcast_ref::<EventRef>() {
         state.cancelable.set(flags.cancelable);
+        state.composed.set(flags.composed);
+        state.is_trusted.set(false);
+        state.event_phase.set(NONE);
     }
-    define_value(&event, "composed", JsValue::from(flags.composed), context);
-    define_value(&event, "isTrusted", JsValue::from(false), context);
-    define_value(&event, "eventPhase", JsValue::from(0), context);
     event
 }
 
@@ -64,7 +64,7 @@ fn event_ctor(new_target: &JsValue, args: &[JsValue], context: &mut Context) -> 
         Some(value) if !value.is_null_or_undefined() => Some(value.to_object(context)?),
         _ => None,
     };
-    let event_type = to_rust_string(&args[0], context)?;
+    let event_type = args[0].to_string(context)?;
     let read_flag = |key: JsString, context: &mut Context| -> JsResult<bool> {
         match &options {
             Some(opts) => Ok(opts.get(key, context)?.to_boolean()),
@@ -77,7 +77,7 @@ fn event_ctor(new_target: &JsValue, args: &[JsValue], context: &mut Context) -> 
         composed: read_flag(js_string!("composed"), context)?,
     };
     let ctx = dom_ctx(context)?;
-    let event = construct_event_object(&ctx, &event_type, flags, context);
+    let event = construct_event_object(&ctx, event_type, flags);
     let fallback_proto = ctx.state.borrow().protos().event.clone();
     let proto = resolve_new_target_proto(new_target, &fallback_proto, context)?;
     event.set_prototype(Some(proto));
@@ -86,15 +86,25 @@ fn event_ctor(new_target: &JsValue, args: &[JsValue], context: &mut Context) -> 
 
 fn init_event(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let target = this.to_object(context)?;
-    let event_type = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
-    let bubbles = args.get(1).is_some_and(JsValue::to_boolean);
-    let cancelable = args.get(2).is_some_and(JsValue::to_boolean);
-    if let Some(state) = target.downcast_ref::<EventRef>() {
-        state.cancelable.set(cancelable);
+    let event_type = args
+        .first()
+        .unwrap_or(&JsValue::undefined())
+        .to_string(context)?;
+    let init = EventInit {
+        bubbles: args.get(1).is_some_and(JsValue::to_boolean),
+        cancelable: args.get(2).is_some_and(JsValue::to_boolean),
+    };
+    if init_fields(&target, &event_type, init) {
+        return Ok(JsValue::undefined());
     }
-    define_readonly_enumerable(&target, "type", js_str(&event_type), context)?;
-    define_readonly_enumerable(&target, "bubbles", JsValue::from(bubbles), context)?;
-    define_readonly_enumerable(&target, "cancelable", JsValue::from(cancelable), context)?;
+    define_readonly_enumerable(&target, "type", event_type.into(), context)?;
+    define_readonly_enumerable(&target, "bubbles", JsValue::from(init.bubbles), context)?;
+    define_readonly_enumerable(
+        &target,
+        "cancelable",
+        JsValue::from(init.cancelable),
+        context,
+    )?;
     Ok(JsValue::undefined())
 }
 

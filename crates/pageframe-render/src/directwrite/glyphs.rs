@@ -2,9 +2,10 @@ use super::{memory, raster};
 use crate::{Glyph, PaintRef, PaintScene};
 use kurbo::Affine;
 use num_traits::ToPrimitive as _;
-use peniko::{Color, Fill, FontData};
+use peniko::{Color, Fill, FontData, ImageBrush};
+use smallvec::SmallVec;
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, hash_map::Entry},
     rc::Rc,
     sync::atomic::{AtomicBool, Ordering},
@@ -22,6 +23,7 @@ const MAX_MASKS: usize = 4096;
 const MASK_EVICT_TARGET: usize = MAX_MASKS * 3 / 4;
 const MAX_BYTES: usize = 16 << 20;
 const BYTE_EVICT_TARGET: usize = MAX_BYTES * 3 / 4;
+const MAX_SCRATCH_IMAGES: usize = 1024;
 
 const SYNTHETIC_SKEW: Affine = Affine::new([1.0, 0.0, -0.25, 1.0, 0.0, 0.0]);
 
@@ -154,7 +156,7 @@ struct MaskEntry {
     last_used: u64,
 }
 
-type FaceKey = (u64, u32, Box<[i16]>, i32, bool);
+type FaceKey = (u64, u32, SmallVec<[i16; 8]>, i32, bool);
 
 struct Cache {
     loaded: HashMap<u64, CachedFace>,
@@ -189,6 +191,7 @@ thread_local! {
             memory: memory::MemoryFiles::new(factory),
         }))
     };
+    static IMAGE_SCRATCH: Cell<Vec<(ImageBrush, (f64, f64))>> = const { Cell::new(Vec::new()) };
 }
 
 pub fn supported(scene: &mut impl PaintScene, font: &FontData) -> bool {
@@ -275,7 +278,7 @@ impl GlyphRun<'_> {
         let key = (
             base_key.0,
             base_key.1,
-            Box::from(self.coords),
+            SmallVec::from_slice(self.coords),
             simulations.0,
             skew,
         );
@@ -426,7 +429,8 @@ fn paint(
     glyphs: impl Iterator<Item = Glyph>,
 ) -> bool {
     let [sx, syx, sxy, sy, tx, ty] = transform.as_coeffs();
-    let images = CACHE.with_borrow_mut(|cache| {
+    let mut images = IMAGE_SCRATCH.take();
+    let collected = CACHE.with_borrow_mut(|cache| {
         let cache = cache.as_mut()?;
         let cached = cache.loaded.get(&face)?;
         let outline = if cached.skew {
@@ -450,7 +454,6 @@ fn paint(
         let matrix = [xx, yx, xy, yy].map(|coeff| (coeff / vertical).to_bits());
         let aligned = (yx == 0.0 && xy == 0.0) || (xx == 0.0 && yy == 0.0);
         let (mode, ppem, gdi_measure) = cached.base.profile.rendering(size, aligned);
-        let mut images = Vec::new();
         for glyph in glyphs {
             let gx = f64::from(glyph.x);
             let gy = f64::from(glyph.y);
@@ -512,11 +515,16 @@ fn paint(
                 evict_masks(&mut cache.masks, &mut cache.bytes);
             }
         }
-        Some(images)
+        Some(())
     });
-    let Some(images) = images else { return false };
-    for (image, origin) in images {
-        scene.draw_image(image.as_ref(), Affine::translate(origin));
+    let complete = collected.is_some();
+    if complete {
+        for (image, origin) in &images {
+            scene.draw_image(image.as_ref(), Affine::translate(*origin));
+        }
     }
-    true
+    images.clear();
+    images.shrink_to(MAX_SCRATCH_IMAGES);
+    IMAGE_SCRATCH.set(images);
+    complete
 }

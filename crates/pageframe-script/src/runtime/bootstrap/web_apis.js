@@ -447,3 +447,37 @@
             });
         }
     }
+
+    {
+        const token = Symbol("VisualViewport");
+        const rootClientSize = (name, fallback) => {
+            const root = globalThis.document?.documentElement;
+            return root ? root[name] : globalThis[fallback];
+        };
+        class VisualViewport extends BaseEventTarget {
+            onresize = null;
+            onscroll = null;
+            onscrollend = null;
+            constructor(key) {
+                if (key !== token) throw new TypeError("Illegal constructor");
+                super();
+            }
+            get offsetLeft() { return 0; }
+            get offsetTop() { return 0; }
+            get pageLeft() { return globalThis.scrollX; }
+            get pageTop() { return globalThis.scrollY; }
+            get width() { return rootClientSize("clientWidth", "innerWidth"); }
+            get height() { return rootClientSize("clientHeight", "innerHeight"); }
+            get scale() { return 1; }
+            get [Symbol.toStringTag]() { return "VisualViewport"; }
+        }
+        const visualViewport = new VisualViewport(token);
+        if (!Object.hasOwn(globalThis, "VisualViewport")) globalThis.VisualViewport = VisualViewport;
+        if (!Object.hasOwn(globalThis, "visualViewport")) {
+            Object.defineProperty(globalThis, "visualViewport", {
+                get: () => visualViewport,
+                enumerable: true,
+                configurable: true,
+            });
+        }
+    }

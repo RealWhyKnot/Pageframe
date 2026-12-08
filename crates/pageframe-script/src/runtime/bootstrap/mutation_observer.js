@@ -146,7 +146,7 @@
                 const state = stateOf(this);
                 distribute();
                 state.targets.clear();
-                state.queue.length = 0;
+                state.queue = [];
                 const index = observers.indexOf(this);
                 if (index !== -1) observers.splice(index, 1);
                 refresh();
@@ -177,6 +177,7 @@
             globalThis.Element?.prototype ?? (document.documentElement ? Object.getPrototypeOf(document.documentElement) : null),
             globalThis.CharacterData?.prototype,
             globalThis.Text?.prototype,
+            globalThis.DocumentFragment?.prototype,
             Object.getPrototypeOf(document),
         ].filter(Boolean);
         const owners = (name) => {

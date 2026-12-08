@@ -15,15 +15,15 @@ use style::Atom;
 use style::values::computed::CSSPixelLength;
 use style::values::computed::length_percentage::CalcLengthPercentage;
 use style::values::computed::{Appearance, Contain, ContainerType};
-use style::values::generics::length::{GenericMaxSize, GenericSize};
+use style::values::generics::length::GenericMaxSize;
 use stylo_taffy::CopyStyleGetters;
 use stylo_taffy::TaffyStyloStyle;
 use taffy::{
     AxisStaticEdge, AxisStaticPosition, BlockContext, CoreStyle as _, DetailedLayoutInfo,
-    FlexDirection, FloatInsets, LayoutContainingBlock, LayoutPartialTree, MaybeMath as _, NodeId,
-    OofCandidate, ResolveOrZero, RoundTree, RunMode, TraversePartialTree, TraverseTree,
-    compute_block_layout, compute_cached_layout, compute_flexbox_layout, compute_grid_layout,
-    compute_leaf_layout, compute_oof_layout, prelude::*,
+    FlexDirection, LayoutContainingBlock, LayoutPartialTree, MaybeMath as _, NodeId, OofCandidate,
+    ResolveOrZero, RoundTree, RunMode, TraversePartialTree, TraverseTree, compute_block_layout,
+    compute_cached_layout, compute_flexbox_layout, compute_grid_layout, compute_leaf_layout,
+    compute_oof_layout, prelude::*,
 };
 
 mod aspect_ratio;
@@ -36,6 +36,7 @@ pub(crate) mod fieldset;
 pub(crate) mod generated_content;
 pub(crate) mod image_fallback;
 pub(crate) mod inline;
+mod intrinsic_bounds;
 pub(crate) mod line_clamp;
 pub(crate) mod list;
 pub(crate) mod multicol;
@@ -43,6 +44,7 @@ pub(crate) mod paint_tree;
 pub(crate) mod replaced;
 pub(crate) mod round;
 pub(crate) mod ruby;
+pub(crate) mod skipped_contents;
 pub(crate) mod table;
 mod table_parts;
 pub(crate) mod text_transform;
@@ -174,16 +176,9 @@ impl<'doc> LayoutPassState<'doc> {
         let style = node.primary_styles()?;
         let font_size = style.slow_clone_font_size().used_size().px();
         let scale = self.doc.viewport.scale();
-        let metrics = crate::font_metrics::form_control_metrics(
-            &mut self
-                .doc
-                .font_ctx
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-            style.get_font(),
-            font_size,
-            scale,
-        )?;
+        let metrics = self
+            .doc
+            .cached_form_control_metrics(style.get_font(), font_size, scale)?;
         let ascent = metrics.ascent / scale;
         let descent = metrics.descent / scale;
         let line_height = match style.clone_line_height() {
@@ -305,8 +300,10 @@ impl LayoutPassState<'_> {
     ) -> taffy::tree::LayoutOutput {
         let inputs = self.apply_size_containment(node_id, inputs);
         let inputs = self.apply_aspect_ratio(node_id, inputs);
-        let mut output = match self.keyword_min_width(node_id, &inputs) {
-            Some(floor) => self.dispatch_with_floor(node_id, inputs, block_ctx, floor),
+        let mut output = match self.intrinsic_keywords(node_id, &inputs) {
+            Some(keywords) => {
+                self.dispatch_with_intrinsic_bounds(node_id, inputs, block_ctx, keywords)
+            }
             None => self.dispatch_child_layout(node_id, inputs, block_ctx),
         };
         if self.is_rendered_legend(dom_node_id(node_id)) {
@@ -362,45 +359,6 @@ impl LayoutPassState<'_> {
         };
         let line = layout.lines().next()?;
         Some(line.metrics().line_height / layout.scale())
-    }
-
-    fn keyword_min_width(
-        &mut self,
-        node_id: NodeId,
-        inputs: &taffy::tree::LayoutInput,
-    ) -> Option<f32> {
-        if inputs.sizing_mode == taffy::SizingMode::ContentSize {
-            return None;
-        }
-        let node = &self.nodes[dom_node_id(node_id)];
-        let style = node.primary_styles()?;
-        #[cfg(feature = "writing-mode")]
-        let inline_is_width = !style.writing_mode.is_vertical() && !self.layout_wm.is_vertical();
-        #[cfg(not(feature = "writing-mode"))]
-        let inline_is_width = !style.writing_mode.is_vertical();
-        if !inline_is_width {
-            return None;
-        }
-        let available = match style.get_position().min_width {
-            GenericSize::MinContent => AvailableSpace::MinContent,
-            GenericSize::MaxContent => AvailableSpace::MaxContent,
-            _ => return None,
-        };
-        drop(style);
-        let measure = taffy::tree::LayoutInput {
-            run_mode: RunMode::ComputeSize,
-            sizing_mode: taffy::SizingMode::ContentSize,
-            axis: taffy::RequestedAxis::Horizontal,
-            known_dimensions: taffy::Size::NONE,
-            available_space: taffy::Size {
-                width: available,
-                height: AvailableSpace::MaxContent,
-            },
-            vertical_margins_are_collapsible: taffy::Line::FALSE,
-            ..*inputs
-        };
-        let measured = self.compute_child_layout_in_current_wm(node_id, measure, None);
-        Some(measured.size.width)
     }
 
     fn apply_size_containment(
@@ -480,76 +438,20 @@ impl LayoutPassState<'_> {
         }
     }
 
-    fn dispatch_with_floor(
-        &mut self,
-        node_id: NodeId,
-        inputs: taffy::tree::LayoutInput,
-        block_ctx: Option<&mut BlockContext<'_>>,
-        floor: f32,
-    ) -> taffy::tree::LayoutOutput {
-        let assumed_width = if let Some(width) = inputs.known_dimensions.width {
-            width
-        } else {
-            let measure = taffy::tree::LayoutInput {
-                run_mode: RunMode::ComputeSize,
-                axis: taffy::RequestedAxis::Horizontal,
-                ..inputs
-            };
-            self.dispatch_child_layout(node_id, measure, None)
-                .size
-                .width
-        };
-        if assumed_width >= floor {
-            return self.dispatch_child_layout(node_id, inputs, block_ctx);
-        }
-        let inputs = with_known_width(inputs, floor);
-        let Some(block_ctx) = block_ctx else {
-            return self.dispatch_child_layout(node_id, inputs, None);
-        };
-        let extra = floor - assumed_width;
-        let mut widened = block_ctx.sub_context(0.0, FloatInsets::new(0.0, -extra));
-        let output = self.dispatch_child_layout(node_id, inputs, Some(&mut widened));
-        let contribution = float_contribution(&widened);
-        add_float_contribution(block_ctx, contribution);
-        output
-    }
-
     fn dispatch_child_layout(
         &mut self,
         node_id: NodeId,
         inputs: taffy::tree::LayoutInput,
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::tree::LayoutOutput {
-        #[cfg(feature = "writing-mode")]
-        let orthogonal_percent_basis = self.orthogonal_percent_basis_of(dom_node_id(node_id));
-        #[cfg(not(feature = "writing-mode"))]
-        let orthogonal_percent_basis = None;
-        let form_control = self.form_control_metrics(dom_node_id(node_id));
-        let legend_pass = self.needs_legend_pass(dom_node_id(node_id), &inputs);
-        let node = &mut self.nodes[dom_node_id(node_id)];
-
-        let font_styles = node.primary_styles().map(|style| {
-            use style::values::computed::font::LineHeight;
-
-            let font_size = style.slow_clone_font_size().used_size().px();
-            let line_height = match style.clone_line_height() {
-                LineHeight::Normal => font_size * 1.2,
-                LineHeight::Number(num) => font_size * num.0,
-                LineHeight::Length(value) => value.0.px(),
-            };
-
-            (font_size, line_height)
-        });
-        let font_size = font_styles.map(|styles| styles.0);
-        let resolved_line_height = font_styles.map(|styles| styles.1);
-
-        match &mut node.data {
+        let dom_id = dom_node_id(node_id);
+        let tag = match &self.nodes[dom_id].data {
             NodeData::Text(data) => {
                 // With the new "inline context" architecture all text nodes should be wrapped in an "inline layout context"
                 // and should therefore never be measured individually.
                 #[cfg(feature = "tracing")]
                 tracing::error!(
-                    node_id = ?dom_node_id(node_id),
+                    node_id = ?dom_id,
                     data = ?data,
                     "Tried to lay out text node individually",
                 );
@@ -557,55 +459,68 @@ impl LayoutPassState<'_> {
                 #[cfg(not(feature = "tracing"))]
                 let _ = data;
 
-                taffy::LayoutOutput::HIDDEN
+                return taffy::LayoutOutput::HIDDEN;
             }
             NodeData::Element(element_data) | NodeData::AnonymousBlock(element_data) => {
-                let tag = element_data.name.local.clone();
-                if *tag == *"textarea" {
-                    return self.layout_textarea(
-                        node_id,
-                        inputs,
-                        form_control.as_ref(),
-                        font_size,
-                        resolved_line_height,
-                    );
-                }
-                if matches!(tag.as_ref(), "progress" | "meter") {
-                    let mut output = compute_leaf_layout(
-                        inputs,
-                        &node.layout_style(),
-                        resolve_calc_value,
-                        |_known_size, _available_space| taffy::Size::ZERO,
-                    );
-                    output.baselines.first = Some(output.size.height);
-                    output.baselines.last = Some(output.size.height);
-                    return output;
-                }
-                if *tag == *"input"
-                    && let Some(output) = layout_input_element(
-                        node,
-                        inputs,
-                        form_control.as_ref(),
-                        font_size,
-                        resolved_line_height,
-                    )
-                {
-                    return output;
-                }
-                if is_replaced_element(&tag) {
-                    return layout_replaced_element(node, inputs, orthogonal_percent_basis);
-                }
-                if node.flags.is_table_root() {
-                    return self.layout_table_root(node_id, inputs);
-                }
-                if node.is_ruby_box() {
-                    return self.compute_ruby_layout(dom_node_id(node_id), inputs);
-                }
-                self.layout_container_element(node_id, inputs, block_ctx, legend_pass)
+                element_data.name.local.clone()
             }
-            NodeData::Document(_) => compute_block_layout(self, node_id, inputs, None),
-            NodeData::Comment { .. } => taffy::LayoutOutput::HIDDEN,
+            NodeData::Document(_) => return compute_block_layout(self, node_id, inputs, None),
+            NodeData::Comment { .. } => return taffy::LayoutOutput::HIDDEN,
+        };
+        if *tag == *"textarea" {
+            let form_control = self.form_control_metrics(dom_id);
+            let (font_size, line_height) = resolved_font_metrics(&self.nodes[dom_id]);
+            return self.layout_textarea(
+                node_id,
+                inputs,
+                form_control.as_ref(),
+                font_size,
+                line_height,
+            );
         }
+        if matches!(tag.as_ref(), "progress" | "meter") {
+            let mut output = compute_leaf_layout(
+                inputs,
+                &self.nodes[dom_id].layout_style(),
+                resolve_calc_value,
+                |_known_size, _available_space| taffy::Size::ZERO,
+            );
+            output.baselines.first = Some(output.size.height);
+            output.baselines.last = Some(output.size.height);
+            return output;
+        }
+        if *tag == *"input" {
+            let form_control = self.form_control_metrics(dom_id);
+            let (font_size, line_height) = resolved_font_metrics(&self.nodes[dom_id]);
+            if let Some(output) = layout_input_element(
+                &mut self.nodes[dom_id],
+                inputs,
+                form_control.as_ref(),
+                font_size,
+                line_height,
+            ) {
+                return output;
+            }
+        }
+        if is_replaced_element(&tag) {
+            #[cfg(feature = "writing-mode")]
+            let orthogonal_percent_basis = self.orthogonal_percent_basis_of(dom_id);
+            #[cfg(not(feature = "writing-mode"))]
+            let orthogonal_percent_basis = None;
+            return layout_replaced_element(
+                &mut self.nodes[dom_id],
+                inputs,
+                orthogonal_percent_basis,
+            );
+        }
+        if self.nodes[dom_id].flags.is_table_root() {
+            return self.layout_table_root(node_id, inputs);
+        }
+        if self.nodes[dom_id].is_ruby_box() {
+            return self.compute_ruby_layout(dom_id, inputs);
+        }
+        let legend_pass = self.needs_legend_pass(dom_id, &inputs);
+        self.layout_container_element(node_id, inputs, block_ctx, legend_pass)
     }
 
     fn layout_textarea(
@@ -846,6 +761,20 @@ impl LayoutPassState<'_> {
             }
         }
     }
+}
+
+fn resolved_font_metrics(node: &Node) -> (Option<f32>, Option<f32>) {
+    use style::values::computed::font::LineHeight;
+
+    node.primary_styles().map_or((None, None), |style| {
+        let font_size = style.slow_clone_font_size().used_size().px();
+        let line_height = match style.clone_line_height() {
+            LineHeight::Normal => font_size * 1.2,
+            LineHeight::Number(num) => font_size * num.0,
+            LineHeight::Length(value) => value.0.px(),
+        };
+        (Some(font_size), Some(line_height))
+    })
 }
 
 fn layout_input_element(
