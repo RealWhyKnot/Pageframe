@@ -13,6 +13,11 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **script:** Lazy JS bootstrap and fast listeners/timers (16c0b57)
 - **dom:** Compact nodes, bound caches, and speed up paint (f814dda)
 - **render:** Cache DirectWrite, Vello pipelines, and shell (75bb403)
+- Drop unused self on scrollbar helper (b64b29d)
+
+### Fixed
+
+- Gate device_count to windows tests (74b89a7)
 
 ---
 
