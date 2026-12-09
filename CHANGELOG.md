@@ -4,7 +4,9 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 
 ## Unreleased
 
-_No notable changes yet._
+### Fixed
+
+- **dom:** Keep committed inline layouts across size probes (d2f77d2)
 
 ---
 
