@@ -307,9 +307,11 @@ impl LayoutPassState<'_> {
             axis: RequestedAxis::Horizontal,
             ..inputs
         };
-        self.dispatch_child_layout(node_id, measure, None)
-            .size
-            .width
+        self.guard_size_probe(node_id, RunMode::ComputeSize, |state| {
+            state.dispatch_child_layout(node_id, measure, None)
+        })
+        .size
+        .width
     }
 
     fn measure_height(&mut self, node_id: NodeId, inputs: LayoutInput) -> f32 {
@@ -318,9 +320,11 @@ impl LayoutPassState<'_> {
             axis: RequestedAxis::Vertical,
             ..inputs
         };
-        self.dispatch_child_layout(node_id, measure, None)
-            .size
-            .height
+        self.guard_size_probe(node_id, RunMode::ComputeSize, |state| {
+            state.dispatch_child_layout(node_id, measure, None)
+        })
+        .size
+        .height
     }
 
     fn measure_content_width(

@@ -39,6 +39,8 @@ struct RubyBlockMetrics {
     block_start: f32,
     block_end: f32,
     overflow_top: f32,
+    annotation_rise: f32,
+    annotation_under: f32,
 }
 
 fn pair_columns(children: &[NodeId], is_annotation: impl Fn(NodeId) -> bool) -> Vec<Column> {
@@ -446,13 +448,14 @@ impl LayoutPassState<'_> {
             .font_size(node_id)
             .zip(self.em_above_baseline(node_id))
             .map_or(block_end, |(size, above)| shared_baseline + size - above);
-        self.record_annotation_extent(node_id, rise, under.min(block_end) - block_start);
 
         RubyBlockMetrics {
             baseline,
             block_start,
             block_end,
             overflow_top,
+            annotation_rise: rise,
+            annotation_under: under.min(block_end) - block_start,
         }
     }
 
@@ -529,6 +532,7 @@ impl LayoutPassState<'_> {
 
         let baseline = block.baseline.map(|baseline| baseline + offset.y);
         if inputs.run_mode == RunMode::PerformLayout {
+            self.record_annotation_extent(node_id, block.annotation_rise, block.annotation_under);
             self.commit_ruby_child_layouts(node_id, baseline, &bases, &annotations, offset, size);
         }
 

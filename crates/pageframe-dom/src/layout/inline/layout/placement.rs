@@ -82,6 +82,9 @@ impl LayoutPassState<'_> {
                 (frame.content_block_size - 2.0 * frame.block_offset) * frame.scale,
             );
         }
+        if placement.child_inputs.run_mode == taffy::RunMode::ComputeSize {
+            return;
+        }
 
         let mut ibox_order: u32 = 0;
         let has_inline_boxes = inline_layout.layout.inline_boxes().len() > 0;

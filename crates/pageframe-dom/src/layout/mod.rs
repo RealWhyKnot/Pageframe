@@ -9,6 +9,7 @@ use crate::node::{
 };
 use crate::{document::BaseDocument, dom_node_id, node::Node, taffy_node_id};
 use markup5ever::{LocalName, local_name};
+use std::collections::HashSet;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 use style::Atom;
@@ -45,6 +46,7 @@ pub(crate) mod replaced;
 pub(crate) mod round;
 pub(crate) mod ruby;
 pub(crate) mod skipped_contents;
+mod speculative;
 pub(crate) mod table;
 mod table_parts;
 pub(crate) mod text_transform;
@@ -130,6 +132,8 @@ pub(crate) struct LayoutPassState<'doc> {
     #[cfg(feature = "writing-mode")]
     pub(crate) orthogonal_percent_basis: Option<(crate::NodeId, f32)>,
     pub(crate) ratio_free: Option<crate::NodeId>,
+    size_probe_depth: u32,
+    probe_released: HashSet<crate::NodeId>,
 }
 
 const SCROLLBAR_WIDTH: f32 = 15.0;
@@ -227,6 +231,8 @@ impl<'doc> LayoutPassState<'doc> {
             #[cfg(feature = "writing-mode")]
             orthogonal_percent_basis: None,
             ratio_free: None,
+            size_probe_depth: 0,
+            probe_released: HashSet::new(),
         }
     }
 }
@@ -293,6 +299,17 @@ impl LayoutPassState<'_> {
 
     /// Lay out `node_id` in the writing mode of the currently running algorithm (its parent's)
     pub(crate) fn compute_child_layout_in_current_wm(
+        &mut self,
+        node_id: NodeId,
+        inputs: taffy::tree::LayoutInput,
+        block_ctx: Option<&mut BlockContext<'_>>,
+    ) -> taffy::tree::LayoutOutput {
+        self.guard_size_probe(node_id, inputs.run_mode, |state| {
+            state.run_child_layout_in_current_wm(node_id, inputs, block_ctx)
+        })
+    }
+
+    fn run_child_layout_in_current_wm(
         &mut self,
         node_id: NodeId,
         inputs: taffy::tree::LayoutInput,
@@ -620,6 +637,11 @@ impl LayoutPassState<'_> {
             panic!("Node marked as table root but doesn't have TableContext");
         };
         let context = Arc::clone(context);
+        let forces_layout =
+            context.rows.iter().any(|row| row.is_collapsed) || context.has_collapsed_columns();
+        if forces_layout && inputs.run_mode == RunMode::ComputeSize {
+            self.release_final_layouts(dom_id);
+        }
 
         let mut table_wrapper = TableTreeWrapper {
             doc: self,
@@ -630,9 +652,7 @@ impl LayoutPassState<'_> {
         table_wrapper.size_auto_columns(&inputs);
         let inputs = table_wrapper.widen_for_captions(inputs);
         let mut grid_inputs = inputs;
-        if table_wrapper.ctx.rows.iter().any(|row| row.is_collapsed)
-            || table_wrapper.ctx.has_collapsed_columns()
-        {
+        if forces_layout {
             grid_inputs.run_mode = RunMode::PerformLayout;
         }
         let mut output = compute_grid_layout(&mut table_wrapper, node_id, grid_inputs);
@@ -1189,6 +1209,12 @@ impl taffy::CacheTree for LayoutPassState<'_> {
         inputs: &taffy::LayoutInput,
         layout_output: taffy::LayoutOutput,
     ) {
+        if inputs.run_mode == RunMode::PerformLayout
+            && self.size_probe_depth > 0
+            && self.probe_released.contains(&dom_node_id(node_id))
+        {
+            self.probe_released.clear();
+        }
         self.node_from_id_mut(node_id)
             .cache_mut()
             .store(inputs, layout_output);

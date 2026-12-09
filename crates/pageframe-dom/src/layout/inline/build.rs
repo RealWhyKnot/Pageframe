@@ -423,6 +423,7 @@ pub(crate) fn build_inline_layout_into(
     );
 
     text_layout.text = builder.build_into(&mut text_layout.layout);
+    text_layout.has_committed_lines = false;
     text_layout.text.shrink_to_fit();
     text_layout.set_bidi_controls(layout_ctx.bidi_control_offsets());
     for inline_box in text_layout.layout.inline_boxes_mut() {

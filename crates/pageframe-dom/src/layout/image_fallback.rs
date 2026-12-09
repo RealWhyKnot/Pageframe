@@ -5,10 +5,11 @@ use parley::AlignmentOptions;
 use stylo_taffy::CopyStyleGetters;
 use taffy::prelude::TaffyAuto;
 use taffy::{
-    CoreStyle, LayoutInput, LayoutOutput, MaybeResolve, ResolveOrZero, Size, compute_leaf_layout,
+    CoreStyle, LayoutInput, LayoutOutput, MaybeResolve, ResolveOrZero, RunMode, Size,
+    compute_leaf_layout,
 };
 
-pub(crate) fn layout(node: &mut Node, mut inputs: LayoutInput) -> LayoutOutput {
+pub(crate) fn layout(node: &mut Node, inputs: LayoutInput) -> LayoutOutput {
     let Some(element) = node.element_data_mut() else {
         return LayoutOutput::HIDDEN;
     };
@@ -18,6 +19,30 @@ pub(crate) fn layout(node: &mut Node, mut inputs: LayoutInput) -> LayoutOutput {
     let SpecialElementData::ImageFallback(mut fallback) = element.special_data.take() else {
         return LayoutOutput::HIDDEN;
     };
+    let committed = (inputs.run_mode == RunMode::ComputeSize
+        && fallback.layout.has_committed_lines)
+        .then(|| (fallback.inset, fallback.layout.clone()));
+    let output = layout_fallback(node, &mut fallback, inputs);
+    if let Some((inset, layout)) = committed {
+        fallback.inset = inset;
+        fallback.layout = layout;
+    } else if inputs.run_mode == RunMode::PerformLayout {
+        fallback.layout.has_committed_lines = true;
+    }
+    if let Some(element) = node.element_data_mut() {
+        element.special_data = SpecialElementData::ImageFallback(fallback);
+    }
+    output
+}
+
+fn layout_fallback(
+    node: &Node,
+    fallback: &mut crate::node::ImageFallback,
+    mut inputs: LayoutInput,
+) -> LayoutOutput {
+    let element = node
+        .element_data()
+        .expect("image fallback node must be an element");
     let scale = fallback.layout.layout.scale();
     let source = element.attr(local_name!("src"));
     let has_source = source.is_some();
@@ -73,7 +98,7 @@ pub(crate) fn layout(node: &mut Node, mut inputs: LayoutInput) -> LayoutOutput {
             .resolve_or_zero(inputs.parent_size.width, resolve_calc_value);
     let mut output = compute_leaf_layout(inputs, &style, resolve_calc_value, |known, available| {
         measure_fallback_size(
-            &mut fallback,
+            fallback,
             known,
             available,
             specified,
@@ -90,7 +115,7 @@ pub(crate) fn layout(node: &mut Node, mut inputs: LayoutInput) -> LayoutOutput {
     });
     let content_width = (output.size.width - pb.horizontal_axis_sum() - inset).max(0.0);
     finalize_fallback_lines(
-        &mut fallback,
+        fallback,
         &mut output,
         &FallbackLineParams {
             content_width,
@@ -103,9 +128,6 @@ pub(crate) fn layout(node: &mut Node, mut inputs: LayoutInput) -> LayoutOutput {
             sized,
         },
     );
-    if let Some(element) = node.element_data_mut() {
-        element.special_data = SpecialElementData::ImageFallback(fallback);
-    }
     output
 }
 

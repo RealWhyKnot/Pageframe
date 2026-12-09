@@ -266,7 +266,7 @@ impl LayoutPassState<'_> {
         block_ctx: &mut BlockContext,
         float: PendingFloat,
         min_y: f32,
-        container_pb: taffy::Rect<f32>,
+        options: &LineLayoutOptions,
         oof_candidates: &mut OofCandidates,
     ) {
         let PendingFloat {
@@ -286,9 +286,12 @@ impl LayoutPassState<'_> {
             false,
         );
 
+        if options.float_child_inputs.run_mode == taffy::RunMode::ComputeSize {
+            return;
+        }
         let location = taffy::Point {
-            x: pos.x + margin.left + container_pb.left,
-            y: pos.y + margin.top + container_pb.top,
+            x: pos.x + margin.left + options.container_pb.left,
+            y: pos.y + margin.top + options.container_pb.top,
         };
         let layout = self.nodes[node_id].unrounded_layout_mut();
         layout.size = output.size;
@@ -430,13 +433,7 @@ impl LayoutPassState<'_> {
         if !loop_state.pending_floats.is_empty() {
             let min_y = f64_to_f32(state.line_y()) / scale;
             for float in loop_state.pending_floats.drain(..) {
-                self.place_inline_float(
-                    block_ctx,
-                    float,
-                    min_y,
-                    options.container_pb,
-                    oof_candidates,
-                );
+                self.place_inline_float(block_ctx, float, min_y, options, oof_candidates);
             }
             loop_state.has_active_floats = true;
         }
@@ -536,13 +533,7 @@ impl LayoutPassState<'_> {
                     <= state.line_max_advance() + 0.001 * scale);
         if fits_on_line {
             let min_y = f64_to_f32(state.line_y()) / scale;
-            self.place_inline_float(
-                block_ctx,
-                float,
-                min_y,
-                options.container_pb,
-                oof_candidates,
-            );
+            self.place_inline_float(block_ctx, float, min_y, options, oof_candidates);
 
             let min_y = state.line_y() / f64::from(scale);
             loop_state.line_slot =

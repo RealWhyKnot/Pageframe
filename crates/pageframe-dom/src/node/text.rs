@@ -61,6 +61,7 @@ pub struct TextLayout {
     pub percent_basis: f32,
     pub has_percent_edges: bool,
     pub has_clone_spans: bool,
+    pub has_committed_lines: bool,
     rare: Option<Box<TextLayoutRare>>,
 }
 
