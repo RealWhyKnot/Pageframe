@@ -4,6 +4,12 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 
 ## Unreleased
 
+_No notable changes yet._
+
+---
+
+## [v0.2.1](https://github.com/RealWhyKnot/Pageframe/releases/tag/v0.2.1) - 2026-12-09
+
 ### Fixed
 
 - **dom:** Keep committed inline layouts across size probes (d2f77d2)
