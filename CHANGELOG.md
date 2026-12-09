@@ -4,6 +4,10 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 
 ## Unreleased
 
+### Breaking
+
+- Expand web compat and speed up hot paths (8bf08c6)
+
 ### Changed
 
 - **render:** Collapse anyrender into pageframe-render (d7bab06)
