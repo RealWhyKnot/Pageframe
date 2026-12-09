@@ -113,7 +113,7 @@ dependencies = [
 
 [[package]]
 name = "accesskit_xplat"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "accesskit",
  "accesskit_android",
@@ -1144,7 +1144,7 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "debug_timer"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "defmt"
@@ -3195,7 +3195,7 @@ checksum = "13c45bb4a6ae1280ec0803b1ef9d3455eb50f01efbbe1447ab020f1d54fba9d8"
 
 [[package]]
 name = "pageframe"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bytemuck",
  "cursor-icon",
@@ -3230,7 +3230,7 @@ dependencies = [
 
 [[package]]
 name = "pageframe-devtools"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "blitz-chrome-devtools-frontend",
  "cssparser",
@@ -3246,7 +3246,7 @@ dependencies = [
 
 [[package]]
 name = "pageframe-dom"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "accesskit",
  "app_units",
@@ -3297,7 +3297,7 @@ dependencies = [
 
 [[package]]
 name = "pageframe-html"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "html5ever",
  "pageframe-dom",
@@ -3308,7 +3308,7 @@ dependencies = [
 
 [[package]]
 name = "pageframe-paint"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bytemuck",
  "color",
@@ -3330,7 +3330,7 @@ dependencies = [
 
 [[package]]
 name = "pageframe-render"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bytemuck",
  "color",
@@ -3362,7 +3362,7 @@ dependencies = [
 
 [[package]]
 name = "pageframe-script"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "boa_engine",
  "boa_gc",
@@ -3387,7 +3387,7 @@ dependencies = [
 
 [[package]]
 name = "pageframe-shell"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "accesskit",
  "accesskit_xplat",
@@ -3412,7 +3412,7 @@ dependencies = [
 
 [[package]]
 name = "pageframe-test-harness"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "keyboard-types",
  "pageframe-dom",
@@ -3423,7 +3423,7 @@ dependencies = [
 
 [[package]]
 name = "pageframe-traits"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "atomic_refcell",
  "bitflags 2.13.2",
@@ -4590,7 +4590,7 @@ dependencies = [
 
 [[package]]
 name = "stylo_taffy"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bitflags 2.13.2",
  "stylo",
@@ -6233,7 +6233,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "wpt"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "atomic_float",
  "bitflags 2.13.2",
