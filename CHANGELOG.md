@@ -4,6 +4,12 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 
 ## Unreleased
 
+_No notable changes yet._
+
+---
+
+## [v0.2.0](https://github.com/RealWhyKnot/Pageframe/releases/tag/v0.2.0) - 2026-12-08
+
 ### Breaking
 
 - Expand web compat and speed up hot paths (8bf08c6)
