@@ -1,6 +1,5 @@
 #[expect(
     clippy::inline_always,
-    clippy::ref_as_ptr,
     reason = "windows_core::implement macro expansion"
 )]
 mod imp {

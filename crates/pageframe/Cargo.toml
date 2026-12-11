@@ -59,7 +59,7 @@ pageframe-test-harness = { workspace = true }
 pollster = { workspace = true }
 
 [target.'cfg(windows)'.dev-dependencies]
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Media_MediaFoundation",
     "Win32_System_Com",
