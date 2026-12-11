@@ -8,6 +8,7 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 
 - **deps-dev:** Bump the lint group with 2 updates (83708f7)
 - **deps:** Bump the cargo group across 1 directory with 19 updates (f4b8a29)
+- **deps:** Bump html-escape from 0.2.15 to 0.3.1 (886016d)
 
 ---
 
