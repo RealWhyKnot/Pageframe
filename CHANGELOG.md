@@ -10,6 +10,7 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **deps:** Bump the cargo group across 1 directory with 19 updates (f4b8a29)
 - **deps:** Bump skrifa from 0.44.0 to 0.48.0 (c1f8711)
 - **deps:** Bump wptreport to 0.1.2 and adapt run_info (2026.12.11.0-7203) (4806610)
+- **deps:** Bump windows and windows-core to 0.101.0 (2026.12.11.0-7203) (593bd73)
 
 ---
 
