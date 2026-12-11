@@ -4,7 +4,9 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 
 ## Unreleased
 
-_No notable changes yet._
+### Changed
+
+- **deps-dev:** Bump the lint group with 2 updates (83708f7)
 
 ---
 
