@@ -77,7 +77,7 @@ taffy = { git = "https://github.com/DioxusLabs/taffy", rev = "4aca4f4933aa9cb7a3
     "detailed_layout_info",
 ] }
 parley = { version = "0.12", default-features = false, features = ["std"] }
-skrifa = { version = "0.44", default-features = false, features = [
+skrifa = { version = "0.48", default-features = false, features = [
     "std",
 ] } # Should match parley and vello versions
 
