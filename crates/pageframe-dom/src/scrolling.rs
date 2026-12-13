@@ -571,6 +571,28 @@ impl BaseDocument {
         }
     }
 
+    pub(crate) fn clamp_layout_scroll(&mut self) {
+        self.clamp_viewport_scroll();
+        for &(id, changed) in &self.scratch.layout_changed_nodes {
+            if !changed
+                || self
+                    .nodes
+                    .get(id)
+                    .is_none_or(|node| *node.scroll_offset() == Point::ZERO)
+            {
+                continue;
+            }
+            let (current, min, max) = self.scroll_state(ScrollTarget::Node(id), true);
+            let clamped = Point {
+                x: current.x.clamp(min.x, max.x),
+                y: current.y.clamp(min.y, max.y),
+            };
+            if clamped != current {
+                *self.nodes[id].scroll_offset_mut() = clamped;
+            }
+        }
+    }
+
     pub(crate) fn clamp_viewport_scroll(&mut self) {
         let (current, min, max) = self.scroll_state(ScrollTarget::Viewport, true);
         let clamped = Point {

@@ -330,6 +330,7 @@ impl BaseDocument {
             self.resolve_layout();
             timer.record_time("layout");
             self.resolve_container_queries(root_node_id, current_time_for_animations);
+            self.clamp_layout_scroll();
             timer.record_time("container");
             self.nodes.bump_geometry_generation();
         } else {
