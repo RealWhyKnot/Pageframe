@@ -2010,7 +2010,8 @@ impl BaseDocument {
 
     // Takes (x, y) co-ordinates (relative to the )
     pub fn hit(&self, pos_x: f32, pos_y: f32) -> Option<HitResult> {
-        self.select_popup_hit(pos_x, pos_y)
+        self.date_popup_hit(pos_x, pos_y)
+            .or_else(|| self.select_popup_hit(pos_x, pos_y))
             .or_else(|| self.hit_with_control(pos_x, pos_y).0)
     }
 
@@ -2395,7 +2396,10 @@ impl BaseDocument {
             y: pos_y - scroll.y.to_f32().unwrap_or(0.0),
         });
 
-        let (hit, control) = match self.select_popup_hit(pos_x, pos_y) {
+        let (hit, control) = match self
+            .date_popup_hit(pos_x, pos_y)
+            .or_else(|| self.select_popup_hit(pos_x, pos_y))
+        {
             Some(hit) => (Some(hit), None),
             None => self.hit_with_control(pos_x, pos_y),
         };

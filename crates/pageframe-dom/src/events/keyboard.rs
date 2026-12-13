@@ -120,6 +120,7 @@ fn handle_control_key(
                     doc.focus_next_node()
                 };
                 if let Some(id) = next {
+                    doc.date_edge(id, backwards);
                     doc.scroll_into_view(
                         id,
                         ScrollBehavior::Instant,
@@ -177,6 +178,9 @@ pub(crate) fn handle_key_or_input_event<F: FnMut(DomEvent)>(
         return;
     }
     if let KeyboardOrTextInputEvent::KeyPress(event) = &event {
+        if event.state.is_pressed() && doc.date_key(target, event, &mut dispatch_event) {
+            return;
+        }
         if handle_control_key(doc, target, event, &mut dispatch_event) {
             return;
         }

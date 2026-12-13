@@ -1418,6 +1418,8 @@ pub struct ImageFallback {
 
 #[derive(Debug, Clone, Default)]
 pub struct DateField {
+    pub(crate) edit: crate::layout::date_field::Edit,
+    pub(crate) segments: Vec<std::ops::Range<f32>>,
     pub layout: TextLayout,
     pub edit_width: f32,
     pub line_height: f32,
@@ -1426,6 +1428,11 @@ pub struct DateField {
 }
 
 impl DateField {
+    #[must_use]
+    pub fn selection(&self) -> Option<&std::ops::Range<f32>> {
+        self.segments.get(self.edit.current)
+    }
+
     pub const FIELD_PADDING: f32 = 1.0;
 
     #[must_use]

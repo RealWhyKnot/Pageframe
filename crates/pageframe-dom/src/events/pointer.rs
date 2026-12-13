@@ -553,6 +553,12 @@ pub(crate) fn handle_pointerdown(
     }
 
     if button == MouseEventButton::Main
+        && doc.date_pointer(hit.node_id, page_x, page_y, dispatch_event)
+    {
+        return;
+    }
+
+    if button == MouseEventButton::Main
         && doc.nodes[hit.node_id]
             .element_data()
             .is_some_and(|el| el.is_range_input() && !el.is_disabled())
@@ -804,6 +810,10 @@ fn handle_element_click(
         return true;
     }
 
+    if matches!(el.special_data, SpecialElementData::DateField(_)) {
+        doc.date_click(node_id, event.page_x(), event.page_y(), dispatch_event);
+        return true;
+    }
     match el.name.local {
         local_name!("select") => {
             generate_focus_events(

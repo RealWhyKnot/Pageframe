@@ -56,6 +56,24 @@ impl ElementCx<'_, '_> {
             None,
             None,
             |scene| {
+                if self.node.is_focussed()
+                    && field.indicator.visible
+                    && let Some(span) = field.selection()
+                {
+                    let selection = Rect::new(
+                        content.x0 + f64::from(span.start) * self.scale,
+                        clip.y0,
+                        content.x0 + f64::from(span.end) * self.scale,
+                        clip.y1,
+                    );
+                    scene.fill(
+                        Fill::NonZero,
+                        self.transform,
+                        crate::SELECTION_COLOR,
+                        None,
+                        &selection,
+                    );
+                }
                 crate::text::stroke_text(
                     scene,
                     field.layout.layout.lines(),

@@ -45,6 +45,7 @@ log-phase-times = ["debug_timer/enable"]
 devtools = []
 
 [dependencies]
+chrono = { workspace = true }
 # Pageframe dependencies
 pageframe-traits = { workspace = true }
 stylo_taffy = { workspace = true, features = ["default"] }

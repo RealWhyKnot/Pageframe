@@ -26,8 +26,16 @@ const MONTHS: [&str; 12] = [
 const YEAR_MAX: &str = "275760";
 const FIELD_PADDING: f32 = DateField::FIELD_PADDING;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+mod edit;
+mod input;
+mod picker;
+mod popup;
+pub(crate) use edit::Edit;
+pub use popup::{DateCell, DatePopup};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Kind {
+    #[default]
     Date,
     Time,
     DateTime,
@@ -162,124 +170,6 @@ fn year_text(year: u32) -> String {
     format!("{year:04}")
 }
 
-fn date_parts(parts: &mut Vec<Part>, date: Option<(u32, u32, u32)>) {
-    parts.push(field(
-        date.map(|(_, month, _)| format!("{month:02}")),
-        "mm",
-        &["12"],
-    ));
-    parts.push(Part::Text("/"));
-    parts.push(field(
-        date.map(|(_, _, day)| format!("{day:02}")),
-        "dd",
-        &["31"],
-    ));
-    parts.push(Part::Text("/"));
-    parts.push(field(
-        date.map(|(year, _, _)| year_text(year)),
-        "yyyy",
-        &[YEAR_MAX],
-    ));
-}
-
-fn time_parts(parts: &mut Vec<Part>, time: Option<&Time>, step: Option<f64>) {
-    let step_seconds = step.unwrap_or(60.0);
-    let fraction_step = step_seconds.fract() != 0.0;
-    let has_millisecond =
-        fraction_step || time.is_some_and(|time| time.millisecond.is_some_and(|ms| ms != 0));
-    let has_second =
-        has_millisecond || step_seconds % 60.0 != 0.0 || time.is_some_and(|time| time.second != 0);
-    parts.push(field(
-        time.map(|time| {
-            let hour = match time.hour % 12 {
-                0 => 12,
-                hour => hour,
-            };
-            format!("{hour:02}")
-        }),
-        "--",
-        &["12"],
-    ));
-    parts.push(Part::Text(":"));
-    parts.push(field(
-        time.map(|time| format!("{:02}", time.minute)),
-        "--",
-        &["59"],
-    ));
-    if has_second {
-        parts.push(Part::Text(":"));
-        parts.push(field(
-            time.map(|time| format!("{:02}", time.second)),
-            "--",
-            &["59"],
-        ));
-    }
-    if has_millisecond {
-        parts.push(Part::Text("."));
-        parts.push(field(
-            time.map(|time| format!("{:03}", time.millisecond.unwrap_or(0))),
-            "---",
-            &["999"],
-        ));
-    }
-    parts.push(Part::Text(" "));
-    parts.push(field(
-        time.map(|time| if time.hour < 12 { "AM" } else { "PM" }.to_owned()),
-        "--",
-        &["AM", "PM"],
-    ));
-}
-
-fn parts_for(kind: Kind, value: &str, step: Option<f64>) -> Vec<Part> {
-    let mut parts = Vec::new();
-    match kind {
-        Kind::Date => date_parts(&mut parts, parse_date(value)),
-        Kind::Time => time_parts(&mut parts, parse_time(value).as_ref(), step),
-        Kind::DateTime => {
-            let parsed = value
-                .split_once(['T', ' '])
-                .and_then(|(date, time)| Some((parse_date(date)?, parse_time(time)?)));
-            date_parts(&mut parts, parsed.as_ref().map(|(date, _)| *date));
-            parts.push(Part::Text(" "));
-            time_parts(&mut parts, parsed.as_ref().map(|(_, time)| time), step);
-        }
-        Kind::Month => {
-            let month = parse_month(value);
-            let longest = MONTHS.iter().map(|name| name.len()).max().unwrap_or(0);
-            parts.push(field(
-                month.and_then(|(_, month)| {
-                    let index = usize::try_from(month).ok()?.checked_sub(1)?;
-                    MONTHS.get(index).map(|name| (*name).to_owned())
-                }),
-                &"-".repeat(longest),
-                &MONTHS,
-            ));
-            parts.push(Part::Text(" "));
-            parts.push(field(
-                month.map(|(year, _)| year_text(year)),
-                "----",
-                &[YEAR_MAX],
-            ));
-        }
-        Kind::Week => {
-            let week = parse_week(value);
-            parts.push(Part::Text("Week "));
-            parts.push(field(
-                week.map(|(_, week)| format!("{week:02}")),
-                "--",
-                &["53"],
-            ));
-            parts.push(Part::Text(", "));
-            parts.push(field(
-                week.map(|(year, _)| year_text(year)),
-                "----",
-                &[YEAR_MAX],
-            ));
-        }
-    }
-    parts
-}
-
 fn edit_width(
     doc: &BaseDocument,
     font_styles: &FontStyles,
@@ -323,9 +213,18 @@ pub(crate) fn prepare(doc: &mut BaseDocument, node_id: NodeId) {
         .attr(local_name!("step"))
         .and_then(|step| step.trim().parse::<f64>().ok())
         .filter(|step| step.is_finite() && *step > 0.0);
-    let parts = parts_for(kind, value, step);
+    let mut edit = match &element.special_data {
+        SpecialElementData::DateField(old) if old.edit.matches(kind, value, step) => {
+            old.edit.clone()
+        }
+        _ => Edit::parse(kind, value, step),
+    };
+    let parts = edit.parts();
     let hidden = element.element_state.contains(ElementState::DISABLED)
         || element.has_attr(local_name!("readonly"));
+    if hidden {
+        edit.close();
+    }
     let font_size = styles.slow_clone_font_size().used_size().px();
     let scale = doc.viewport.scale();
     let Some(edit_width) = edit_width(doc, styles.get_font(), font_size, &parts) else {
@@ -384,8 +283,11 @@ pub(crate) fn prepare(doc: &mut BaseDocument, node_id: NodeId) {
     layout.text = builder.build_into(&mut layout.layout);
     drop(fonts);
     layout.layout.break_all_lines(None);
+    let segments = segment_bounds(&layout, scale);
     if let Some(element) = doc.nodes[node_id].element_data_mut() {
         element.special_data = SpecialElementData::DateField(Box::new(DateField {
+            edit,
+            segments,
             layout,
             edit_width,
             line_height,
@@ -393,6 +295,23 @@ pub(crate) fn prepare(doc: &mut BaseDocument, node_id: NodeId) {
             indicator,
         }));
     }
+}
+
+fn segment_bounds(layout: &TextLayout, scale: f32) -> Vec<std::ops::Range<f32>> {
+    let mut positions = Vec::new();
+    for line in layout.layout.lines() {
+        for item in line.items() {
+            if let parley::PositionedLayoutItem::InlineBox(placed) = item {
+                positions.push(placed.x / scale);
+            }
+        }
+    }
+    positions
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| pair[0]..pair[1] + FIELD_PADDING)
+        .collect()
 }
 
 fn line_metrics(

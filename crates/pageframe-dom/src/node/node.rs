@@ -1040,6 +1040,9 @@ impl Node {
     )]
     pub fn blur(&mut self, shell_provider: Arc<dyn ShellProvider>) {
         if let Some(data) = self.element_data_mut() {
+            if let crate::node::SpecialElementData::DateField(field) = &mut data.special_data {
+                field.edit.close();
+            }
             data.element_state
                 .remove(ElementState::FOCUS | ElementState::FOCUSRING);
         }
