@@ -757,6 +757,28 @@ fn handle_radio_click(
     );
 }
 
+fn activate_label(
+    doc: &mut BaseDocument,
+    label: NodeId,
+    event: &PageframePointerEvent,
+    dispatch_event: &mut dyn FnMut(DomEvent),
+) -> bool {
+    let Some(target) = doc.label_bound_input_element(label) else {
+        return false;
+    };
+    let Some(control) = target.element_data() else {
+        return false;
+    };
+    if control.is_disabled() || control.input_type().as_deref() == Some("hidden") {
+        return false;
+    }
+    let id = target.id;
+    let click = target.synthetic_click_event_data(event.mods);
+    super::focus_node(doc, id, dispatch_event);
+    dispatch_event(DomEvent::new(id, DomEventData::Click(click)));
+    true
+}
+
 fn handle_element_click(
     doc: &mut BaseDocument,
     node_id: NodeId,
@@ -819,16 +841,7 @@ fn handle_element_click(
                 }
             }
         }
-        local_name!("label") => {
-            // Clicking labels triggers click, and possibly input event, of associated input
-            if let Some(target_node_id) = doc.label_bound_input_element(node_id).map(|node| node.id)
-                && let Some(target_node) = doc.get_node_mut(target_node_id)
-            {
-                let syn_event = target_node.synthetic_click_event_data(event.mods);
-                handle_click(doc, target_node_id, &syn_event, dispatch_event);
-                return true;
-            }
-        }
+        local_name!("label") => return activate_label(doc, node_id, event, dispatch_event),
         local_name!("a") => {
             if let Some(href) = el.attr(local_name!("href")).map(str::to_string) {
                 if let Some(url) = doc.url.resolve_relative(&href) {
@@ -860,11 +873,14 @@ fn handle_element_click(
             if let Some(form_owner) = doc.controls_to_form.get(&node_id) {
                 doc.submit_form(*form_owner, node_id);
             }
+            return true;
         }
         #[cfg(feature = "file-input")]
         local_name!("input") if el.input_type().as_deref() == Some("file") => {
             handle_file_input_click(doc, node_id);
+            return true;
         }
+        local_name!("input") | local_name!("button") => return true,
         _ => {}
     }
 
