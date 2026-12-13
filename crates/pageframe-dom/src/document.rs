@@ -376,6 +376,7 @@ pub struct BaseDocument {
     pub(crate) last_client_pointer_position: Option<taffy::Point<f32>>,
     /// The node which is currently focussed (if any)
     pub(crate) focus_node_id: Option<NodeId>,
+    pub(crate) space_key_target: Option<NodeId>,
     pub(crate) url_target: UrlTarget,
     pub(crate) top_layer: Vec<NodeId>,
     pub(crate) backdrop_styles: HashMap<NodeId, ServoArc<ComputedValues>>,
@@ -698,6 +699,7 @@ impl BaseDocument {
             hover_node_is_text: false,
             last_client_pointer_position: None,
             focus_node_id: None,
+            space_key_target: None,
             top_layer: Vec::new(),
             backdrop_styles: HashMap::new(),
             modal_openers: HashMap::new(),
@@ -1260,6 +1262,7 @@ impl BaseDocument {
                     self.nodes[id].remove_focus_within();
                 }
             }
+            self.space_key_target = None;
             self.focus_node_id = None;
             if self.select_popup.take().is_some() {
                 self.bump_global_paint_epoch();
@@ -2133,6 +2136,7 @@ impl BaseDocument {
                     node.remove_focus_within();
                 });
             }
+            self.space_key_target = None;
             self.focus_node_id = None;
             if self.select_popup.take().is_some() {
                 self.bump_global_paint_epoch();
@@ -2246,6 +2250,7 @@ impl BaseDocument {
             self.invalidate_paint_epochs_for_node(old_focus_id);
         }
         self.invalidate_paint_epochs_for_node(focus_node_id);
+        self.space_key_target = None;
         self.focus_node_id = Some(focus_node_id);
         if self
             .select_popup

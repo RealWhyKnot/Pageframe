@@ -1,6 +1,8 @@
 use crate::events::focus::generate_focus_events;
 use crate::{BaseDocument, node::GeneratedTextInputEvent, util::ACTION_MOD};
+use crate::{ScrollBehavior, ScrollLogicalPosition};
 use keyboard_types::{Key, Modifiers, NamedKey};
+use markup5ever::local_name;
 use pageframe_traits::node_id::NodeId;
 use pageframe_traits::{
     SmolStr,
@@ -31,6 +33,107 @@ fn is_modifier_key(key: &Key) -> bool {
                 | NamedKey::SymbolLock
         )
     )
+}
+
+fn activatable(doc: &BaseDocument, target: NodeId, space: bool) -> bool {
+    if doc.focus_node_id != Some(target) || doc.is_inert(target) {
+        return false;
+    }
+    let Some(el) = doc
+        .get_node(target)
+        .and_then(crate::node::Node::element_data)
+    else {
+        return false;
+    };
+    if el.is_disabled() {
+        return false;
+    }
+    match el.name.local {
+        local_name!("button") | local_name!("summary") => true,
+        local_name!("a") => !space && el.attr(local_name!("href")).is_some(),
+        local_name!("input") => match el.input_type().as_deref() {
+            Some("checkbox" | "radio") => space,
+            Some("button" | "submit" | "reset" | "file" | "image") => true,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+pub(super) fn is_space(event: &PageframeKeyEvent) -> bool {
+    matches!(&event.key, Key::Character(text) if text == " ")
+}
+
+fn activation_key(event: &PageframeKeyEvent) -> bool {
+    !event.is_composing
+        && !event
+            .modifiers
+            .intersects(Modifiers::CONTROL | Modifiers::META | Modifiers::ALT)
+}
+
+pub(super) fn release_space(
+    doc: &mut BaseDocument,
+    target: NodeId,
+    event: &PageframeKeyEvent,
+    dispatch: &mut dyn FnMut(DomEvent),
+) {
+    if is_space(event)
+        && doc.space_key_target.take() == Some(target)
+        && activation_key(event)
+        && activatable(doc, target, true)
+    {
+        dispatch(DomEvent::new(
+            target,
+            doc.nodes[target].synthetic_click_event(event.modifiers),
+        ));
+    }
+}
+
+fn handle_control_key(
+    doc: &mut BaseDocument,
+    target: NodeId,
+    event: &PageframeKeyEvent,
+    dispatch_event: &mut dyn FnMut(DomEvent),
+) -> bool {
+    if event.state.is_pressed() && activation_key(event) {
+        if event.key == Key::Named(NamedKey::Enter) && activatable(doc, target, false) {
+            dispatch_event(DomEvent::new(
+                target,
+                doc.nodes[target].synthetic_click_event(event.modifiers),
+            ));
+            return true;
+        }
+        if is_space(event) && activatable(doc, target, true) {
+            if !event.is_auto_repeating {
+                doc.space_key_target = Some(target);
+            }
+            return true;
+        }
+    }
+    if event.key == Key::Named(NamedKey::Tab) {
+        let backwards = event.modifiers.contains(Modifiers::SHIFT);
+        generate_focus_events(
+            doc,
+            &mut |doc| {
+                let next = if backwards {
+                    doc.focus_prev_node()
+                } else {
+                    doc.focus_next_node()
+                };
+                if let Some(id) = next {
+                    doc.scroll_into_view(
+                        id,
+                        ScrollBehavior::Instant,
+                        ScrollLogicalPosition::Nearest,
+                        ScrollLogicalPosition::Nearest,
+                    );
+                }
+            },
+            dispatch_event,
+        );
+        return true;
+    }
+
+    false
 }
 
 pub(crate) fn handle_key_or_input_event<F: FnMut(DomEvent)>(
@@ -74,19 +177,7 @@ pub(crate) fn handle_key_or_input_event<F: FnMut(DomEvent)>(
         return;
     }
     if let KeyboardOrTextInputEvent::KeyPress(event) = &event {
-        if event.key == Key::Named(NamedKey::Tab) {
-            let backwards = event.modifiers.contains(Modifiers::SHIFT);
-            generate_focus_events(
-                doc,
-                &mut |doc| {
-                    if backwards {
-                        doc.focus_prev_node();
-                    } else {
-                        doc.focus_next_node();
-                    }
-                },
-                &mut dispatch_event,
-            );
+        if handle_control_key(doc, target, event, &mut dispatch_event) {
             return;
         }
 

@@ -244,6 +244,9 @@ pub(crate) fn handle_dom_event<F: FnMut(DomEvent)>(
         DomEventData::Click(event) => {
             handle_click(doc, target_node_id, event, &mut dispatch_event);
         }
+        DomEventData::KeyUp(event) => {
+            keyboard::release_space(doc, target_node_id, event, &mut dispatch_event);
+        }
         DomEventData::KeyDown(event) => {
             handle_key_or_input_event(
                 doc,
@@ -271,7 +274,6 @@ pub(crate) fn handle_dom_event<F: FnMut(DomEvent)>(
         | DomEventData::MouseUp(_)
         | DomEventData::PointerCancel(_)
         | DomEventData::KeyPress(_)
-        | DomEventData::KeyUp(_)
         | DomEventData::Input(_)
         | DomEventData::Change(_)
         | DomEventData::ContextMenu(_)

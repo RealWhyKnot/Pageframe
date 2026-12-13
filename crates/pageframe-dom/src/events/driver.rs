@@ -370,6 +370,9 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
             let event_state = self.run_handler_event(&mut event, EventState::default());
             if !event_state.is_cancelled() {
                 self.run_default_action(&mut event);
+            } else if matches!(&event.data, DomEventData::KeyUp(event) if super::keyboard::is_space(event))
+            {
+                self.doc.inner_mut().space_key_target = None;
             }
         }
     }
