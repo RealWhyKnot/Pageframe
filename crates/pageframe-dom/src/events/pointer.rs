@@ -26,7 +26,7 @@ use crate::{
     scrolling::{FlingState, ScrollAnimationState},
 };
 
-use super::focus::generate_focus_events;
+use super::focus::{generate_focus_events, pointer_focus_target};
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PanState {
@@ -570,6 +570,11 @@ pub(crate) fn handle_pointerdown(
     match classify_click_target(doc, actual_target) {
         ClickTarget::Disabled => (),
         ClickTarget::SelectableText => {
+            if button == MouseEventButton::Main
+                && let Some(id) = pointer_focus_target(doc, actual_target)
+            {
+                super::focus_node(doc, id, dispatch_event);
+            }
             // Handle text selection for non-input elements
             if let Some((inline_root_id, byte_offset)) = doc.find_text_position(page_x, page_y) {
                 doc.set_text_selection(inline_root_id, byte_offset, inline_root_id, byte_offset);
@@ -925,7 +930,7 @@ pub(crate) fn handle_click(
     }
 
     // If nothing is matched then clear focus
-    if !matched && !doc.has_focus_in_modal() {
+    if !matched && !doc.has_focus_in_modal() && pointer_focus_target(doc, target).is_none() {
         generate_focus_events(doc, &mut |doc| doc.clear_focus(), dispatch_event);
     }
 

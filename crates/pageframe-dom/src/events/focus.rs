@@ -1,6 +1,28 @@
-use pageframe_traits::events::{DomEvent, DomEventData, PageframeFocusEvent};
+use markup5ever::local_name;
+use pageframe_traits::{
+    events::{DomEvent, DomEventData, PageframeFocusEvent},
+    node_id::NodeId,
+};
 
 use crate::BaseDocument;
+
+pub(super) fn pointer_focus_target(doc: &BaseDocument, mut id: NodeId) -> Option<NodeId> {
+    loop {
+        let node = doc.get_node(id)?;
+        if node.is_disabled() {
+            return None;
+        }
+        if doc.active_modal() == Some(id)
+            || node.is_focussable()
+            || node
+                .attr(local_name!("tabindex"))
+                .is_some_and(|value| value.trim().parse::<i32>().is_ok())
+        {
+            return Some(id);
+        }
+        id = node.parent?;
+    }
+}
 
 pub(crate) fn generate_focus_events(
     doc: &mut BaseDocument,
