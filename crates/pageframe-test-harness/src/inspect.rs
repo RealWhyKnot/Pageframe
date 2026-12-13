@@ -59,7 +59,7 @@ impl<D: Document> Harness<D> {
     pub fn layout_rect_of(&self, node_id: NodeId) -> Rect {
         let doc = self.base();
         let node = doc.get_node(node_id).expect("node does not exist");
-        let (pos, size) = (node.absolute_position(0.0, 0.0), node.final_layout().size);
+        let (pos, size) = (node.border_box_origin(), node.final_layout().size);
         if size.width == 0.0
             && size.height == 0.0
             && node.has_boxes()
@@ -173,7 +173,7 @@ fn write_node(out: &mut String, doc: &pageframe_dom::BaseDocument, node: &Node, 
     // Only elements (and anonymous blocks) have their own layout box
     let geometry = match &node.data {
         NodeData::Element(_) | NodeData::AnonymousBlock(_) => {
-            let pos = node.absolute_position(0.0, 0.0);
+            let pos = node.border_box_origin();
             let layout = node.final_layout();
             format!(
                 " @ ({},{}) {}x{}",

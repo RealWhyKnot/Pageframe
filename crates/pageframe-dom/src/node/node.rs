@@ -2687,16 +2687,29 @@ impl Node {
 
     /// Computes the Document-relative coordinates of the `Node`
     pub fn absolute_position(&self, x_pos: f32, y_pos: f32) -> crate::util::Point<f32> {
-        self.position_in_document(taffy::Point { x: x_pos, y: y_pos }, ScrollerBox::default())
+        self.position_in_document(
+            taffy::Point { x: x_pos, y: y_pos },
+            ScrollerBox::default(),
+            ScrollOffsets::Applied,
+        )
+    }
+
+    pub fn border_box_origin(&self) -> crate::util::Point<f32> {
+        self.position_in_document(
+            taffy::Point::default(),
+            ScrollerBox::default(),
+            ScrollOffsets::Ignored,
+        )
     }
 
     fn position_in_document(
         &self,
         point: taffy::Point<f32>,
         mut scroller: ScrollerBox,
+        scrolls: ScrollOffsets,
     ) -> crate::util::Point<f32> {
         let location = self.final_layout().location;
-        let point = ScrollOffsets::Applied.apply(point, self) + location + self.sticky_offset();
+        let point = scrolls.apply(point, self) + location + self.sticky_offset();
         scroller.leave(self, location, self.final_layout().size);
         let Some(parent) = self.containing_block().map(|id| self.with(id)) else {
             return crate::util::Point {
@@ -2707,7 +2720,7 @@ impl Node {
         let point = parent.columns().map_or(point, |columns| {
             scroller.place(columns, point, taffy::Size::ZERO).0
         });
-        parent.position_in_document(point, scroller)
+        parent.position_in_document(point, scroller, ScrollOffsets::Applied)
     }
 
     /// Whether this node can act as an [`offset_parent`](Self::offset_parent): a positioned
