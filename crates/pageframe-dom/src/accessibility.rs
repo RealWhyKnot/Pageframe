@@ -17,10 +17,10 @@ impl BaseDocument {
         let mut described_by_nodes = Vec::new();
 
         self.visit(|node_id, node| {
-            if node.is_hidden_from_accessibility_tree()
-                || node
-                    .parent
-                    .is_some_and(|parent_id| hidden_nodes.contains(&parent_id))
+            if node
+                .parent
+                .is_some_and(|parent_id| hidden_nodes.contains(&parent_id))
+                || node.is_hidden_from_accessibility_tree()
             {
                 hidden_nodes.insert(node_id);
                 return;
@@ -82,6 +82,10 @@ impl BaseDocument {
             nodes.insert(node_id, (id, builder));
         }
 
+        let focus = self
+            .focus_node_id
+            .filter(|id| nodes.contains_key(id))
+            .map_or(NodeId(u64::MAX), |id| NodeId(id.as_u64()));
         let mut nodes: Vec<_> = nodes
             .into_iter()
             .map(|(_, (id, node))| (id, node))
@@ -93,10 +97,7 @@ impl BaseDocument {
             tree_id: TreeId::ROOT,
             nodes,
             tree: Some(tree),
-            focus: NodeId(
-                self.focus_node_id
-                    .map_or(u64::MAX, PageframeDomNodeId::as_u64),
-            ),
+            focus,
         }
     }
 
@@ -187,14 +188,10 @@ impl BaseDocument {
 impl PageframeDomNode {
     // https://www.w3.org/TR/wai-aria-1.2/#tree_exclusion
     fn is_hidden_from_accessibility_tree(&self) -> bool {
-        self.try_stylo_element_data()
-            .as_ref()
-            .and_then(|stylo_data| stylo_data.get())
-            .is_some_and(|stylo_data| {
-                stylo_data.styles.is_display_none()
-                    || stylo_data.styles.primary().clone_visibility()
-                        == visibility::computed_value::T::Hidden
-            })
+        self.primary_styles().is_some_and(|style| {
+            style.clone_display().is_none()
+                || style.clone_visibility() == visibility::computed_value::T::Hidden
+        })
     }
 
     fn write_text_alternative(&self, out: &mut FlatText) {
