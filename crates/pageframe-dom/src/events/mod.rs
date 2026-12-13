@@ -198,7 +198,10 @@ pub(crate) fn handle_dom_event<F: FnMut(DomEvent)>(
     mut dispatch_event: F,
 ) {
     let target_node_id = event.target;
-    let pos = doc.nodes[target_node_id].absolute_position(0.0, 0.0);
+    let Some(node) = doc.get_node(target_node_id) else {
+        return;
+    };
+    let pos = node.absolute_position(0.0, 0.0);
 
     // Whether this event can move the caret/selection (or change the text) of a text input,
     // in which case we need to update the input's scroll offset afterwards.

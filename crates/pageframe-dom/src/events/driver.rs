@@ -60,7 +60,7 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
 
         self.dispatch_hover_change(prev_hover_node_id, hover_node_id, event);
 
-        hover_node_id
+        self.doc.inner().hover_node_id
     }
 
     /// End hover when the pointer leaves the document, dispatching out/leave
@@ -389,17 +389,20 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
     fn run_handler_event(
         &mut self,
         event: &mut DomEvent,
-        initial_event_state: EventState,
+        mut event_state: EventState,
     ) -> EventState {
+        let doc = self.doc.inner();
+        if doc.get_node(event.target).is_none() {
+            event_state.prevent_default();
+            return event_state;
+        }
         let chain = if event.bubbles {
-            let doc = self.doc.inner();
             let mut chain = doc.node_chain(event.target);
             let root = doc.root_node().id;
             let push_root = chain
                 .last()
                 .and_then(|id| doc.get_node(*id))
                 .is_some_and(|node| node.parent == Some(root));
-            drop(doc);
             if push_root {
                 chain.push(root);
             }
@@ -407,6 +410,7 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
         } else {
             vec![event.target]
         };
+        drop(doc);
 
         match &mut event.data {
             DomEventData::PointerMove(data)
@@ -439,7 +443,6 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
             _ => {}
         }
 
-        let mut event_state = initial_event_state;
         self.handler
             .handle_event(&chain, event, self.doc, &mut event_state);
 
