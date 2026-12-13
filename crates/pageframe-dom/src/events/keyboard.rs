@@ -200,6 +200,7 @@ pub(crate) fn handle_key_or_input_event<F: FnMut(DomEvent)>(
             return;
         }
 
+        let read_only = element_data.has_attr(local_name!("readonly"));
         if let Some(input_data) = element_data.text_input_data_mut() {
             let mut font_ctx = doc
                 .font_ctx
@@ -212,6 +213,7 @@ pub(crate) fn handle_key_or_input_event<F: FnMut(DomEvent)>(
                         &mut doc.layout_ctx,
                         &*doc.shell_provider,
                         pageframe_key_event,
+                        read_only,
                     ),
                 KeyboardOrTextInputEvent::AppleStandardKeyBinding(command) => input_data
                     .apply_apple_standard_keybinding(
@@ -219,6 +221,7 @@ pub(crate) fn handle_key_or_input_event<F: FnMut(DomEvent)>(
                         &mut doc.layout_ctx,
                         &*doc.shell_provider,
                         &command,
+                        read_only,
                     ),
             };
             drop(font_ctx);

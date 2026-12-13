@@ -424,6 +424,7 @@ impl TextInputData {
         layout_ctx: &mut LayoutContext<TextBrush>,
         shell_provider: &dyn ShellProvider,
         event: PageframeKeyEvent,
+        read_only: bool,
     ) -> Option<GeneratedTextInputEvent> {
         // Do nothing if it is a keyup event
         if !event.state.is_pressed() {
@@ -439,7 +440,12 @@ impl TextInputData {
         let password = &mut self.password;
         let mut driver = editor.driver(font_ctx, layout_ctx);
         match event.key {
-            Key::Character(ch) if action_mod && matches!(ch.as_str(), "c" | "x" | "v") => {
+            Key::Character(ch)
+                if action_mod && matches!(ch.to_ascii_lowercase().as_str(), "c" | "x" | "v") =>
+            {
+                if read_only && !ch.eq_ignore_ascii_case("c") {
+                    return None;
+                }
                 return apply_clipboard_shortcut(
                     &mut driver,
                     shell_provider,
@@ -466,6 +472,10 @@ impl TextInputData {
                 apply_navigation_key(&mut driver, key, mods, password.is_some());
                 return Some(GeneratedTextInputEvent::Select);
             }
+            Key::Named(NamedKey::Enter) if read_only && !is_multiline => {
+                return Some(GeneratedTextInputEvent::Submit);
+            }
+            _ if read_only => return None,
             Key::Named(NamedKey::Delete) => {
                 if action_mod && password.is_some() {
                     if driver.editor.raw_selection().is_collapsed() {
@@ -528,12 +538,16 @@ impl TextInputData {
         layout_ctx: &mut LayoutContext<TextBrush>,
         shell_provider: &dyn ShellProvider,
         command: &str,
+        read_only: bool,
     ) -> Option<GeneratedTextInputEvent> {
         let editor = &mut self.editor;
         let password = &mut self.password;
         let mut driver = editor.driver(font_ctx, layout_ctx);
         let is_multiline = self.is_multiline;
 
+        if read_only && (command != "insertNewline:" || is_multiline) {
+            return apply_apple_motion_command(&mut driver, password.is_some(), command);
+        }
         apply_apple_edit_command(&mut driver, password, shell_provider, is_multiline, command)
             .or_else(|| apply_apple_motion_command(&mut driver, password.is_some(), command))
     }
@@ -595,6 +609,7 @@ fn apply_clipboard_shortcut(
             if let Some(text) = driver.editor.selected_text() {
                 let _ = shell_provider.set_clipboard_text(text.to_owned());
             }
+            return None;
         }
         "x" => {
             if let Some(text) = driver.editor.selected_text() {
