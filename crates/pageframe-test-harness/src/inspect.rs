@@ -60,6 +60,35 @@ impl<D: Document> Harness<D> {
         let doc = self.base();
         let node = doc.get_node(node_id).expect("node does not exist");
         let (pos, size) = (node.absolute_position(0.0, 0.0), node.final_layout().size);
+        if size.width == 0.0
+            && size.height == 0.0
+            && node.has_boxes()
+            && let Some(fragments) = doc.inline_fragment_page_boxes(node_id)
+            && let Some((left, top, right, bottom)) = fragments
+                .map(|(origin, size)| {
+                    (
+                        origin.x,
+                        origin.y,
+                        origin.x + size.width,
+                        origin.y + size.height,
+                    )
+                })
+                .reduce(|bounds, next| {
+                    (
+                        bounds.0.min(next.0),
+                        bounds.1.min(next.1),
+                        bounds.2.max(next.2),
+                        bounds.3.max(next.3),
+                    )
+                })
+        {
+            return Rect {
+                x: left,
+                y: top,
+                width: right - left,
+                height: bottom - top,
+            };
+        }
         drop(doc);
         Rect {
             x: pos.x,

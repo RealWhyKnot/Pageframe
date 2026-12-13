@@ -3115,7 +3115,7 @@ impl BaseDocument {
         &self,
         node_id: NodeId,
     ) -> Option<impl Iterator<Item = BoundingRect> + '_> {
-        let fragments = self.inline_fragment_boxes_mapped(node_id, ScrollOffsets::Applied)?;
+        let fragments = self.inline_fragment_page_boxes(node_id)?;
         let scroll = self.viewport_scroll();
         let scale = self.viewport().scale_f64();
         Some(fragments.map(move |(pos, size)| BoundingRect {
@@ -3151,6 +3151,13 @@ impl BaseDocument {
             + layout.padding.bottom
             + layout.border.bottom;
         Some((top, bottom - top))
+    }
+
+    pub fn inline_fragment_page_boxes(
+        &self,
+        node_id: NodeId,
+    ) -> Option<impl Iterator<Item = (taffy::Point<f32>, taffy::Size<f32>)> + '_> {
+        self.inline_fragment_boxes_mapped(node_id, ScrollOffsets::Applied)
     }
 
     fn inline_fragment_boxes_mapped(
