@@ -57,13 +57,37 @@ fn is_xlink_ns_decl(name: &QualName) -> bool {
         || name.local.as_str() == "xmlns:xlink"
 }
 
+fn requires_end_tag(name: &QualName) -> bool {
+    name.ns == ns!(html)
+        && !matches!(
+            name.local.as_ref(),
+            "area"
+                | "base"
+                | "basefont"
+                | "bgsound"
+                | "br"
+                | "col"
+                | "embed"
+                | "frame"
+                | "hr"
+                | "img"
+                | "input"
+                | "keygen"
+                | "link"
+                | "meta"
+                | "param"
+                | "source"
+                | "track"
+                | "wbr"
+        )
+}
+
 impl Node {
     /// Renders the HTML of this node and all its children as a `String` without extra whitespace.
     ///
     /// Example output:
     ///
     /// ```text
-    /// <html><head /><body><main id="main"><div class="arbitrary-class" /></main></body></html>
     /// ```
     pub fn outer_html(&self) -> String {
         let mut output = String::new();
@@ -78,10 +102,8 @@ impl Node {
     ///
     /// ```text
     /// <html>
-    ///   <head />
     ///   <body>
     ///     <main id="main">
-    ///       <div class="arbitrary-class" />
     ///     </main>
     ///   </body>
     /// </html>
@@ -200,6 +222,8 @@ impl Node {
         const INDENT: &str = "  ";
         let style = opts.style;
         let has_children = !self.children.is_empty();
+        let paired = requires_end_tag(&data.name);
+        let foreign = data.name.ns != ns!(html);
         let current_color = opts
             .resolve_current_color
             .then(|| self.primary_styles())
@@ -254,15 +278,20 @@ impl Node {
             encode_quoted_attribute_to_string(&style, writer);
             writer.push('"');
         }
-        if !has_children {
+        if foreign && !has_children {
             writer.push_str(" /");
         }
         writer.push('>');
+        if !has_children && paired {
+            writer.push_str("</");
+            writer.push_str(&data.name.local);
+            writer.push('>');
+        }
         if matches!(style, OutputStyle::Pretty) {
             writer.push('\n');
         }
 
-        if has_children {
+        if has_children && (paired || foreign) {
             for &child_id in &self.children {
                 self.tree()[child_id].write_outer_html_in_style(writer, opts, nesting + 1);
             }
