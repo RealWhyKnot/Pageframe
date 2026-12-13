@@ -1,4 +1,6 @@
 mod driver;
+#[cfg(feature = "file-input")]
+mod files;
 mod focus;
 mod ime;
 mod keyboard;

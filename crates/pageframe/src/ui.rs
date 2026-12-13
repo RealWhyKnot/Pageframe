@@ -152,6 +152,9 @@ impl Selection<'_> {
 
     pub fn value(&self) -> Option<String> {
         let node = self.first()?;
+        if let Some(value) = self.doc.file_input_value(node.id) {
+            return Some(value);
+        }
         if self.doc.is_select(node.id) {
             return self.doc.select_value(node.id);
         }
@@ -160,6 +163,19 @@ impl Selection<'_> {
             Some(input) => Some(input.value().to_owned()),
             None => element.attr(local_name!("value")).map(str::to_owned),
         }
+    }
+
+    #[must_use]
+    pub fn files(&self) -> Option<&[std::path::PathBuf]> {
+        let node = self.first()?;
+        if !self.doc.is_file_input(node.id) {
+            return None;
+        }
+        Some(
+            node.element_data()?
+                .file_data()
+                .map_or(&[], |files| files.as_slice()),
+        )
     }
 
     #[must_use]
@@ -228,17 +244,23 @@ impl Selection<'_> {
     }
 
     pub fn set_value(&mut self, value: &str) -> &mut Self {
-        let selects: Vec<NodeId> = self
-            .nodes
-            .iter()
-            .copied()
-            .filter(|&node| self.doc.is_select(node))
-            .collect();
-        if selects.is_empty() {
-            return self.set_attr("value", value);
+        let mut attributes = Vec::new();
+        for &node in &self.nodes {
+            if self.doc.is_select(node) {
+                self.doc.set_select_value(node, value);
+            } else if self.doc.is_file_input(node) {
+                if value.is_empty() {
+                    self.doc.clear_file_input(node);
+                }
+            } else {
+                attributes.push(node);
+            }
         }
-        for select in selects {
-            self.doc.set_select_value(select, value);
+        if !attributes.is_empty() {
+            let mut mutator = self.doc.mutate();
+            for node in attributes {
+                mutator.set_attribute(node, qual("value"), value);
+            }
         }
         self
     }

@@ -785,6 +785,12 @@ fn handle_element_click(
     event: &PageframePointerEvent,
     dispatch_event: &mut dyn FnMut(DomEvent),
 ) -> bool {
+    #[cfg(feature = "file-input")]
+    if let Some(parent) = doc.nodes[node_id].parent
+        && doc.is_file_input(parent)
+    {
+        return false;
+    }
     let Some(el) = doc.nodes[node_id].data.downcast_element_mut() else {
         return false;
     };
@@ -877,7 +883,7 @@ fn handle_element_click(
         }
         #[cfg(feature = "file-input")]
         local_name!("input") if el.input_type().as_deref() == Some("file") => {
-            handle_file_input_click(doc, node_id);
+            super::files::choose(doc, node_id, dispatch_event);
             return true;
         }
         local_name!("input") | local_name!("button") => return true,
@@ -885,44 +891,6 @@ fn handle_element_click(
     }
 
     false
-}
-
-#[cfg(feature = "file-input")]
-fn handle_file_input_click(doc: &mut BaseDocument, node_id: NodeId) {
-    use crate::qual_name;
-
-    let Some(el) = doc.nodes[node_id].data.downcast_element_mut() else {
-        return;
-    };
-    let multiple = el.attr(local_name!("multiple")).is_some();
-    // TODO: Handle accept attribute https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Attributes/accept by passing an appropriate filter
-    let files = doc.shell_provider.open_file_dialog(multiple, None);
-
-    if let Some(file) = files.first() {
-        el.attrs
-            .set(qual_name!("value", html), &file.to_string_lossy());
-    }
-    let text_content = match files.as_slice() {
-        [] => "No Files Selected".to_string(),
-        [file] => file
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_string(),
-        many => format!("{} Files Selected", many.len()),
-    };
-
-    if files.is_empty() {
-        el.special_data = SpecialElementData::None;
-    } else {
-        el.special_data = SpecialElementData::FileInput(Box::new(files.into()));
-    }
-    let child_label_id = doc.nodes[node_id].children[1];
-    let child_text_id = doc.nodes[child_label_id].children[0];
-    let text_data = doc.nodes[child_text_id]
-        .text_data_mut()
-        .expect("Text data not found");
-    text_data.content = text_content;
 }
 
 pub(crate) fn handle_click(
