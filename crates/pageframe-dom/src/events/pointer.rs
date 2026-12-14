@@ -787,6 +787,21 @@ fn activate_label(
     true
 }
 
+fn activate_form_button(doc: &mut BaseDocument, id: NodeId) {
+    let Some(&form) = doc.controls_to_form.get(&id) else {
+        return;
+    };
+    let Some(element) = doc.nodes[id].element_data() else {
+        return;
+    };
+    match element.input_type().as_deref() {
+        Some("reset") => doc.reset_form(form),
+        Some("submit") => doc.submit_form(form, id),
+        _ if element.is_submit_button() => doc.submit_form(form, id),
+        _ => {}
+    }
+}
+
 fn handle_element_click(
     doc: &mut BaseDocument,
     node_id: NodeId,
@@ -885,12 +900,8 @@ fn handle_element_click(
             #[cfg(feature = "tracing")]
             tracing::info!("Clicked link without href: {:?}", el.attrs());
         }
-        local_name!("input") | local_name!("button")
-            if el.is_submit_button() || el.input_type().as_deref() == Some("submit") =>
-        {
-            if let Some(form_owner) = doc.controls_to_form.get(&node_id) {
-                doc.submit_form(*form_owner, node_id);
-            }
+        _ if el.is_button_input() || el.name.local == local_name!("button") => {
+            activate_form_button(doc, node_id);
             return true;
         }
         #[cfg(feature = "file-input")]

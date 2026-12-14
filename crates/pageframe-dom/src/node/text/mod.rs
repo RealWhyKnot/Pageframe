@@ -241,6 +241,7 @@ impl TextInputData {
     ) {
         if let Some(password) = &mut self.password {
             if password != text {
+                self.scroll_offset = 0.0;
                 text.clone_into(password);
                 self.editor.set_text(&password_mask(text));
                 self.editor.driver(font_ctx, layout_ctx).refresh_layout();
@@ -248,6 +249,7 @@ impl TextInputData {
             return;
         }
         if self.editor.text() != text {
+            self.scroll_offset = 0.0;
             self.editor.set_text(text);
             self.editor.driver(font_ctx, layout_ctx).refresh_layout();
         }

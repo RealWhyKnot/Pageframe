@@ -252,7 +252,7 @@ impl Selection<'_> {
                 if value.is_empty() {
                     self.doc.clear_file_input(node);
                 }
-            } else {
+            } else if !self.doc.set_text_control_value(node, value) {
                 attributes.push(node);
             }
         }
