@@ -1,0 +1,429 @@
+mod edit;
+use num_traits::ToPrimitive;
+use pageframe_traits::node_id::NodeId;
+use parley::{ContentWidths, FontContext, LayoutContext};
+use std::ops::Range;
+use style::properties::ComputedValues;
+use style::servo_arc::Arc as ServoArc;
+
+const PASSWORD_MASK: char = '\u{2022}';
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct TextBrush {
+    pub id: NodeId,
+}
+
+impl TextBrush {
+    pub(crate) fn from_id(id: NodeId) -> Self {
+        Self { id }
+    }
+}
+
+#[derive(Clone, Default)]
+struct TextLayoutRare {
+    span_hoisted: Vec<taffy::NodeId>,
+    line_budget: Option<LineBudget>,
+    bidi_controls: Vec<usize>,
+}
+
+impl TextLayoutRare {
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.span_hoisted.is_empty() && self.line_budget.is_none() && self.bidi_controls.is_empty()
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct TextLayout {
+    pub text: String,
+    pub content_widths: Option<ContentWidths>,
+    pub layout: parley::layout::Layout<TextBrush>,
+    pub block_offset: f32,
+    pub span_cb_flags: stylo_taffy::StyleFlags,
+    pub last_baseline: Option<f32>,
+    pub content_box_subpixel_offset: taffy::Point<f32>,
+    pub percent_basis: f32,
+    pub has_percent_edges: bool,
+    pub has_clone_spans: bool,
+    pub has_committed_lines: bool,
+    rare: Option<Box<TextLayoutRare>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineBudget {
+    pub container: NodeId,
+    pub lines: usize,
+}
+
+impl TextLayout {
+    #[must_use]
+    pub fn new() -> Self {
+        TextLayout::default()
+    }
+
+    #[inline]
+    fn prune_rare_if_empty(&mut self) {
+        if self.rare.as_deref().is_some_and(TextLayoutRare::is_empty) {
+            self.rare = None;
+        }
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn span_hoisted(&self) -> &[taffy::NodeId] {
+        self.rare
+            .as_deref()
+            .map_or(&[], |rare| rare.span_hoisted.as_slice())
+    }
+
+    #[inline]
+    pub fn set_span_hoisted(&mut self, hoisted: Vec<taffy::NodeId>) {
+        if hoisted.is_empty() {
+            if let Some(rare) = self.rare.as_deref_mut() {
+                rare.span_hoisted.clear();
+            }
+            self.prune_rare_if_empty();
+            return;
+        }
+        self.rare.get_or_insert_default().span_hoisted = hoisted;
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn line_budget(&self) -> Option<LineBudget> {
+        self.rare.as_deref().and_then(|rare| rare.line_budget)
+    }
+
+    #[inline]
+    pub fn set_line_budget(&mut self, budget: Option<LineBudget>) {
+        if budget.is_none() {
+            if let Some(rare) = self.rare.as_deref_mut() {
+                rare.line_budget = None;
+            }
+            self.prune_rare_if_empty();
+            return;
+        }
+        self.rare.get_or_insert_default().line_budget = budget;
+    }
+
+    #[must_use]
+    #[inline]
+    pub fn bidi_controls(&self) -> &[usize] {
+        self.rare
+            .as_deref()
+            .map_or(&[], |rare| rare.bidi_controls.as_slice())
+    }
+
+    #[inline]
+    pub fn set_bidi_controls(&mut self, controls: &[usize]) {
+        if controls.is_empty() {
+            if let Some(rare) = self.rare.as_deref_mut() {
+                rare.bidi_controls.clear();
+            }
+            self.prune_rare_if_empty();
+            return;
+        }
+        let stored = &mut self.rare.get_or_insert_default().bidi_controls;
+        stored.clear();
+        stored.extend_from_slice(controls);
+    }
+
+    #[must_use]
+    pub fn is_generated_char(&self, offset: usize, ch: char) -> bool {
+        if crate::util::is_bidi_control(ch) {
+            self.bidi_controls().binary_search(&offset).is_ok()
+        } else {
+            crate::util::is_inline_spacer(ch)
+        }
+    }
+
+    pub fn has_text(&self) -> bool {
+        let injected: usize = self
+            .bidi_controls()
+            .iter()
+            .filter_map(|&offset| self.text.get(offset..)?.chars().next())
+            .map(char::len_utf8)
+            .sum();
+        self.text.len() > injected
+    }
+
+    pub fn content_widths(&mut self) -> ContentWidths {
+        *self
+            .content_widths
+            .get_or_insert_with(|| self.layout.calculate_content_widths())
+    }
+}
+
+impl std::fmt::Debug for TextLayout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "TextLayout")
+    }
+}
+
+pub enum GeneratedTextInputEvent {
+    Input,
+    Select,
+    PreEditChange,
+    Submit,
+}
+
+pub struct TextInputData {
+    pub editor: Box<parley::PlainEditor<TextBrush>>,
+    pub is_multiline: bool,
+    pub scroll_offset: f32,
+    pub content_box_subpixel_offset: taffy::Point<f32>,
+    pub password: Option<String>,
+    pub placeholder: Option<Placeholder>,
+}
+
+pub struct Placeholder {
+    pub editor: Box<parley::PlainEditor<TextBrush>>,
+    pub style: ServoArc<ComputedValues>,
+}
+
+impl Clone for TextInputData {
+    fn clone(&self) -> Self {
+        TextInputData::new(self.is_multiline)
+    }
+}
+
+impl TextInputData {
+    #[must_use]
+    pub fn new(is_multiline: bool) -> Self {
+        let editor = Box::new(parley::PlainEditor::new(16.0));
+        Self {
+            editor,
+            is_multiline,
+            scroll_offset: 0.0,
+            content_box_subpixel_offset: taffy::Point::ZERO,
+            password: None,
+            placeholder: None,
+        }
+    }
+
+    pub fn set_width(&mut self, width: Option<f32>) {
+        self.editor.set_width(width);
+        if let Some(placeholder) = &mut self.placeholder {
+            placeholder.editor.set_width(width);
+        }
+    }
+
+    pub fn set_scale(&mut self, scale: f32) {
+        self.editor.set_scale(scale);
+        if let Some(placeholder) = &mut self.placeholder {
+            placeholder.editor.set_scale(scale);
+        }
+    }
+
+    pub fn refresh_layout(
+        &mut self,
+        font_ctx: &mut FontContext,
+        layout_ctx: &mut LayoutContext<TextBrush>,
+    ) {
+        self.editor.refresh_layout(font_ctx, layout_ctx);
+        if let Some(placeholder) = &mut self.placeholder {
+            placeholder.editor.refresh_layout(font_ctx, layout_ctx);
+        }
+    }
+
+    #[must_use]
+    pub fn shown_placeholder(&self) -> Option<&Placeholder> {
+        self.placeholder
+            .as_ref()
+            .filter(|_| self.editor.raw_text().is_empty())
+    }
+
+    pub fn set_text(
+        &mut self,
+        font_ctx: &mut FontContext,
+        layout_ctx: &mut LayoutContext<TextBrush>,
+        text: &str,
+    ) {
+        if let Some(password) = &mut self.password {
+            if password != text {
+                text.clone_into(password);
+                self.editor.set_text(&password_mask(text));
+                self.editor.driver(font_ctx, layout_ctx).refresh_layout();
+            }
+            return;
+        }
+        if self.editor.text() != text {
+            self.editor.set_text(text);
+            self.editor.driver(font_ctx, layout_ctx).refresh_layout();
+        }
+    }
+
+    #[must_use]
+    pub fn value(&self) -> &str {
+        match &self.password {
+            Some(password) => password,
+            None => self.editor.raw_text(),
+        }
+    }
+
+    pub fn set_password(&mut self, is_password: bool) {
+        if is_password == self.password.is_some() {
+            return;
+        }
+        if is_password {
+            let password = self.editor.text().to_string();
+            self.editor.set_text(&password_mask(&password));
+            self.password = Some(password);
+        } else if let Some(password) = self.password.take() {
+            self.editor.set_text(&password);
+        }
+    }
+
+    pub(crate) fn sync_password_deletion(&mut self) {
+        let Some(password) = &mut self.password else {
+            return;
+        };
+        let shown = self.editor.raw_text();
+        let removed = password
+            .chars()
+            .count()
+            .saturating_sub(shown.chars().count());
+        if removed == 0 {
+            return;
+        }
+        let cursor = shown[..self.editor.raw_selection().focus().index()]
+            .chars()
+            .count();
+        replace_chars(password, cursor..cursor + removed, "");
+    }
+
+    pub fn clamp_scroll_offset(&mut self, content_box_width: f32, content_box_height: f32) {
+        let Some(layout) = self.editor.try_layout() else {
+            return;
+        };
+        let scale = layout.scale();
+
+        let Some(caret) = self.editor.cursor_geometry(1.5) else {
+            return;
+        };
+
+        let to_css = |coord: f64| coord.to_f32().unwrap_or(0.0) / scale;
+        let (caret_start, caret_end, content, viewport) = if self.is_multiline {
+            (
+                to_css(caret.y0),
+                to_css(caret.y1),
+                layout.height() / scale,
+                content_box_height,
+            )
+        } else {
+            (
+                to_css(caret.x0),
+                to_css(caret.x1),
+                layout.full_width() / scale,
+                content_box_width,
+            )
+        };
+
+        let mut offset = self.scroll_offset;
+
+        if caret_end > offset + viewport {
+            offset = caret_end - viewport;
+        }
+        if caret_start < offset {
+            offset = caret_start;
+        }
+
+        let max_offset = (content.max(caret_end) - viewport).max(0.0);
+        self.scroll_offset = offset.clamp(0.0, max_offset);
+    }
+
+    #[must_use]
+    pub fn max_scroll_offset(&self, content_box_width: f32, content_box_height: f32) -> f32 {
+        let Some(layout) = self.editor.try_layout() else {
+            return 0.0;
+        };
+        let scale = layout.scale();
+        let (content, viewport) = if self.is_multiline {
+            (layout.height() / scale, content_box_height)
+        } else {
+            (layout.full_width() / scale, content_box_width)
+        };
+        (content - viewport).max(0.0)
+    }
+
+    pub fn scroll_by(
+        &mut self,
+        delta: f32,
+        content_box_width: f32,
+        content_box_height: f32,
+    ) -> f32 {
+        let max_offset = self.max_scroll_offset(content_box_width, content_box_height);
+        if max_offset <= 0.0 {
+            return delta;
+        }
+
+        let new_offset = (self.scroll_offset - delta).clamp(0.0, max_offset);
+        let consumed = self.scroll_offset - new_offset;
+        self.scroll_offset = new_offset;
+        delta - consumed
+    }
+}
+
+fn password_mask(text: &str) -> String {
+    std::iter::repeat_n(PASSWORD_MASK, text.chars().count()).collect()
+}
+
+fn replace_chars(text: &mut String, range: Range<usize>, replacement: &str) {
+    let byte_index = |text: &str, index: usize| {
+        text.char_indices()
+            .nth(index)
+            .map_or(text.len(), |(byte, _)| byte)
+    };
+    let start = byte_index(text, range.start);
+    let end = byte_index(text, range.end);
+    text.replace_range(start..end, replacement);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pageframe_traits::events::PageframeImeEvent;
+
+    #[test]
+    fn ime_commit_replaces_preedit() {
+        for committed in ["完成", ""] {
+            for cursor in [Some((3, 3)), None] {
+                let mut input = TextInputData::new(false);
+                let mut font_ctx = FontContext::new();
+                let mut layout_ctx = LayoutContext::new();
+                input.apply_ime_event(
+                    &mut font_ctx,
+                    &mut layout_ctx,
+                    PageframeImeEvent::Preedit("仮".into(), cursor),
+                    None,
+                );
+                input.apply_ime_event(
+                    &mut font_ctx,
+                    &mut layout_ctx,
+                    PageframeImeEvent::Commit(committed.into()),
+                    None,
+                );
+                assert_eq!(input.editor.text(), committed);
+                input.apply_ime_event(
+                    &mut font_ctx,
+                    &mut layout_ctx,
+                    PageframeImeEvent::Disabled,
+                    None,
+                );
+                assert_eq!(input.editor.text(), committed);
+            }
+        }
+    }
+
+    #[test]
+    fn ime_commit_without_preedit() {
+        let mut input = TextInputData::new(false);
+        input.apply_ime_event(
+            &mut FontContext::new(),
+            &mut LayoutContext::new(),
+            PageframeImeEvent::Commit("text".into()),
+            None,
+        );
+        assert_eq!(input.editor.text(), "text");
+    }
+}

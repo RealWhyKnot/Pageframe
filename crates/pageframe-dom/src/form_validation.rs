@@ -111,6 +111,18 @@ fn has_length_constraints(kind: &str) -> bool {
     )
 }
 
+fn length_limit(value: Option<&str>) -> Option<usize> {
+    value.and_then(|text| text.trim_ascii().parse().ok())
+}
+impl ElementData {
+    pub(crate) fn text_maxlength(&self) -> Option<usize> {
+        let max = length_limit(self.attr(local_name!("maxlength")))?;
+        (self.name.local == local_name!("textarea")
+            || has_length_constraints(&effective_input_type(self)))
+        .then_some(max)
+    }
+}
+
 fn is_submit_button(element: &ElementData) -> bool {
     element.attr(local_name!("type")).is_none_or(|kind| {
         !kind.eq_ignore_ascii_case("reset") && !kind.eq_ignore_ascii_case("button")
@@ -503,17 +515,16 @@ impl BaseDocument {
             return ValidityFlags::empty();
         }
         let length = value.encode_utf16().count();
-        let limit =
-            |text: Option<&str>| text.and_then(|text| text.trim_ascii().parse::<usize>().ok());
         let mut flags = ValidityFlags::empty();
         flags.set(
             ValidityFlags::TOO_LONG,
-            limit(element.attr(local_name!("maxlength"))).is_some_and(|max| length > max),
+            element.text_maxlength().is_some_and(|max| length > max),
         );
         flags.set(
             ValidityFlags::TOO_SHORT,
             length > 0
-                && limit(element.attr(local_name!("minlength"))).is_some_and(|min| length < min),
+                && length_limit(element.attr(local_name!("minlength")))
+                    .is_some_and(|min| length < min),
         );
         flags
     }

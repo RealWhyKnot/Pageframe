@@ -18,8 +18,11 @@ pub(crate) fn handle_ime_event<F: FnMut(DomEvent)>(
                     && (!element.has_attr(local_name!("readonly"))
                         || matches!(event, PageframeImeEvent::Disabled))
             })
-            .and_then(|el| el.text_input_data_mut());
-        if let Some(input_data) = text_input_data {
+            .and_then(|el| {
+                let max = el.text_maxlength();
+                Some((el.text_input_data_mut()?, max))
+            });
+        if let Some((input_data, maxlength)) = text_input_data {
             let generated_event = input_data.apply_ime_event(
                 &mut doc
                     .font_ctx
@@ -27,6 +30,7 @@ pub(crate) fn handle_ime_event<F: FnMut(DomEvent)>(
                     .unwrap_or_else(std::sync::PoisonError::into_inner),
                 &mut doc.layout_ctx,
                 event,
+                maxlength,
             );
 
             if let Some(generated_event) = generated_event {
