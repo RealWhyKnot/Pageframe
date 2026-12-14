@@ -76,6 +76,10 @@ pub enum UiEvent {
     Ime(PageframeImeEvent),
     AppleStandardKeybinding(SmolStr),
     Paste(String),
+    DropFiles {
+        target: NodeId,
+        uris: Vec<String>,
+    },
 }
 impl UiEvent {
     #[must_use]

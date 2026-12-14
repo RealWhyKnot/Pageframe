@@ -204,6 +204,7 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
         }
 
         let target = match event {
+            UiEvent::DropFiles { target, .. } => Some(target),
             UiEvent::PointerMove(_)
             | UiEvent::PointerUp(_)
             | UiEvent::PointerDown(_)
@@ -291,6 +292,12 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
             }
             UiEvent::Ime(data) => {
                 self.handle_dom_event(DomEvent::new(target, DomEventData::Ime(data)));
+            }
+            UiEvent::DropFiles { uris, .. } => {
+                super::files::dropped(&mut self.doc.inner_mut(), target, &uris, &mut |event| {
+                    self.queue.push_back(event);
+                });
+                self.process_queue();
             }
             UiEvent::Paste(text) => {
                 super::ime::handle_ime_event(

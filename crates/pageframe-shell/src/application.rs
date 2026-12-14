@@ -25,6 +25,7 @@ pub struct PageframeApplication<Rend: WindowRenderer> {
     pub proxy: PageframeShellProxy,
     pub event_queue: Receiver<PageframeShellEvent>,
     pending_clipboard: HashMap<AsyncRequestSerial, WindowId>,
+    file_drops: crate::drop_files::FileDrops,
     pending_polls: HashSet<WindowId>,
     #[cfg(feature = "devtools")]
     pub(crate) devtools: crate::devtools::DevtoolsState,
@@ -52,6 +53,7 @@ impl<Rend: WindowRenderer + 'static> PageframeApplication<Rend> {
             proxy,
             event_queue,
             pending_clipboard: HashMap::new(),
+            file_drops: crate::drop_files::FileDrops::default(),
             pending_polls: HashSet::new(),
             #[cfg(feature = "devtools")]
             devtools: crate::devtools::DevtoolsState::default(),
@@ -228,9 +230,20 @@ impl<Rend: WindowRenderer + 'static> ApplicationHandler for PageframeApplication
             }
             return;
         }
+        if let Some(window_id) =
+            self.file_drops
+                .handle(event_loop, &mut self.windows, window_id, &event)
+        {
+            if self.pending_polls.insert(window_id) {
+                self.proxy
+                    .send_event(PageframeShellEvent::Poll { window_id });
+            }
+            return;
+        }
         // Exit the app when window close is requested.
         if matches!(event, WindowEvent::CloseRequested) {
             self.pending_polls.remove(&window_id);
+            self.file_drops.close(window_id);
             // Drop window before exiting event loop
             // See https://github.com/rust-windowing/winit/issues/4135
             let window = self.windows.remove(&window_id);
@@ -268,7 +281,7 @@ impl<Rend: WindowRenderer + 'static> ApplicationHandler for PageframeApplication
 
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
         let now = Instant::now();
-        let mut next = None;
+        let mut next = self.file_drops.expire(now);
         for view in self.windows.values_mut() {
             if let Some(at) = view.retry_render(now) {
                 next = Some(next.map_or(at, |other: Instant| other.min(at)));

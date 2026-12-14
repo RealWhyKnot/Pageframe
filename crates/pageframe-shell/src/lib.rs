@@ -9,6 +9,7 @@
 
 mod application;
 mod convert_events;
+mod drop_files;
 mod event;
 #[cfg(feature = "data-uri")]
 mod net;
