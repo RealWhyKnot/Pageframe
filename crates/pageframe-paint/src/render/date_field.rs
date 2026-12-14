@@ -17,7 +17,6 @@ const CLOCK_ICON: &[&str] = &[
     "M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8z",
     "M12.5 7H11v6l5.25 3.15.75-1.23-4.5-2.67z",
 ];
-const WINDOW_TEXT: Color = Color::from_rgba8(0x00, 0x00, 0x00, 0xff);
 
 impl ElementCx<'_, '_> {
     pub(super) fn draw_date_field(&self, scene: &mut impl PaintScene) {
@@ -125,9 +124,14 @@ impl ElementCx<'_, '_> {
                 device_top + (device_height - unit * ICON_VIEWBOX) / 2.0,
             ))
             * Affine::scale(unit);
+        let color = if self.dark_controls() {
+            Color::WHITE
+        } else {
+            Color::BLACK
+        };
         for data in paths {
             if let Ok(path) = BezPath::from_svg(data) {
-                scene.fill(Fill::NonZero, transform, WINDOW_TEXT, None, &path);
+                scene.fill(Fill::NonZero, transform, color, None, &path);
             }
         }
     }

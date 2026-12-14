@@ -8,6 +8,7 @@ mod column_rule;
 mod cx_style;
 mod date_field;
 mod form_controls;
+mod highlight;
 mod inline_groups;
 mod mask;
 mod miter;
@@ -30,6 +31,7 @@ use std::sync::Arc;
 
 use self::cx_style::CxStyle;
 use super::kurbo_css::CssBox;
+use crate::CustomWidgetSceneMap;
 use crate::blend::convert_blend_mode;
 use crate::color::{Color, ToColorColor};
 use crate::debug_overlay::render_debug_overlay;
@@ -44,7 +46,6 @@ use crate::retained::{
 };
 use crate::sizing::compute_object_fit;
 use crate::text::{DrawTextContext, LineEllipsis, TextPaintOptions};
-use crate::{CustomWidgetSceneMap, SELECTION_COLOR};
 use pageframe_dom::DISCLOSURE_MARKER_SIZE_EM;
 use pageframe_dom::node::{
     ListItemLayout, ListItemLayoutPosition, Marker, MarkerShape, MarkerSymbol, NodeData,
@@ -2444,29 +2445,9 @@ impl ElementCx<'_, '_> {
 
         self.draw_text_input_placeholder(scene, input_data, transform);
         if self.node.is_focussed() {
-            self.draw_text_input_selection_and_caret(scene, input_data, transform, origin);
+            self.draw_text_input_caret(scene, input_data, transform, origin);
         }
-
-        if let Some(layout) = input_data.editor.try_layout() {
-            let mut draw_text_context = self.context.draw_text_context.borrow_mut();
-            crate::text::stroke_text(
-                scene,
-                layout.lines(),
-                self.context.dom,
-                transform,
-                TextPaintOptions {
-                    scale: self.scale,
-                    brush_override: None,
-                    ellipsis: None,
-                    text: None,
-                    group: None,
-                    flat_ancestors: false,
-                    decorate: true,
-                },
-                self.node.id,
-                &mut draw_text_context,
-            );
-        }
+        self.draw_input_value(scene, input_data, transform, origin);
     }
 
     fn draw_text_input_placeholder(
@@ -2511,22 +2492,13 @@ impl ElementCx<'_, '_> {
         );
     }
 
-    fn draw_text_input_selection_and_caret(
+    fn draw_text_input_caret(
         &self,
         scene: &mut impl PaintScene,
         input_data: &TextInputData,
         transform: Affine,
         origin: Vec2,
     ) {
-        for (rect, _line_idx) in &input_data.editor.selection_geometry() {
-            scene.fill(
-                Fill::NonZero,
-                transform,
-                SELECTION_COLOR,
-                None,
-                &convert_rect(rect),
-            );
-        }
         if let Some(cursor) = input_data.editor.cursor_geometry(0.0)
             && let Some(layout) = input_data.editor.try_layout()
         {

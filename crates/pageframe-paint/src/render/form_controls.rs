@@ -347,11 +347,14 @@ impl ElementCx<'_, '_> {
         scene.stroke(&stroke, transform, color, None, &arrow);
     }
 
-    fn control_colors(&self) -> ControlColors {
+    pub(super) fn dark_controls(&self) -> bool {
         let schemes = self.style.get_inherited_ui().color_scheme_bits();
-        let dark = schemes.contains(ColorSchemeFlags::DARK)
+        schemes.contains(ColorSchemeFlags::DARK)
             && (!schemes.contains(ColorSchemeFlags::LIGHT)
-                || self.context.dom.viewport().color_scheme == ColorScheme::Dark);
+                || self.context.dom.viewport().color_scheme == ColorScheme::Dark)
+    }
+    fn control_colors(&self) -> ControlColors {
+        let dark = self.dark_controls();
         if self.node.is_disabled() {
             return if dark {
                 ControlColors {

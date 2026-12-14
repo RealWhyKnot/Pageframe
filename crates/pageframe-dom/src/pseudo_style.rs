@@ -22,6 +22,7 @@ pub enum StylePseudo {
     FirstLine,
     FirstLetter,
     Placeholder,
+    Selection,
     Backdrop,
 }
 
@@ -40,6 +41,7 @@ impl StylePseudo {
             "first-line" => Self::FirstLine,
             "first-letter" => Self::FirstLetter,
             "placeholder" => Self::Placeholder,
+            "selection" => Self::Selection,
             "backdrop" => Self::Backdrop,
             _ => return None,
         };
@@ -61,6 +63,7 @@ impl StylePseudo {
             Self::FirstLine => PseudoElement::FirstLine,
             Self::FirstLetter => PseudoElement::FirstLetter,
             Self::Placeholder => PseudoElement::Placeholder,
+            Self::Selection => PseudoElement::Selection,
             Self::Backdrop => PseudoElement::Backdrop,
         }
     }
