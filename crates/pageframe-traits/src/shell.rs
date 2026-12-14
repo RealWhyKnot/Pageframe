@@ -41,6 +41,14 @@ pub trait ShellProvider: Send + Sync + 'static {
     ) -> Vec<std::path::PathBuf> {
         vec![]
     }
+    fn open_file_dialog_at(
+        &self,
+        multiple: bool,
+        filter: Option<FileDialogFilter>,
+        _initial: Option<&std::path::Path>,
+    ) -> Vec<std::path::PathBuf> {
+        self.open_file_dialog(multiple, filter)
+    }
     fn open_file_dialog(
         &self,
         multiple: bool,

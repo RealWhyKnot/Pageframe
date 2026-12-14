@@ -170,18 +170,19 @@ pub(super) fn choose(doc: &mut BaseDocument, id: NodeId, dispatch: &mut dyn FnMu
         return;
     };
     let multiple = el.has_attr(local_name!("multiple"));
+    let initial = el
+        .attr(markup5ever::LocalName::from("data-initial-directory"))
+        .filter(|value| {
+            !value.starts_with(r"\\") && !value.starts_with("//") && !value.contains('\0')
+        })
+        .map(std::path::Path::new)
+        .filter(|path| path.is_absolute());
     let files = if el.has_attr(markup5ever::LocalName::from("directory")) {
-        let initial = el
-            .attr(markup5ever::LocalName::from("data-initial-directory"))
-            .filter(|value| {
-                !value.starts_with(r"\\") && !value.starts_with("//") && !value.contains('\0')
-            })
-            .map(std::path::Path::new)
-            .filter(|path| path.is_absolute());
         doc.shell_provider.open_directory_dialog(multiple, initial)
     } else {
         let filter = el.attr(local_name!("accept")).and_then(filter);
-        doc.shell_provider.open_file_dialog(multiple, filter)
+        doc.shell_provider
+            .open_file_dialog_at(multiple, filter, initial)
     };
     select_files(doc, id, files, dispatch);
 }

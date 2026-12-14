@@ -235,7 +235,30 @@ impl ShellProvider for PageframeShellProvider {
         multiple: bool,
         filter: Option<FileDialogFilter>,
     ) -> Vec<std::path::PathBuf> {
+        self.open_file_dialog_at(multiple, filter, None)
+    }
+    #[cfg(all(
+        feature = "file-dialog",
+        any(
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "linux",
+            target_os = "dragonfly",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd"
+        )
+    ))]
+    fn open_file_dialog_at(
+        &self,
+        multiple: bool,
+        filter: Option<FileDialogFilter>,
+        initial: Option<&std::path::Path>,
+    ) -> Vec<std::path::PathBuf> {
         let mut dialog = rfd::FileDialog::new();
+        if let Some(path) = initial {
+            dialog = dialog.set_directory(path);
+        }
         if let Some(FileDialogFilter { name, extensions }) = filter {
             dialog = dialog.add_filter(&name, &extensions);
         }
