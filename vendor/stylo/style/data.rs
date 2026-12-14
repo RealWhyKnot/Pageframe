@@ -202,7 +202,9 @@ impl ElementStyles {
             ViewportUnitUsage::None
         }
 
-        let primary = self.primary();
+        let Some(primary) = self.get_primary() else {
+            return ViewportUnitUsage::None;
+        };
         let mut usage = usage_from_flags(primary.flags);
 
         // Check cached lazy pseudos on the primary style.
