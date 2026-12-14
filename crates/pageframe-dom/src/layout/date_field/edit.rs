@@ -164,7 +164,7 @@ impl Edit {
             .find(|(key_unit, _)| *key_unit == unit)?
             .1
     }
-    pub(super) fn value(&self) -> String {
+    pub(crate) fn value(&self) -> String {
         self.serialize().unwrap_or_default()
     }
     fn serialize(&self) -> Option<String> {

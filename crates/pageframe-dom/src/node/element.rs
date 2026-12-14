@@ -947,11 +947,13 @@ impl ElementData {
     }
 
     pub fn flush_open_state(&mut self) {
-        let is_open = matches!(
+        if matches!(
             self.name.local,
             local_name!("details") | local_name!("dialog")
-        ) && self.has_attr(local_name!("open"));
-        self.element_state.set(ElementState::OPEN, is_open);
+        ) {
+            self.element_state
+                .set(ElementState::OPEN, self.has_attr(local_name!("open")));
+        }
     }
 
     pub fn image_data(&self) -> Option<&ImageData> {

@@ -1042,6 +1042,10 @@ impl Node {
         if let Some(data) = self.element_data_mut() {
             if let crate::node::SpecialElementData::DateField(field) = &mut data.special_data {
                 field.edit.close();
+                data.element_state.remove(ElementState::OPEN);
+            }
+            if data.name.local == local_name!("select") {
+                data.element_state.remove(ElementState::OPEN);
             }
             data.element_state
                 .remove(ElementState::FOCUS | ElementState::FOCUSRING);

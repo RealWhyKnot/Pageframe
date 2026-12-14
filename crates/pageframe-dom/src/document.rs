@@ -2129,9 +2129,13 @@ impl BaseDocument {
     pub fn clear_focus(&mut self) {
         if let Some(id) = self.focus_node_id {
             let shell_provider = Arc::clone(&self.shell_provider);
-            self.snapshot_node_and(id, ElementState::FOCUS | ElementState::FOCUSRING, |node| {
-                node.blur(shell_provider);
-            });
+            self.snapshot_node_and(
+                id,
+                ElementState::FOCUS | ElementState::FOCUSRING | ElementState::OPEN,
+                |node| {
+                    node.blur(shell_provider);
+                },
+            );
             for &ancestor in &self.node_element_ancestors(id) {
                 self.snapshot_node_and(ancestor, ElementState::FOCUS_WITHIN, |node| {
                     node.remove_focus_within();
@@ -2209,9 +2213,13 @@ impl BaseDocument {
 
         // Remove focus from the old node
         if let Some(id) = self.focus_node_id {
-            self.snapshot_node_and(id, ElementState::FOCUS | ElementState::FOCUSRING, |node| {
-                node.blur(Arc::clone(&shell_provider));
-            });
+            self.snapshot_node_and(
+                id,
+                ElementState::FOCUS | ElementState::FOCUSRING | ElementState::OPEN,
+                |node| {
+                    node.blur(Arc::clone(&shell_provider));
+                },
+            );
         }
 
         // Focus the new node

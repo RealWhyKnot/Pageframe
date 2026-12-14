@@ -647,6 +647,10 @@ impl DocumentMutator<'_> {
             self.doc.add_to_id_map(value, node_id);
         }
 
+        if !unchanged {
+            self.doc
+                .date_attribute_changed(node_id, &name.local, Some(value));
+        }
         let node = &mut self.doc.nodes[node_id];
         let NodeData::Element(ref mut element) = node.data else {
             return;
@@ -851,6 +855,7 @@ impl DocumentMutator<'_> {
     pub fn clear_attribute(&mut self, node_id: NodeId, name: QualName) {
         self.queue_radio_attr_change(node_id, &name.local);
         self.queue_derived_state(node_id, &name.local);
+        self.doc.date_attribute_changed(node_id, &name.local, None);
         if name.local == local_name!("open") {
             self.doc.remove_from_top_layer(node_id);
         }

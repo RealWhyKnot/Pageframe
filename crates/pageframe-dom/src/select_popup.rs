@@ -5,6 +5,7 @@ use pageframe_traits::node_id::NodeId;
 
 use crate::BaseDocument;
 use crate::stylo_to_parley::stylo;
+use style_dom::ElementState;
 
 const MAX_ROWS: usize = 20;
 const BORDER: f64 = 1.0;
@@ -268,7 +269,32 @@ impl BaseDocument {
         self.open_popup().is_some()
     }
 
+    pub(crate) fn set_picker_open(&mut self, id: NodeId, open: bool) {
+        if self
+            .nodes
+            .get(id)
+            .is_none_or(|node| node.element_state().contains(ElementState::OPEN) == open)
+        {
+            return;
+        }
+        self.snapshot_node_and(id, ElementState::OPEN, |node| {
+            if let Some(element) = node.element_data_mut() {
+                element.element_state.set(ElementState::OPEN, open);
+            }
+            node.mark_ancestors_dirty();
+        });
+    }
     fn show_popup(&mut self, popup: Option<SelectPopup>) {
+        let old = self.select_popup.map(|item| item.select);
+        let next = popup.map(|item| item.select);
+        if old != next {
+            if let Some(id) = old {
+                self.set_picker_open(id, false);
+            }
+            if let Some(id) = next {
+                self.set_picker_open(id, true);
+            }
+        }
         self.select_popup = popup;
         self.shell_provider.request_redraw();
     }
@@ -324,7 +350,7 @@ impl BaseDocument {
 
     pub(crate) fn dismiss_select_popup_outside(&mut self, pos_x: f32, pos_y: f32) {
         let Some(popup) = self.open_popup() else {
-            self.select_popup = None;
+            self.close_select_popup();
             return;
         };
         let (pos_x, pos_y) = (f64::from(pos_x), f64::from(pos_y));

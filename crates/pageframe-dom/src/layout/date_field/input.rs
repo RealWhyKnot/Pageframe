@@ -5,6 +5,34 @@ use markup5ever::{QualName, local_name, ns};
 use pageframe_traits::events::{DomEvent, PageframeKeyEvent};
 
 impl BaseDocument {
+    pub(crate) fn date_attribute_changed(
+        &mut self,
+        id: NodeId,
+        name: &markup5ever::LocalName,
+        value: Option<&str>,
+    ) {
+        if matches!(
+            *name,
+            local_name!("readonly")
+                | local_name!("type")
+                | local_name!("step")
+                | local_name!("value")
+        ) && (value.is_some() || self.nodes[id].attr(name.clone()).is_some())
+            && let Some(element) = self.nodes[id].element_data_mut()
+            && let SpecialElementData::DateField(field) = &mut element.special_data
+            && (*name != local_name!("value")
+                || value.is_none_or(|next| field.edit.value() != next))
+        {
+            field.edit.close();
+            self.set_picker_open(id, false);
+        }
+    }
+    fn sync_date_picker(&mut self, id: NodeId) {
+        let open=self.nodes[id].element_data().is_some_and(|element|{
+            matches!(&element.special_data,SpecialElementData::DateField(field) if field.edit.picker.is_some())
+        });
+        self.set_picker_open(id, open);
+    }
     fn date_changed(
         &mut self,
         id: NodeId,
@@ -12,6 +40,7 @@ impl BaseDocument {
         next: String,
         dispatch: &mut dyn FnMut(DomEvent),
     ) {
+        self.sync_date_picker(id);
         let changed = old != next;
         if changed {
             let name = QualName::new(None, ns!(), local_name!("value"));
@@ -95,6 +124,7 @@ impl BaseDocument {
                 self.bump_global_paint_epoch();
             }
         }
+        self.sync_date_picker(id);
         focus_node(self, id, dispatch);
         self.clear_text_selection();
         self.invalidate_paint_epochs_for_node(id);
@@ -149,6 +179,7 @@ impl BaseDocument {
             || matches!(&event.key,Key::Character(text) if text==" ");
         if toggle || close {
             field.edit.toggle_picker();
+            self.sync_date_picker(id);
             self.bump_global_paint_epoch();
             self.shell_provider.request_redraw();
             return event.key != Key::Named(NamedKey::Tab);

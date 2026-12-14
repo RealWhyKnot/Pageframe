@@ -75,18 +75,28 @@ impl BaseDocument {
         if unchanged {
             return;
         }
+        if disabled && self.select_popup.is_some_and(|popup| popup.is_for(node_id)) {
+            self.close_select_popup();
+        }
         let apply = |node: &mut Node| {
             if let Some(element) = node.element_data_mut() {
+                if disabled
+                    && let crate::node::SpecialElementData::DateField(field) =
+                        &mut element.special_data
+                {
+                    field.edit.close();
+                    element.element_state.remove(ElementState::OPEN);
+                }
                 element.element_state.set(ElementState::DISABLED, disabled);
                 element.element_state.set(ElementState::ENABLED, !disabled);
                 element.flush_is_focussable();
             }
             node.mark_ancestors_dirty();
         };
-        if node.flags.is_in_document() {
+        if self.nodes[node_id].flags.is_in_document() {
             self.snapshot_node_and(
                 node_id,
-                ElementState::DISABLED | ElementState::ENABLED,
+                ElementState::DISABLED | ElementState::ENABLED | ElementState::OPEN,
                 apply,
             );
         } else {
