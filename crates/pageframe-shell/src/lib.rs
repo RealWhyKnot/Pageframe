@@ -203,6 +203,33 @@ impl ShellProvider for PageframeShellProvider {
             target_os = "openbsd"
         )
     ))]
+    fn open_directory_dialog(
+        &self,
+        multiple: bool,
+        initial: Option<&std::path::Path>,
+    ) -> Vec<std::path::PathBuf> {
+        let mut dialog = rfd::FileDialog::new();
+        if let Some(path) = initial {
+            dialog = dialog.set_directory(path);
+        }
+        if multiple {
+            dialog.pick_folders().unwrap_or_default()
+        } else {
+            dialog.pick_folder().into_iter().collect()
+        }
+    }
+    #[cfg(all(
+        feature = "file-dialog",
+        any(
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "linux",
+            target_os = "dragonfly",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd"
+        )
+    ))]
     fn open_file_dialog(
         &self,
         multiple: bool,

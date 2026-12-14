@@ -34,6 +34,13 @@ pub trait ShellProvider: Send + Sync + 'static {
         let _ = text;
         Err(ClipboardError)
     }
+    fn open_directory_dialog(
+        &self,
+        _multiple: bool,
+        _initial: Option<&std::path::Path>,
+    ) -> Vec<std::path::PathBuf> {
+        vec![]
+    }
     fn open_file_dialog(
         &self,
         multiple: bool,
