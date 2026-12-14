@@ -774,16 +774,13 @@ fn activate_label(
     event: &PageframePointerEvent,
     dispatch_event: &mut dyn FnMut(DomEvent),
 ) -> bool {
-    let Some(target) = doc.label_bound_input_element(label) else {
+    let Some(id) = doc.label_control(label) else {
         return false;
     };
-    let Some(control) = target.element_data() else {
-        return false;
-    };
-    if control.is_disabled() || control.input_type().as_deref() == Some("hidden") {
+    let target = &doc.nodes[id];
+    if target.is_disabled() || doc.is_inert(id) {
         return false;
     }
-    let id = target.id;
     let click = target.synthetic_click_event_data(event.mods);
     super::focus_node(doc, id, dispatch_event);
     dispatch_event(DomEvent::new(id, DomEventData::Click(click)));
@@ -901,7 +898,7 @@ fn handle_element_click(
             super::files::choose(doc, node_id, dispatch_event);
             return true;
         }
-        local_name!("input") | local_name!("button") => return true,
+        _ if el.is_labelable() => return true,
         _ => {}
     }
 

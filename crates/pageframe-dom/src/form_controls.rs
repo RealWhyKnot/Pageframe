@@ -4,12 +4,27 @@ use std::sync::PoisonError;
 use style_dom::ElementState;
 
 use crate::BaseDocument;
-use crate::node::{SpecialElementData, TextInputData};
+use crate::node::{ElementData, SpecialElementData, TextInputData};
 use crate::traversal::{AncestorTraverser, TreeTraverser};
 
 const TEXT_INPUT_TYPES: [&str; 7] = [
     "text", "password", "email", "number", "search", "tel", "url",
 ];
+
+impl ElementData {
+    pub(crate) fn is_labelable(&self) -> bool {
+        match self.name.local {
+            local_name!("input") => self.input_type().as_deref() != Some("hidden"),
+            local_name!("button")
+            | local_name!("select")
+            | local_name!("textarea")
+            | local_name!("meter")
+            | local_name!("output")
+            | local_name!("progress") => true,
+            _ => false,
+        }
+    }
+}
 
 impl BaseDocument {
     #[must_use]
@@ -48,6 +63,19 @@ impl BaseDocument {
             | local_name!("textarea") => true,
             _ => false,
         }
+    }
+
+    pub(crate) fn label_control(&self, label: NodeId) -> Option<NodeId> {
+        let el = self.get_node(label)?.element_data()?;
+        let labelable = |id| {
+            self.get_node(id)
+                .and_then(|node| node.element_data())
+                .is_some_and(ElementData::is_labelable)
+        };
+        if let Some(name) = el.attr(local_name!("for")) {
+            return self.get_element_by_id(name).filter(|&id| labelable(id));
+        }
+        TreeTraverser::new_with_root(self, label).find(|&id| labelable(id))
     }
 
     pub(crate) fn tree_root(&self, node_id: NodeId) -> NodeId {

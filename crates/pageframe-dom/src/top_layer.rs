@@ -139,8 +139,21 @@ impl BaseDocument {
     }
 
     pub fn is_inert(&self, node_id: NodeId) -> bool {
-        self.active_modal()
-            .is_some_and(|modal| !self.is_inclusive_ancestor(modal, node_id))
+        let modal = self.active_modal();
+        let mut current = Some(node_id);
+        while let Some(id) = current {
+            let Some(node) = self.get_node(id) else {
+                return true;
+            };
+            if node.has_inert_attribute() {
+                return true;
+            }
+            if Some(id) == modal {
+                return false;
+            }
+            current = node.parent;
+        }
+        modal.is_some()
     }
 
     pub(crate) fn is_sequentially_focusable(&self, node: &Node) -> bool {

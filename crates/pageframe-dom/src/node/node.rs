@@ -1086,6 +1086,11 @@ impl Node {
             .is_some_and(|data| data.element_state.contains(ElementState::ACTIVE))
     }
 
+    pub(crate) fn has_inert_attribute(&self) -> bool {
+        self.element_data()
+            .is_some_and(|el| el.attrs().iter().any(|attr| &*attr.name.local == "inert"))
+    }
+
     pub fn is_disabled(&self) -> bool {
         self.element_data().is_some_and(ElementData::is_disabled)
     }
@@ -1843,7 +1848,7 @@ impl Node {
         control: &mut Option<crate::node::OverflowControl>,
     ) -> Option<(HitResult, HitPhase)> {
         let style = self.hit_style();
-        if style.contains(super::hit_style::HitStyle::HIDDEN) {
+        if style.contains(super::hit_style::HitStyle::HIDDEN) || self.has_inert_attribute() {
             return None;
         }
         let pointer_events_none = style.contains(super::hit_style::HitStyle::POINTER_EVENTS_NONE);

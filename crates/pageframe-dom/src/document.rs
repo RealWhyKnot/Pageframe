@@ -950,39 +950,11 @@ impl BaseDocument {
         self
     }
 
-    /// Find the label's bound input elements:
-    /// the element id referenced by the "for" attribute of a given label element
-    /// or the first input element which is nested in the label
-    /// Note that although there should only be one bound element,
-    /// we return all possibilities instead of just the first
-    /// in order to allow the caller to decide which one is correct
     pub fn label_bound_input_element(&self, label_node_id: NodeId) -> Option<&Node> {
-        let label_element = self.nodes[label_node_id].element_data()?;
-        if let Some(target_element_dom_id) = label_element.attr(local_name!("for")) {
-            TreeTraverser::new(self).find_map(|id| {
-                let node = self.get_node(id)?;
-                let element_data = node.element_data()?;
-                if element_data.name.local != local_name!("input") {
-                    return None;
-                }
-                let id = element_data.id.as_ref()?;
-                if *id == *target_element_dom_id {
-                    Some(node)
-                } else {
-                    None
-                }
-            })
-        } else {
-            TreeTraverser::new_with_root(self, label_node_id).find_map(|child_id| {
-                let node = self.get_node(child_id)?;
-                let element_data = node.element_data()?;
-                if element_data.name.local == local_name!("input") {
-                    Some(node)
-                } else {
-                    None
-                }
-            })
-        }
+        let node = self.get_node(self.label_control(label_node_id)?)?;
+        node.data
+            .is_element_with_tag_name(&local_name!("input"))
+            .then_some(node)
     }
 
     pub fn toggle_checkbox(el: &mut ElementData) -> bool {

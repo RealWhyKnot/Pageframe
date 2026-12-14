@@ -118,7 +118,7 @@ impl BaseDocument {
             let Some(node) = self.get_node(id) else {
                 return false;
             };
-            if node.attr("inert".into()).is_some() || node.is_disabled() {
+            if node.is_disabled() {
                 return false;
             }
             current = node.parent;

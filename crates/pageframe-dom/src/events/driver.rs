@@ -215,7 +215,9 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
             | UiEvent::KeyDown(_)
             | UiEvent::Ime(_)
             | UiEvent::Paste(_)
-            | UiEvent::AppleStandardKeybinding(_) => focussed_node_id,
+            | UiEvent::AppleStandardKeybinding(_) => {
+                focussed_node_id.filter(|&id| !self.doc.inner().is_inert(id))
+            }
         };
         // Fall back to the root element. A document without a root element (e.g. an
         // empty iframe sub-document) has no event target, so there is nothing to do.
