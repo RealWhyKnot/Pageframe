@@ -19,6 +19,8 @@ mod projection;
 mod resizer;
 mod ring;
 mod select_popup;
+#[cfg(feature = "svg")]
+mod svg;
 mod table_borders;
 mod text_field;
 
@@ -3126,75 +3128,6 @@ impl ElementCx<'_, '_> {
             self.context.layer_manager.maybe_pop_layer(scene, true);
         }
         self.context.layer_manager.maybe_pop_layer(scene, pushed);
-    }
-
-    #[cfg(feature = "svg")]
-    fn draw_svg(&self, scene: &mut impl PaintScene) {
-        use style::properties::generated::longhands::object_fit::computed_value::T as ObjectFit;
-
-        let Some(svg) = self.svg else {
-            return;
-        };
-
-        let width = self.frame.content_box.width().to_f32().unwrap_or(0.0);
-        let height = self.frame.content_box.height().to_f32().unwrap_or(0.0);
-        let svg_size = svg.tree.size();
-
-        let origin_x = self.frame.content_box.origin().x;
-        let origin_y = self.frame.content_box.origin().y;
-
-        // An SVG with an aspect ratio but no natural size is sized by the default sizing
-        // algorithm, which for `none` and `scale-down` contains it within the content box.
-        let object_fit = match self.style.clone_object_fit() {
-            ObjectFit::None | ObjectFit::ScaleDown
-                if svg.intrinsic_width().is_none()
-                    && svg.intrinsic_height().is_none()
-                    && svg.viewbox_aspect_ratio().is_some() =>
-            {
-                ObjectFit::Contain
-            }
-            object_fit => object_fit,
-        };
-        let object_position = self.style.get_object_position();
-
-        // Apply object-fit algorithm
-        let container_size = taffy::Size { width, height };
-        let object_size = taffy::Size {
-            width: (f64::from(svg_size.width()) * self.scale)
-                .to_f32()
-                .unwrap_or(0.0),
-            height: (f64::from(svg_size.height()) * self.scale)
-                .to_f32()
-                .unwrap_or(0.0),
-        };
-        let paint_size = compute_object_fit(container_size, Some(object_size), object_fit);
-
-        // Compute object-position
-        let scale_f32 = self.scale.to_f32().unwrap_or(1.0);
-        let x_offset = object_position
-            .horizontal
-            .resolve(CSSPixelLength::new(container_size.width - paint_size.width) / scale_f32)
-            * scale_f32;
-        let y_offset = object_position
-            .vertical
-            .resolve(CSSPixelLength::new(container_size.height - paint_size.height) / scale_f32)
-            * scale_f32;
-        let pos_x = origin_x + f64::from(x_offset.px());
-        let pos_y = origin_y + f64::from(y_offset.px());
-
-        let viewport = svg_viewport_affine(svg, paint_size.width, paint_size.height);
-        let transform = (self.transform * viewport).then_translate(Vec2 { x: pos_x, y: pos_y });
-
-        self.with_replaced_content_clip(
-            scene,
-            container_size,
-            paint_size,
-            x_offset.px(),
-            y_offset.px(),
-            |scene| {
-                pageframe_render::render_svg_tree(scene, &svg.tree, transform);
-            },
-        );
     }
 
     /// Clip replaced content to the content box when its object-fit/object-position

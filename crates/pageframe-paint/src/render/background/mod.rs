@@ -696,7 +696,7 @@ impl ElementCx<'_, '_> {
         else {
             return;
         };
-        let viewport = super::svg_viewport_affine(svg, viewport_width, viewport_height);
+        let viewport = super::svg::Viewport::new(svg, viewport_width, viewport_height, true);
 
         let BackgroundRepeat(repeat_x, repeat_y) = layer.repeat;
         let horizontal = gradient_axis_tiling(
@@ -715,8 +715,7 @@ impl ElementCx<'_, '_> {
         );
         if u64::from(horizontal.count) * u64::from(vertical.count) <= MAX_TILES {
             for offset in tile_offsets(&horizontal, &vertical) {
-                let transform = base_transform * Affine::translate(offset) * viewport;
-                pageframe_render::render_svg_tree(scene, &svg.tree, transform);
+                viewport.paint(self, scene, base_transform * Affine::translate(offset));
             }
             return;
         }

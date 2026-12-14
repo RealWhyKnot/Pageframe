@@ -5,6 +5,11 @@
 @namespace url(http://www.w3.org/1999/xhtml);
 /* set default namespace to HTML */
 @namespace xul url(http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul);
+@namespace svg url(http://www.w3.org/2000/svg);
+
+svg|svg:not(:root) {
+    overflow: hidden;
+}
 
 /* bidi
  *
