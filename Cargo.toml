@@ -113,7 +113,7 @@ tungstenite = "0.30"
 blitz-chrome-devtools-frontend = "0.1"
 
 webbrowser = "1.0"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tzdb-bundle-always"] }
 
 # WASM
 wasm-bindgen = "0.2"

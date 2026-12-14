@@ -1,7 +1,6 @@
 use super::edit::{Edit, Unit};
 use super::{Kind, days_in_month, weekday_of_january_first};
 use Unit::{Day, Hour, Millis, Minute, Month, MonthName, Period, Second, Week, Year};
-use chrono::{Datelike, Timelike};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Picker {
@@ -18,15 +17,17 @@ pub(super) enum Choice {
     Today,
     Done,
 }
-fn now() -> (u32, u32, u32, u32, u32, chrono::IsoWeek) {
-    let current = chrono::Local::now();
+fn now() -> (u32, u32, u32, u32, u32, (u32, u32)) {
+    let current = jiff::ZonedDateTime::now();
+    let part = |value: i8| u32::from(value.unsigned_abs());
+    let week = current.date().iso_week_date();
     (
-        current.year().unsigned_abs(),
-        current.month(),
-        current.day(),
-        current.hour(),
-        current.minute(),
-        current.iso_week(),
+        u32::from(current.year().unsigned_abs()),
+        part(current.month()),
+        part(current.day()),
+        part(current.hour()),
+        part(current.minute()),
+        (u32::from(week.year().unsigned_abs()), part(week.week())),
     )
 }
 pub(super) fn first_weekday(year: u32, month: u32) -> u32 {
@@ -92,11 +93,11 @@ impl Edit {
                 let (year, month, day, hour, minute, week) = now();
                 for (unit, value) in &mut self.fields {
                     *value = Some(match unit {
-                        Year if self.kind == Kind::Week => week.year().unsigned_abs(),
+                        Year if self.kind == Kind::Week => week.0,
                         Year => year,
                         Month | MonthName => month,
                         Day => day,
-                        Week => week.week(),
+                        Week => week.1,
                         Hour => (hour + 11) % 12 + 1,
                         Minute => minute,
                         Second | Millis => 0,
