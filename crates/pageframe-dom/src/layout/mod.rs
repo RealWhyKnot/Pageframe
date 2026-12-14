@@ -516,6 +516,13 @@ impl LayoutPassState<'_> {
                 font_size,
                 line_height,
             ) {
+                if self.nodes[dom_id]
+                    .element_data()
+                    .and_then(|el| el.text_input_data())
+                    .is_some()
+                {
+                    return self.layout_editor(node_id, inputs, output);
+                }
                 return output;
             }
         }
@@ -571,7 +578,17 @@ impl LayoutPassState<'_> {
                 height: line_height * rows,
             },
         );
+        self.layout_editor(node_id, inputs, output)
+    }
+
+    fn layout_editor(
+        &mut self,
+        node_id: NodeId,
+        inputs: taffy::tree::LayoutInput,
+        output: taffy::tree::LayoutOutput,
+    ) -> taffy::tree::LayoutOutput {
         if inputs.run_mode == RunMode::PerformLayout {
+            let node = &self.nodes[dom_node_id(node_id)];
             let pb = {
                 let style = node.layout_style();
                 style
@@ -598,6 +615,9 @@ impl LayoutPassState<'_> {
                         .unwrap_or_else(std::sync::PoisonError::into_inner),
                     &mut doc.layout_ctx,
                 );
+                if !input.is_multiline {
+                    input.clamp_scroll_offset(content_width, 0.);
+                }
             }
         }
         output

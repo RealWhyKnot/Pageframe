@@ -1161,6 +1161,7 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
         parley_style,
         (alignment, base_direction),
         scale,
+        is_multiline,
     );
     text_input_data.placeholder = placeholder.map(|(text, parley_style, style)| {
         let mut editor = Box::new(parley::PlainEditor::new(16.0));
@@ -1170,6 +1171,7 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
             parley_style,
             (alignment, base_direction),
             scale,
+            is_multiline,
         );
         Placeholder { editor, style }
     });
@@ -1272,9 +1274,9 @@ fn configure_editor(
     parley_style: parley::TextStyle<'static, 'static, TextBrush>,
     (alignment, base_direction): (parley::layout::Alignment, parley::BaseDirection),
     scale: f32,
+    is_multiline: bool,
 ) {
     editor.set_scale(scale);
-    editor.set_width(None);
 
     let styles = editor.edit_styles();
     styles.retain(|_| false);
@@ -1290,7 +1292,11 @@ fn configure_editor(
     styles.insert(StyleProperty::LetterSpacing(parley_style.letter_spacing));
     styles.insert(StyleProperty::WordBreak(parley_style.word_break));
     styles.insert(StyleProperty::OverflowWrap(parley_style.overflow_wrap));
-    styles.insert(StyleProperty::TextWrapMode(parley_style.text_wrap_mode));
+    styles.insert(StyleProperty::TextWrapMode(if is_multiline {
+        parley_style.text_wrap_mode
+    } else {
+        parley::TextWrapMode::NoWrap
+    }));
     styles.insert(StyleProperty::WhiteSpaceCollapse(
         parley_style.white_space_collapse,
     ));
