@@ -295,6 +295,9 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
             UiEvent::Ime(data) => {
                 self.handle_dom_event(DomEvent::new(target, DomEventData::Ime(data)));
             }
+            #[cfg(not(feature = "file-input"))]
+            UiEvent::DropFiles { .. } => {}
+            #[cfg(feature = "file-input")]
             UiEvent::DropFiles { uris, .. } => {
                 super::files::dropped(&mut self.doc.inner_mut(), target, &uris, &mut |event| {
                     self.queue.push_back(event);
