@@ -1,24 +1,26 @@
-# Pageframe
+<p align="center">
+  <a name="pageframe"></a><img src=".github/assets/banner.png" alt="Pageframe" width="100%">
+</p>
 
-<p align="center"><img src=".github/assets/banner.png" alt="Pageframe" width="100%"></p>
+<p align="center">HTML and CSS for Rust desktop apps.</p>
 
 <p align="center">
-  <a href="https://github.com/RealWhyKnot/Pageframe/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/RealWhyKnot/Pageframe?label=release&amp;style=flat-square&amp;labelColor=121316&amp;color=e27252"></a>
-  <img alt="Windows (primary), macOS, and Linux" src="https://img.shields.io/badge/platform-windows%20(primary)%20%7C%20macos%20%7C%20linux-e27252?style=flat-square&amp;labelColor=121316">
-  <a href="#license"><img alt="MIT / Apache-2.0" src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-e27252?style=flat-square&amp;labelColor=121316"></a>
+  <a href="#quick-start"><img src=".github/assets/quick-start.svg" alt="Quick start"></a>
+  <a href="#adding-to-your-project"><img src=".github/assets/cargo.svg" alt="Cargo.toml setup"></a>
+  <a href="https://github.com/RealWhyKnot/Pageframe/releases"><img src=".github/assets/releases.svg" alt="Releases"></a>
 </p>
 
 <p align="center">
-  <a href="#quick-start">Quick start</a> ·
-  <a href="https://github.com/RealWhyKnot/Pageframe/releases">Releases</a> ·
-  <a href="CHANGELOG.md">Changelog</a> ·
-  <a href="https://github.com/RealWhyKnot/Pageframe/issues/new">Report a bug</a> ·
-  <a href=".github/SECURITY.md">Security</a>
+  <a href="https://github.com/RealWhyKnot/Pageframe/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/RealWhyKnot/Pageframe?label=release&amp;style=flat-square&amp;labelColor=252529&amp;color=964731"></a>
+  <a href="#license"><img alt="MIT / Apache-2.0" src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-533c39?style=flat-square&amp;labelColor=252529"></a>
 </p>
 
-Native HTML and CSS renderer for Rust desktop apps. Drive pages directly from Rust event handlers, or load HTML/CSS/JS pages that run their own scripts.
+Pageframe renders HTML and CSS natively. Handle events in Rust, or let your pages run their own JavaScript.
 
-Pageframe is not on crates.io yet (`publish = false`), so depend on a [release tag](https://github.com/RealWhyKnot/Pageframe/releases) or local path. Forked from [Blitz](https://github.com/DioxusLabs/blitz) at [commit b6bb45c](https://github.com/DioxusLabs/blitz/commit/b6bb45c550a9490afa6c43468c77535c6d76856d).
+Pageframe is a fork of [Blitz](https://github.com/DioxusLabs/blitz) at [commit b6bb45c](https://github.com/DioxusLabs/blitz/commit/b6bb45c550a9490afa6c43468c77535c6d76856d).
+
+> [!NOTE]
+> Pageframe isn't on crates.io yet (`publish = false`). Use a [release tag](https://github.com/RealWhyKnot/Pageframe/releases) or a [local checkout](#adding-to-your-project) in your `Cargo.toml`.
 
 ## Quick start
 
@@ -41,7 +43,13 @@ fn main() -> Result<(), Error> {
 }
 ```
 
-Try it with `cargo run -p pageframe --example counter`, or run `cargo run -p pageframe --example todo` ([source](crates/pageframe/examples/todo)).
+Run the counter from the workspace root.
+
+```sh
+cargo run -p pageframe --example counter
+```
+
+For a larger example, try the [todo app](crates/pageframe/examples/todo) with `cargo run -p pageframe --example todo`.
 
 ## Engine overview
 
@@ -140,14 +148,17 @@ Add `pageframe` to your `Cargo.toml` with the release tag you want. Pageframe sh
 pageframe = { git = "https://github.com/RealWhyKnot/Pageframe.git", tag = "v0.3.0" }
 ```
 
-For a local sibling checkout (`../Pageframe`):
+<details>
+<summary>Use a local checkout at <code>../Pageframe</code></summary>
 
 ```toml
 [dependencies]
 pageframe = { path = "../Pageframe/crates/pageframe" }
 ```
 
-Build prerequisites: Rust `1.99+` (`rust-toolchain.toml` pins `1.100.0`), Python 3 (for Stylo's build script), and a C toolchain. Windows needs Visual Studio C++ build tools with Windows SDK `10.0.26100+` and x64 DXC for `WGPU_DX12_COMPILER=dxc`. Linux needs `pkg-config` and `libfontconfig1-dev`. See [CONTRIBUTING.md](CONTRIBUTING.md) for full setup steps.
+</details>
+
+**Build prerequisites** include Rust `1.99+` (`rust-toolchain.toml` pins `1.100.0`), Python 3 (for Stylo's build script), and a C toolchain. Windows needs Visual Studio C++ build tools with Windows SDK `10.0.26100+` and x64 DXC for `WGPU_DX12_COMPILER=dxc`. Linux needs `pkg-config` and `libfontconfig1-dev`. See [CONTRIBUTING.md](CONTRIBUTING.md) for full setup steps.
 
 ## Current limits
 
@@ -159,10 +170,7 @@ Tagged releases follow [SemVer](https://semver.org) starting at `0.1.0` (before 
 
 ## Links
 
-- [CONTRIBUTING.md](CONTRIBUTING.md) (building, testing, bug reports)
-- [.github/SECURITY.md](.github/SECURITY.md) (security reports)
-- [CHANGELOG.md](CHANGELOG.md) (release history)
-- [docs/licensing.md](docs/licensing.md) (dependency licenses)
+[Report a bug](https://github.com/RealWhyKnot/Pageframe/issues/new) · [Security](.github/SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Dependency licenses](docs/licensing.md)
 
 ## License
 

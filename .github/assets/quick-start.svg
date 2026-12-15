@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="104" height="38" viewBox="0 0 104 38" role="img" aria-labelledby="title">
+  <title id="title">Quick start</title>
+  <rect x=".75" y=".75" width="102.5" height="36.5" rx="5" fill="#ec8867" stroke="#e77a58" stroke-width="1.5"/>
+  <path d="M10 15.5 5 19l5 3.5m84-7 5 3.5-5 3.5" fill="none" stroke="#5b281a" stroke-width="2" stroke-linejoin="round"/>
+  <text x="52" y="23.5" text-anchor="middle" font-family="Consolas, Cascadia Mono, Liberation Mono, monospace" font-weight="700" font-size="12.5" letter-spacing="-.24" fill="#1c1919">Quick start</text>
+</svg>

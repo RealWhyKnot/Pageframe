@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="80" height="38" viewBox="0 0 80 38" role="img" aria-labelledby="title">
+  <title id="title">Releases</title>
+  <rect x=".75" y=".75" width="78.5" height="36.5" rx="5" fill="#19191c" stroke="#49464a" stroke-width="1.5"/>
+  <path d="M10 15.5 5 19l5 3.5m60-7 5 3.5-5 3.5" fill="none" stroke="#f28b66" stroke-width="2" stroke-linejoin="round"/>
+  <text x="40" y="23.5" text-anchor="middle" font-family="Consolas, Cascadia Mono, Liberation Mono, monospace" font-weight="700" font-size="12.5" letter-spacing="-.24" fill="#f5f3ed">Releases</text>
+</svg>
