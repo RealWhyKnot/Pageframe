@@ -4,7 +4,14 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 
 ## Unreleased
 
-_No notable changes yet._
+### Breaking
+
+- Add popovers, tooltips and file drops (bf2f8d4)
+
+### Added
+
+- **render:** Add pixel format helpers (9a18e47)
+- **host:** Add clipboard, drops and winit input (7c1c87c)
 
 ---
 
