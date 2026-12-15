@@ -12,13 +12,6 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 
 - **render:** Add pixel format helpers (9a18e47)
 - **host:** Add clipboard, drops and winit input (7c1c87c)
-
----
-
-## [v0.2.2](https://github.com/RealWhyKnot/Pageframe/releases/tag/v0.2.2) - 2026-12-15
-
-### Added
-
 - Add folder selection to inputs (2abaffb)
 - Accept file drops on inputs (95e1c36)
 - Enable date and time input (df561ed)
