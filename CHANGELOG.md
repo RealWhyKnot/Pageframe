@@ -4,6 +4,12 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 
 ## Unreleased
 
+_No notable changes yet._
+
+---
+
+## [v0.3.0](https://github.com/RealWhyKnot/Pageframe/releases/tag/v0.3.0) - 2026-12-15
+
 ### Breaking
 
 - Add popovers, tooltips and file drops (bf2f8d4)
