@@ -33,7 +33,7 @@ vello = ["pageframe-render/vello"]
 [dependencies]
 # Pageframe dependencies
 pageframe-traits = { workspace = true }
-pageframe-dom = { workspace = true }
+pageframe-dom = { workspace = true, features = ["file-input"] }
 pageframe-paint = { workspace = true }
 pageframe-devtools = { workspace = true, optional = true }
 pageframe-render = { workspace = true }
