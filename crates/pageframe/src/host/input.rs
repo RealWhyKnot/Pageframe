@@ -1,8 +1,9 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use keyboard_types::Modifiers;
 use pageframe_traits::events::{
-    MouseEventButton, MouseEventButtons, PageframeImeEvent, PageframeKeyEvent,
+    MouseEventButton, MouseEventButtons, PageframeDragEvent, PageframeImeEvent, PageframeKeyEvent,
     PageframePointerEvent, PageframePointerId, PageframeWheelDelta, PageframeWheelEvent,
     PointerCoords, PointerDetails, UiEvent,
 };
@@ -40,6 +41,16 @@ pub enum HostInputEvent {
     Paste(String),
     ModifiersChanged(Modifiers),
     Focused(bool),
+    FilesHovered {
+        x: f64,
+        y: f64,
+    },
+    FilesHoverLeft,
+    FilesDropped {
+        x: f64,
+        y: f64,
+        paths: Vec<PathBuf>,
+    },
 }
 
 #[derive(Default)]
@@ -110,6 +121,22 @@ impl PointerState {
             element: pageframe_traits::events::Point::default(),
             active_pointers: Arc::default(),
         }
+    }
+
+    pub(super) fn drag(
+        &self,
+        position: (f64, f64),
+        scale: f64,
+        scroll: (f64, f64),
+        files: Vec<PathBuf>,
+    ) -> PageframeDragEvent {
+        let at = Self {
+            pos_x: position.0,
+            pos_y: position.1,
+            mods: self.mods,
+            ..Self::default()
+        };
+        PageframeDragEvent::new(at.coords(scale, scroll), self.mods, Arc::from(files))
     }
 
     pub(super) fn wheel(

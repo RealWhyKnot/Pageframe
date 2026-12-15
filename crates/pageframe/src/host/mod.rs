@@ -1,12 +1,15 @@
+mod clipboard;
 mod handle;
 mod input;
 mod load;
 mod session;
 #[cfg(any(feature = "gpu", feature = "software"))]
 mod window;
+mod winit_input;
 
 use std::sync::Arc;
 
+pub use clipboard::ClipboardMode;
 pub use cursor_icon::CursorIcon;
 pub use handle::HostHandle;
 pub use input::HostInputEvent;
@@ -19,6 +22,7 @@ pub use session::HostSession;
 pub use url::Url;
 #[cfg(any(feature = "gpu", feature = "software"))]
 pub use window::PageframeHost;
+pub use winit_input::WinitInput;
 
 pub type WakeCallback = Arc<dyn Fn() + Send + Sync>;
 
@@ -36,6 +40,7 @@ pub struct HostConfig {
     pub http: Option<HttpClient>,
     pub net_provider: Option<Arc<dyn NetProvider>>,
     pub wake: Option<WakeCallback>,
+    pub clipboard: ClipboardMode,
 }
 
 impl HostConfig {
@@ -62,7 +67,14 @@ impl HostConfig {
             http: None,
             net_provider: None,
             wake: None,
+            clipboard: ClipboardMode::System,
         }
+    }
+
+    #[must_use]
+    pub fn clipboard(mut self, mode: ClipboardMode) -> Self {
+        self.clipboard = mode;
+        self
     }
 
     #[must_use]

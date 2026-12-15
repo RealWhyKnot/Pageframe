@@ -137,6 +137,11 @@ impl<Window: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static> Pagefra
         handled
     }
 
+    #[must_use]
+    pub fn drop_accepted(&self) -> bool {
+        self.session.drop_accepted()
+    }
+
     pub fn set_hidden(&mut self, hidden: bool) -> bool {
         let changed = self.session.set_hidden(hidden);
         #[cfg(feature = "gpu")]

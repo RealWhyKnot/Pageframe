@@ -15,6 +15,7 @@ pub(super) struct Loader {
     pub(super) net: Arc<dyn NetProvider>,
     pub(super) shared: Arc<Shared>,
     pub(super) timer_thread: bool,
+    pub(super) clipboard: super::ClipboardMode,
 }
 
 pub(super) const URL_CHANNEL: &str = "__pageframe_url_changed";
@@ -87,7 +88,10 @@ impl Loader {
             base_url: url.as_ref().map(Url::to_string),
             net_provider: Some(Arc::clone(&self.net)),
             navigation_provider: Some(Arc::new(NavigationBridge(Arc::clone(&self.shared)))),
-            shell_provider: Some(Arc::new(ShellBridge(Arc::clone(&self.shared)))),
+            shell_provider: Some(Arc::new(ShellBridge(
+                Arc::clone(&self.shared),
+                self.clipboard,
+            ))),
             ..DocumentConfig::default()
         };
         let mut doc = ScriptDocument::from_html(html, config).with_fetcher(self.http.clone());

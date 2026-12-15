@@ -13,7 +13,7 @@ use url::Url;
 use super::handle::{HostHandle, Shared, Signal, waker};
 use super::input::{HostInputEvent, PointerState};
 use super::load::{Loaded, Loader, URL_CHANNEL};
-use super::{HostConfig, HostEvent, HostSource, IpcReply, IpcRequest, same_origin};
+use super::{ClipboardMode, HostConfig, HostEvent, HostSource, IpcReply, IpcRequest, same_origin};
 use crate::error::Error;
 
 type IpcHandler = Box<dyn FnMut(&IpcRequest) -> IpcReply>;
@@ -42,6 +42,8 @@ pub struct HostSession {
     dirty: bool,
     fresh: bool,
     hidden: bool,
+    drag_position: Option<(f32, f32)>,
+    clipboard: ClipboardMode,
 }
 
 const MAX_SURFACE: u32 = 16_384;
@@ -66,6 +68,7 @@ impl HostSession {
             http,
             net_provider,
             wake,
+            clipboard,
         } = config;
         let timer_thread = wake.is_some();
         let shared = Shared::new(wake);
@@ -79,6 +82,7 @@ impl HostSession {
             net,
             shared: Arc::clone(&shared),
             timer_thread,
+            clipboard,
         };
         let scale = if valid_scale(scale_factor) {
             scale_factor
@@ -107,6 +111,8 @@ impl HostSession {
             dirty: true,
             fresh: true,
             hidden: false,
+            drag_position: None,
+            clipboard,
         })
     }
 
@@ -283,8 +289,39 @@ impl HostSession {
                     .dispatch_window_event(if focused { "focus" } else { "blur" });
                 self.drain_ipc();
             }
+            HostInputEvent::FilesHovered { x: pos_x, y: pos_y } => {
+                let drag = self
+                    .pointer
+                    .drag((pos_x, pos_y), self.scale, self.scroll(), Vec::new());
+                self.drag_position = Some((drag.page_x(), drag.page_y()));
+                self.ui_event(UiEvent::DragOver(drag));
+            }
+            HostInputEvent::FilesHoverLeft => {
+                self.drag_position = None;
+                let drag = self
+                    .pointer
+                    .drag((-1.0, -1.0), self.scale, self.scroll(), Vec::new());
+                self.ui_event(UiEvent::DragLeave(drag));
+            }
+            HostInputEvent::FilesDropped {
+                x: pos_x,
+                y: pos_y,
+                paths,
+            } => {
+                self.drag_position = None;
+                let drag = self
+                    .pointer
+                    .drag((pos_x, pos_y), self.scale, self.scroll(), paths);
+                self.ui_event(UiEvent::Drop(drag));
+            }
         }
         self.take_redraw()
+    }
+
+    #[must_use]
+    pub fn drop_accepted(&self) -> bool {
+        self.drag_position
+            .is_some_and(|(page_x, page_y)| self.doc.inner().drag_accepted(page_x, page_y))
     }
 
     pub fn poll(&mut self) -> bool {
@@ -366,6 +403,10 @@ impl HostSession {
                 Signal::Reply { id, result } => self.reply(id, result),
                 Signal::Navigate(url) => self.request_navigation(url),
                 Signal::Event(event) => self.push_event(event),
+                Signal::Paste => match self.clipboard.read() {
+                    Some(text) => self.ui_event(UiEvent::Paste(text)),
+                    None => self.push_event(HostEvent::ClipboardRequested),
+                },
             }
         }
     }

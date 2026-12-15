@@ -8,7 +8,7 @@ use pageframe_traits::shell::{ClipboardError, ShellProvider};
 use serde_json::Value;
 use url::Url;
 
-use super::{HostEvent, WakeCallback};
+use super::{ClipboardMode, HostEvent, WakeCallback};
 
 pub(super) enum Signal {
     Emit {
@@ -21,6 +21,7 @@ pub(super) enum Signal {
     },
     Navigate(Url),
     Event(HostEvent),
+    Paste,
 }
 
 pub(super) struct Shared {
@@ -111,7 +112,7 @@ impl HostHandle {
     }
 }
 
-pub(super) struct ShellBridge(pub(super) Arc<Shared>);
+pub(super) struct ShellBridge(pub(super) Arc<Shared>, pub(super) ClipboardMode);
 
 impl ShellBridge {
     fn event(&self, event: HostEvent) {
@@ -146,12 +147,17 @@ impl ShellProvider for ShellBridge {
     }
 
     fn request_clipboard_text(&self) -> Result<(), ClipboardError> {
-        self.event(HostEvent::ClipboardRequested);
+        match self.1 {
+            ClipboardMode::System => self.0.push(Signal::Paste),
+            ClipboardMode::Events => self.event(HostEvent::ClipboardRequested),
+        }
         Ok(())
     }
 
     fn set_clipboard_text(&self, text: String) -> Result<(), ClipboardError> {
-        self.event(HostEvent::ClipboardText(text));
+        if !self.1.write(&text) {
+            self.event(HostEvent::ClipboardText(text));
+        }
         Ok(())
     }
 

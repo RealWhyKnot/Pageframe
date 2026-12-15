@@ -52,6 +52,14 @@ tracing = { workspace = true }
 url = { workspace = true }
 winit = { workspace = true }
 
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+] }
+
 [dev-dependencies]
 pageframe-render = { workspace = true, features = ["vello-cpu"] }
 pageframe-paint = { workspace = true, features = ["custom-widget"] }
