@@ -4,6 +4,12 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 
 ## Unreleased
 
+_No notable changes yet._
+
+---
+
+## [v0.2.2](https://github.com/RealWhyKnot/Pageframe/releases/tag/v0.2.2) - 2026-12-15
+
 ### Added
 
 - Add folder selection to inputs (2abaffb)
