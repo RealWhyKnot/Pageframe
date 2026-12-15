@@ -4,6 +4,12 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 
 ## Unreleased
 
+### Added
+
+- Add folder selection to inputs (2abaffb)
+- Accept file drops on inputs (95e1c36)
+- Enable date and time input (df561ed)
+
 ### Changed
 
 - **deps-dev:** Bump the lint group with 2 updates (83708f7)
@@ -11,6 +17,31 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **deps:** Bump skrifa from 0.44.0 to 0.48.0 (c1f8711)
 - **deps:** Bump wptreport to 0.1.2 and adapt run_info (2026.12.11.0-7203) (4806610)
 - **deps:** Bump windows and windows-core to 0.101.0 (2026.12.11.0-7203) (593bd73)
+
+### Fixed
+
+- Replace chrono with jiff (ac23791)
+- Preserve live form values (35c1761)
+- Enforce maxlength while editing (ebee27b)
+- Guard optional file drops (25e56c7)
+- Clip SVGs to their viewports (479b007)
+- Resize unstyled DOM safely (c40b425)
+- Honor form labels and inert controls (9d2673d)
+- Honor file picker start folders (3744936)
+- Align single-line input text (6feb540)
+- Honor input colors and selection (209a8f7)
+- Expose picker open state (4dc9ffc)
+- Honor readonly text fields (e244467)
+- Focus clicked controls (36d6d0d)
+- Wire native file inputs (a87bdd6)
+- Clamp scroll after layout (a7f7c41)
+- Activate controls from keyboard (11772ae)
+- Measure scrolled border boxes (286dd18)
+- Preserve empty HTML elements (6f117e8)
+- Measure inline test targets (a2b7425)
+- Dispatch label clicks once (be7319f)
+- Skip detached event targets (3c2017e)
+- Skip hidden accessibility subtrees (16df179)
 
 ---
 
