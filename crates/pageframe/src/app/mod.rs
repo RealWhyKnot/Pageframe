@@ -36,6 +36,7 @@ pub struct App<State> {
     height: u32,
     handlers: Vec<PendingHandler<State>>,
     starts: Vec<Start<State>>,
+    async_local_files: bool,
 }
 
 impl<State: 'static> App<State> {
@@ -51,6 +52,7 @@ impl<State: 'static> App<State> {
             height: 600,
             handlers: Vec::new(),
             starts: Vec::new(),
+            async_local_files: false,
         }
     }
 
@@ -111,6 +113,12 @@ impl<State: 'static> App<State> {
     }
 
     #[must_use]
+    pub fn async_local_files(mut self, enabled: bool) -> Self {
+        self.async_local_files = enabled;
+        self
+    }
+
+    #[must_use]
     pub fn on_start(mut self, start: impl FnOnce(&mut State, &mut Ui<'_>) + 'static) -> Self {
         self.starts.push(Box::new(start));
         self
@@ -122,11 +130,16 @@ impl<State: 'static> App<State> {
     }
 
     fn build(self, viewport: Option<Viewport>) -> Result<Page<State>, Error> {
+        let net_provider = if self.async_local_files {
+            LocalNet::new_async_files(self.assets)
+        } else {
+            LocalNet::new(self.assets)
+        };
         let config = DocumentConfig {
             viewport,
             base_url: Some(self.base_url),
             ua_stylesheets: vec![UserAgentStylesheet::default_sheet()],
-            net_provider: Some(Arc::new(LocalNet::new(self.assets))),
+            net_provider: Some(Arc::new(net_provider)),
             html_parser_provider: Some(Arc::new(HtmlProvider)),
             ..Default::default()
         };

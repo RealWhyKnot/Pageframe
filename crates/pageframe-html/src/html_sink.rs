@@ -42,6 +42,8 @@ impl HtmlParserProvider for HtmlProvider {
 
 pub struct DocumentHtmlParser<'m, 'doc> {
     document_mutator: RefCell<&'m mut DocumentMutator<'doc>>,
+    document_id: NodeId,
+    is_fragment: bool,
 
     /// Errors that occurred during parsing.
     pub errors: RefCell<Vec<Cow<'static, str>>>,
@@ -61,8 +63,25 @@ impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
 
 impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
     pub fn new(mutr: &'m mut DocumentMutator<'doc>) -> DocumentHtmlParser<'m, 'doc> {
+        let document_id = mutr.doc.root_node().id;
         DocumentHtmlParser {
             document_mutator: RefCell::new(mutr),
+            document_id,
+            is_fragment: false,
+            errors: RefCell::new(Vec::new()),
+            quirks_mode: Cell::new(QuirksMode::NoQuirks),
+            is_xml: false,
+        }
+    }
+
+    fn new_for_fragment(
+        mutr: &'m mut DocumentMutator<'doc>,
+        document_id: NodeId,
+    ) -> DocumentHtmlParser<'m, 'doc> {
+        DocumentHtmlParser {
+            document_mutator: RefCell::new(mutr),
+            document_id,
+            is_fragment: true,
             errors: RefCell::new(Vec::new()),
             quirks_mode: Cell::new(QuirksMode::NoQuirks),
             is_xml: false,
@@ -149,13 +168,14 @@ impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
         element_id: NodeId,
         html: &str,
     ) {
-        let sink = DocumentHtmlParser::new(mutr);
+        let fragment_doc_id = mutr.create_fragment_document();
+        let sink = DocumentHtmlParser::new_for_fragment(mutr, fragment_doc_id);
 
         let opts = ParseOpts {
             tokenizer: TokenizerOpts::default(),
             tree_builder: TreeBuilderOpts {
                 exact_errors: false,
-                scripting_enabled: false, // Enables parsing of <noscript> tags
+                scripting_enabled: false,
                 iframe_srcdoc: false,
                 drop_doctype: true,
                 quirks_mode: QuirksMode::NoQuirks,
@@ -166,15 +186,10 @@ impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
             .read_from(&mut html.as_bytes())
             .expect("in-memory HTML fragment slice read is infallible");
 
-        // html5ever creates a new fragment root node under the document node and parses the nodes into that fragment root.
-        // So here we move the children of the fragment root to element_id and then drop the fragment root.
-        let document_id = mutr.doc.root_node().id;
-        let fragment_root_id = mutr
-            .last_child_id(document_id)
-            .expect("html5ever fragment parse creates a fragment root under the document");
-        let child_ids = mutr.child_ids(fragment_root_id);
-        mutr.append_children(element_id, &child_ids);
-        mutr.remove_and_drop_node(fragment_root_id);
+        if let Some(fragment_root_id) = mutr.last_child_id(fragment_doc_id) {
+            mutr.reparent_children(fragment_root_id, element_id);
+        }
+        mutr.remove_and_drop_node(fragment_doc_id);
     }
 }
 
@@ -201,7 +216,7 @@ impl TreeSink for DocumentHtmlParser<'_, '_> {
     }
 
     fn get_document(&self) -> Self::Handle {
-        self.document_mutator.borrow().doc.root_node().id
+        self.document_id
     }
 
     fn elem_name<'a>(&'a self, target: &'a Self::Handle) -> Self::ElemName<'a> {
@@ -306,11 +321,13 @@ impl TreeSink for DocumentHtmlParser<'_, '_> {
 
     fn set_quirks_mode(&self, mode: QuirksMode) {
         self.quirks_mode.set(mode);
-        self.mutr().doc.set_compat_mode(match mode {
-            QuirksMode::Quirks => pageframe_dom::QuirksMode::Quirks,
-            QuirksMode::LimitedQuirks => pageframe_dom::QuirksMode::LimitedQuirks,
-            QuirksMode::NoQuirks => pageframe_dom::QuirksMode::NoQuirks,
-        });
+        if !self.is_fragment {
+            self.mutr().doc.set_compat_mode(match mode {
+                QuirksMode::Quirks => pageframe_dom::QuirksMode::Quirks,
+                QuirksMode::LimitedQuirks => pageframe_dom::QuirksMode::LimitedQuirks,
+                QuirksMode::NoQuirks => pageframe_dom::QuirksMode::NoQuirks,
+            });
+        }
     }
 
     fn add_attrs_if_missing(&self, target: &Self::Handle, attrs: Vec<html5ever::Attribute>) {

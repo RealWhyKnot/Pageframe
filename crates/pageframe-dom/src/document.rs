@@ -458,6 +458,7 @@ pub struct BaseDocument {
     /// requests for the same URL are queued here instead of starting new fetches.
     /// Value is a list of (`node_id`, `image_type`) pairs waiting for the image.
     pub(crate) pending_images: HashMap<String, Vec<(NodeId, ImageType)>>,
+    pub(crate) pending_image_urls: HashMap<NodeId, String>,
 
     /// Nodes whose `background-image`/`mask-image`/`border-image-source` layers need flushing to
     /// dedicated storage on the node because their style changed (populated by
@@ -725,6 +726,7 @@ impl BaseDocument {
             deferred_construction_nodes: Vec::new(),
             image_cache: crate::image_cache::DocumentImageCache::default(),
             pending_images: HashMap::new(),
+            pending_image_urls: HashMap::new(),
             pending_style_image_nodes: Vec::new(),
             pending_placeholder_hosts: Vec::new(),
             pending_critical_resources: HashSet::new(),
@@ -1667,6 +1669,9 @@ impl BaseDocument {
                     #[cfg(not(feature = "tracing"))]
                     let _ = &err;
                     for (node_id, kind) in waiting_nodes {
+                        if matches!(kind, ImageType::Image) {
+                            self.pending_image_urls.remove(&node_id);
+                        }
                         if matches!(kind, ImageType::Image)
                             && let Some(node) = self.get_node_mut(node_id)
                             && let Some(element) = node.element_data_mut()
@@ -1805,6 +1810,9 @@ impl BaseDocument {
 
         // Apply to all waiting nodes
         for (node_id, image_type) in waiting_nodes {
+            if matches!(image_type, ImageType::Image) {
+                self.pending_image_urls.remove(&node_id);
+            }
             let Some(node) = self.get_node_mut(node_id) else {
                 continue;
             };

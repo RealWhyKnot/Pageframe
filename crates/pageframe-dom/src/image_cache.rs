@@ -1,8 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::node::ImageData;
 
-pub(crate) const DEFAULT_IMAGE_CACHE_BUDGET_BYTES: usize = 128 * 1024 * 1024;
+pub(crate) const DEFAULT_IMAGE_CACHE_BUDGET_BYTES: usize = 256 * 1024 * 1024;
 
 #[cfg(feature = "svg")]
 const SVG_BASE_BYTES: usize = 4096;
@@ -17,6 +17,7 @@ struct CacheEntry {
 
 pub(crate) struct DocumentImageCache {
     entries: HashMap<String, CacheEntry>,
+    lru: BTreeMap<u64, String>,
     total_bytes: usize,
     budget_bytes: usize,
     clock: u64,
@@ -33,6 +34,7 @@ impl DocumentImageCache {
     pub(crate) fn new(budget_bytes: usize) -> Self {
         Self {
             entries: HashMap::new(),
+            lru: BTreeMap::new(),
             total_bytes: 0,
             budget_bytes,
             clock: 0,
@@ -47,8 +49,10 @@ impl DocumentImageCache {
 
     pub(crate) fn get(&mut self, key: &str) -> Option<&ImageData> {
         let entry = self.entries.get_mut(key)?;
+        self.lru.remove(&entry.last_used);
         self.clock = self.clock.saturating_add(1);
         entry.last_used = self.clock;
+        self.lru.insert(self.clock, key.to_owned());
         Some(&entry.image)
     }
 
@@ -56,6 +60,7 @@ impl DocumentImageCache {
         let bytes = estimate_image_bytes(&image);
 
         if let Some(old) = self.entries.remove(&key) {
+            self.lru.remove(&old.last_used);
             self.total_bytes = self.total_bytes.saturating_sub(old.bytes);
         }
 
@@ -64,12 +69,7 @@ impl DocumentImageCache {
         }
 
         while self.total_bytes.saturating_add(bytes) > self.budget_bytes {
-            let Some(victim_key) = self
-                .entries
-                .iter()
-                .min_by_key(|(_, entry)| entry.last_used)
-                .map(|(entry_key, _)| entry_key.clone())
-            else {
+            let Some((_, victim_key)) = self.lru.pop_first() else {
                 break;
             };
             if let Some(evicted) = self.entries.remove(&victim_key) {
@@ -79,6 +79,7 @@ impl DocumentImageCache {
 
         self.clock = self.clock.saturating_add(1);
         self.total_bytes = self.total_bytes.saturating_add(bytes);
+        self.lru.insert(self.clock, key.clone());
         self.entries.insert(
             key,
             CacheEntry {
@@ -104,6 +105,7 @@ impl DocumentImageCache {
     #[cfg(test)]
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
+        self.lru.clear();
         self.total_bytes = 0;
     }
 

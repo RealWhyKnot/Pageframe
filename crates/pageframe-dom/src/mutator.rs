@@ -368,6 +368,10 @@ impl DocumentMutator<'_> {
         id
     }
 
+    pub fn create_fragment_document(&mut self) -> NodeId {
+        self.doc.create_node(NodeData::Document(Box::default()))
+    }
+
     pub fn deep_clone_node(&mut self, node_id: NodeId) -> NodeId {
         self.doc.deep_clone_node(node_id)
     }
@@ -1476,14 +1480,14 @@ impl DocumentMutator<'_> {
             if child.contains_focus() {
                 focus_within_old_chain = Some(self.doc.maybe_node_element_ancestors(child.parent));
             }
-            if !bulk {
+            let child_was_in_doc = child.flags.is_in_document();
+            if !bulk && child_was_in_doc {
                 self.doc.invalidate_relative_selectors_for_mutation(
                     child_id,
                     DomMutationOperation::Remove,
                 );
             }
             let child = &self.doc.nodes[child_id];
-            let child_was_in_doc = child.flags.is_in_document();
             let old_parent_id = child.parent;
             self.mutations_occurred |= child_was_in_doc;
             let Some(old_parent_id) = old_parent_id else {
@@ -1650,7 +1654,16 @@ impl DocumentMutator<'_> {
     }
 
     pub fn reparent_children(&mut self, old_parent_id: NodeId, new_parent_id: NodeId) {
+        let old_in_doc = self.doc.nodes[old_parent_id].flags.is_in_document();
         let child_ids = std::mem::take(&mut self.doc.nodes[old_parent_id].children);
+        if !old_in_doc {
+            for child_id in child_ids.iter().copied() {
+                let child = &mut self.doc.nodes[child_id];
+                child.parent = None;
+                child.sibling_index.store(u32::MAX, Ordering::Relaxed);
+            }
+            self.invalidate_inline_svg(Some(old_parent_id));
+        }
         self.maybe_record_node(old_parent_id);
         self.append_children(new_parent_id, &child_ids);
     }
@@ -2023,6 +2036,14 @@ impl DocumentMutator<'_> {
                 self.deferred_refresh.mark_url_target();
             }
 
+            if let Some(previous_url) = doc.pending_image_urls.remove(&node_id)
+                && let Some(waiting) = doc.pending_images.get_mut(&previous_url)
+            {
+                waiting.retain(|(waiting_id, kind)| {
+                    *waiting_id != node_id || !matches!(kind, ImageType::Image)
+                });
+            }
+
             let node = &mut doc.nodes[node_id];
             let NodeData::Element(ref mut element) = node.data else {
                 return;
@@ -2181,7 +2202,9 @@ impl DocumentMutator<'_> {
         let loading = node
             .attr(source.clone())
             .is_some_and(|src| !src.is_empty() && self.doc.resolve_url(src).is_some());
-        for waiting in self.doc.pending_images.values_mut() {
+        if let Some(previous_url) = self.doc.pending_image_urls.remove(&target_id)
+            && let Some(waiting) = self.doc.pending_images.get_mut(&previous_url)
+        {
             waiting.retain(|(node_id, kind)| {
                 *node_id != target_id || !matches!(kind, ImageType::Image)
             });
@@ -2219,17 +2242,21 @@ impl DocumentMutator<'_> {
                 return;
             }
 
-            // Check if there's already a pending request for this URL
             if let Some(waiting_list) = self.doc.pending_images.get_mut(src_string) {
                 #[cfg(feature = "tracing")]
                 tracing::info!("Image {src_string} already pending, queueing node {target_id}");
                 waiting_list.push((target_id, ImageType::Image));
+                self.doc
+                    .pending_image_urls
+                    .insert(target_id, src_string.to_owned());
                 return;
             }
 
-            // Start fetch and track as pending
             #[cfg(feature = "tracing")]
             tracing::info!("Fetching image {src_string}");
+            self.doc
+                .pending_image_urls
+                .insert(target_id, src_string.to_owned());
             self.doc
                 .pending_images
                 .insert(src_string.to_string(), vec![(target_id, ImageType::Image)]);
