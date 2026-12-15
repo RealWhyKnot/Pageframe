@@ -42,6 +42,8 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - Dispatch label clicks once (be7319f)
 - Skip detached event targets (3c2017e)
 - Skip hidden accessibility subtrees (16df179)
+- Refresh accessibility after layout (3985448)
+- Enable file input in the shell (3b6a291)
 
 ---
 
