@@ -41,8 +41,9 @@ Parley
 Vello
   https://github.com/linebender/vello
   Copyright (c) the Linebender contributors. Apache-2.0 OR MIT.
-  vendor/vello and vendor/vello_encoding hold a copy of Vello 0.11.0 with
-  local changes for wgpu pipeline caching and VRAM/atlas trimming.
+  vendor/vello, vendor/vello_encoding and vendor/vello_shaders hold a copy of
+  Vello 0.11.0 with local changes for wgpu pipeline caching and VRAM/atlas
+  trimming. vendor/vello_shaders is unchanged apart from its path dependency.
 
 anyrender
   https://github.com/DioxusLabs/anyrender

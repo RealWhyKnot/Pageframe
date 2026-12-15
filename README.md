@@ -133,20 +133,11 @@ assert_eq!(harness.text_content("#count"), "1");
 
 ## Adding to your project
 
-Add `pageframe` and the `[patch.crates-io]` table to your workspace root `Cargo.toml`, updating `tag = "v0.1.0"` in all five Pageframe entries to the release tag you want:
+Add `pageframe` to your `Cargo.toml` with the release tag you want. Pageframe ships its own copies of Parley, Vello and Stylo, so you don't need a `[patch]` table:
 
 ```toml
 [dependencies]
-pageframe = { git = "https://github.com/RealWhyKnot/Pageframe.git", tag = "v0.1.0" }
-
-[patch.crates-io]
-glifo = { git = "https://github.com/DioxusLabs/vello", rev = "be500db2b3a9cb3613de0e2c43f9358635c1f309" }
-vello_common = { git = "https://github.com/DioxusLabs/vello", rev = "be500db2b3a9cb3613de0e2c43f9358635c1f309" }
-vello_cpu = { git = "https://github.com/DioxusLabs/vello", rev = "be500db2b3a9cb3613de0e2c43f9358635c1f309" }
-parley = { git = "https://github.com/RealWhyKnot/Pageframe.git", tag = "v0.1.0" }
-parley_engine = { git = "https://github.com/RealWhyKnot/Pageframe.git", tag = "v0.1.0" }
-vello = { git = "https://github.com/RealWhyKnot/Pageframe.git", tag = "v0.1.0" }
-vello_encoding = { git = "https://github.com/RealWhyKnot/Pageframe.git", tag = "v0.1.0" }
+pageframe = { git = "https://github.com/RealWhyKnot/Pageframe.git", tag = "v0.3.0" }
 ```
 
 For a local sibling checkout (`../Pageframe`):
@@ -154,15 +145,6 @@ For a local sibling checkout (`../Pageframe`):
 ```toml
 [dependencies]
 pageframe = { path = "../Pageframe/crates/pageframe" }
-
-[patch.crates-io]
-glifo = { git = "https://github.com/DioxusLabs/vello", rev = "be500db2b3a9cb3613de0e2c43f9358635c1f309" }
-vello_common = { git = "https://github.com/DioxusLabs/vello", rev = "be500db2b3a9cb3613de0e2c43f9358635c1f309" }
-vello_cpu = { git = "https://github.com/DioxusLabs/vello", rev = "be500db2b3a9cb3613de0e2c43f9358635c1f309" }
-parley = { path = "../Pageframe/vendor/parley" }
-parley_engine = { path = "../Pageframe/vendor/parley_engine" }
-vello = { path = "../Pageframe/vendor/vello" }
-vello_encoding = { path = "../Pageframe/vendor/vello_encoding" }
 ```
 
 Build prerequisites: Rust `1.99+` (`rust-toolchain.toml` pins `1.100.0`), Python 3 (for Stylo's build script), and a C toolchain. Windows needs Visual Studio C++ build tools with Windows SDK `10.0.26100+` and x64 DXC for `WGPU_DX12_COMPILER=dxc`. Linux needs `pkg-config` and `libfontconfig1-dev`. See [CONTRIBUTING.md](CONTRIBUTING.md) for full setup steps.

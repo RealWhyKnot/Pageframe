@@ -97,9 +97,11 @@ default-features = false
 
 [dependencies.vello_encoding]
 version = "0.11.0"
+path = "../vello_encoding"
 
 [dependencies.vello_shaders]
 version = "0.11.0"
+path = "../vello_shaders"
 optional = true
 
 [dependencies.wgpu]
