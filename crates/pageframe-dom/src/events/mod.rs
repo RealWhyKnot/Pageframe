@@ -11,8 +11,10 @@ pub use driver::{EventDriver, EventHandler, NoopEventHandler};
 use focus::generate_focus_events;
 pub(crate) use ime::handle_ime_event;
 use keyboard::{KeyboardOrTextInputEvent, handle_key_or_input_event};
+use keyboard_types::{Key, NamedKey};
 use pageframe_traits::events::{
-    DomEvent, DomEventData, PageframeInputEvent, PointerCoords, UiEvent,
+    DomEvent, DomEventData, PageframeInputEvent, PageframeKeyEvent, PointerCoords, ToggleState,
+    UiEvent,
 };
 use pageframe_traits::node_id::NodeId;
 pub(crate) use pointer::DragMode;
@@ -148,7 +150,15 @@ fn map_dom_event_to_ui_event(
         | DomEventData::Focus(_)
         | DomEventData::Blur(_)
         | DomEventData::FocusIn(_)
-        | DomEventData::FocusOut(_) => None,
+        | DomEventData::FocusOut(_)
+        | DomEventData::BeforeToggle(_)
+        | DomEventData::Toggle(_)
+        | DomEventData::Cancel
+        | DomEventData::Close
+        | DomEventData::DragEnter(_)
+        | DomEventData::DragOver(_)
+        | DomEventData::DragLeave(_)
+        | DomEventData::Drop(_) => None,
     }
 }
 
@@ -194,6 +204,38 @@ fn forward_event_to_embedded<F: FnMut(DomEvent)>(
     false
 }
 
+fn is_escape(event: &PageframeKeyEvent) -> bool {
+    event.state.is_pressed() && matches!(event.key, Key::Named(NamedKey::Escape))
+}
+
+fn may_move_caret(data: &DomEventData) -> bool {
+    match data {
+        DomEventData::KeyDown(_)
+        | DomEventData::AppleStandardKeybinding(_)
+        | DomEventData::Ime(_)
+        | DomEventData::Click(_) => true,
+        DomEventData::PointerDown(event) | DomEventData::PointerMove(event) => {
+            !event.buttons.is_empty()
+        }
+        _ => false,
+    }
+}
+
+fn run_overlay_default(doc: &mut BaseDocument, target: NodeId, data: &DomEventData) -> bool {
+    match data {
+        DomEventData::KeyDown(event) => is_escape(event) && doc.handle_escape(),
+        DomEventData::BeforeToggle(toggle) if toggle.new_state == ToggleState::Open => {
+            doc.finish_popover_request(target);
+            true
+        }
+        DomEventData::Cancel => {
+            doc.close_dialog(target, None);
+            true
+        }
+        _ => false,
+    }
+}
+
 pub(crate) fn handle_dom_event<F: FnMut(DomEvent)>(
     doc: &mut BaseDocument,
     event: &mut DomEvent,
@@ -205,20 +247,11 @@ pub(crate) fn handle_dom_event<F: FnMut(DomEvent)>(
     };
     let pos = node.absolute_position(0.0, 0.0);
 
-    // Whether this event can move the caret/selection (or change the text) of a text input,
-    // in which case we need to update the input's scroll offset afterwards.
-    let may_move_text_input_caret = match &event.data {
-        DomEventData::KeyDown(_)
-        | DomEventData::AppleStandardKeybinding(_)
-        | DomEventData::Ime(_)
-        | DomEventData::Click(_) => true,
-        DomEventData::PointerDown(event) | DomEventData::PointerMove(event) => {
-            !event.buttons.is_empty()
-        }
-        _ => false,
-    };
+    let may_move_text_input_caret = may_move_caret(&event.data);
 
-    if forward_event_to_embedded(doc, target_node_id, event, pos, &mut dispatch_event) {
+    if forward_event_to_embedded(doc, target_node_id, event, pos, &mut dispatch_event)
+        || run_overlay_default(doc, target_node_id, &event.data)
+    {
         return;
     }
 
@@ -296,7 +329,15 @@ pub(crate) fn handle_dom_event<F: FnMut(DomEvent)>(
         | DomEventData::Focus(_)
         | DomEventData::Blur(_)
         | DomEventData::FocusIn(_)
-        | DomEventData::FocusOut(_) => {}
+        | DomEventData::FocusOut(_)
+        | DomEventData::BeforeToggle(_)
+        | DomEventData::Toggle(_)
+        | DomEventData::Cancel
+        | DomEventData::Close
+        | DomEventData::DragEnter(_)
+        | DomEventData::DragOver(_)
+        | DomEventData::DragLeave(_)
+        | DomEventData::Drop(_) => {}
     }
 
     // Keep the focused text input scrolled so that its caret stays visible. Keyboard/IME events

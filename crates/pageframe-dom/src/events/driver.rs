@@ -1,8 +1,8 @@
 use crate::Document;
 use crate::events::DragMode;
 use pageframe_traits::events::{
-    DomEvent, DomEventData, EventState, PageframePointerEvent, PageframePointerId, Point,
-    PointerCoords, UiEvent,
+    DomEvent, DomEventData, EventState, PageframeDragEvent, PageframePointerEvent,
+    PageframePointerId, Point, PointerCoords, UiEvent,
 };
 use pageframe_traits::node_id::NodeId;
 use std::collections::VecDeque;
@@ -51,6 +51,7 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
         let prev_hover_node_id = doc.hover_node_id;
         let changed = doc.set_hover_to(event.page_x(), event.page_y());
         let hover_node_id = doc.hover_node_id;
+        doc.update_tooltip(event.client_x(), event.client_y());
 
         drop(doc);
 
@@ -69,6 +70,7 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
         let mut doc = self.doc.inner_mut();
         let prev_hover_node_id = doc.hover_node_id;
         doc.clear_hover();
+        doc.clear_tooltip();
         drop(doc);
 
         self.dispatch_hover_change(prev_hover_node_id, None, event);
@@ -155,6 +157,21 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
     }
 
     pub fn handle_ui_event(&mut self, event: UiEvent) {
+        let event = match event {
+            UiEvent::DragEnter(drag) | UiEvent::DragOver(drag) => {
+                self.handle_drag_over(drag);
+                return;
+            }
+            UiEvent::DragLeave(drag) => {
+                self.handle_drag_leave(drag);
+                return;
+            }
+            UiEvent::Drop(drag) => {
+                self.handle_drop(&drag);
+                return;
+            }
+            other => other,
+        };
         let doc = self.doc.inner();
 
         // A non-hovering pointer (finger) ends hover once it is lifted or cancelled
@@ -177,10 +194,15 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
                 let mut doc = self.doc.inner_mut();
                 doc.active_node();
                 doc.set_mousedown_node_id(hover_node_id);
+                doc.popover_pointer_down(hover_node_id);
+                doc.dismiss_tooltip();
             }
             UiEvent::PointerUp(event) => {
                 hover_node_id = self.handle_pointer_move(event);
-                self.doc.inner_mut().unactive_node();
+                let mut doc = self.doc.inner_mut();
+                doc.unactive_node();
+                doc.popover_pointer_up(hover_node_id);
+                drop(doc);
 
                 if event.is_primary && matches!(event.id, PageframePointerId::Finger(_)) {
                     hover_end_event = Some(event.clone());
@@ -205,6 +227,10 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
 
         let target = match event {
             UiEvent::DropFiles { target, .. } => Some(target),
+            UiEvent::DragEnter(_)
+            | UiEvent::DragOver(_)
+            | UiEvent::DragLeave(_)
+            | UiEvent::Drop(_) => None,
             UiEvent::PointerMove(_)
             | UiEvent::PointerUp(_)
             | UiEvent::PointerDown(_)
@@ -284,12 +310,14 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
             // Out/leave events were dispatched by `handle_pointer_leave`
             UiEvent::PointerLeave(_) => {}
             UiEvent::Wheel(data) => {
+                self.doc.inner_mut().dismiss_tooltip();
                 self.handle_dom_event(DomEvent::new(target, DomEventData::Wheel(data)));
             }
             UiEvent::KeyUp(data) => {
                 self.handle_dom_event(DomEvent::new(target, DomEventData::KeyUp(data)));
             }
             UiEvent::KeyDown(data) => {
+                self.doc.inner_mut().dismiss_tooltip();
                 self.handle_dom_event(DomEvent::new(target, DomEventData::KeyDown(data)));
             }
             UiEvent::Ime(data) => {
@@ -318,8 +346,91 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
                 self.run_default_action(&mut dom_event);
                 self.process_queue();
             }
+            UiEvent::DragEnter(_)
+            | UiEvent::DragOver(_)
+            | UiEvent::DragLeave(_)
+            | UiEvent::Drop(_) => {}
         }
     }
+
+    fn drag_target_at(&self, drag: &PageframeDragEvent) -> Option<NodeId> {
+        let doc = self.doc.inner();
+        doc.hit(drag.page_x(), drag.page_y())
+            .and_then(|hit| doc.nearest_non_anonymous_ancestor(hit.node_id))
+            .or_else(|| doc.try_root_element().map(|root| root.id))
+    }
+
+    fn run_drag_event(&mut self, target: NodeId, data: DomEventData) -> bool {
+        let mut event = DomEvent::new(target, data);
+        let state = self.run_handler_event(&mut event, EventState::default());
+        if !state.is_cancelled() {
+            self.run_default_action(&mut event);
+        }
+        self.process_queue();
+        state.is_cancelled()
+    }
+
+    fn handle_drag_over(&mut self, drag: PageframeDragEvent) {
+        let target = self.drag_target_at(&drag);
+        let previous = self.doc.inner().overlay.drag_target;
+        if previous != target {
+            self.doc.inner_mut().overlay.drag_target = target;
+            if let Some(target) = target {
+                self.run_drag_event(target, DomEventData::DragEnter(drag.clone()));
+            }
+            if let Some(previous) = previous {
+                self.run_drag_event(previous, DomEventData::DragLeave(drag.clone()));
+            }
+        }
+        let accepts =
+            target.is_some_and(|target| self.run_drag_event(target, DomEventData::DragOver(drag)));
+        self.doc.inner_mut().overlay.drag_page_accepts = accepts;
+    }
+
+    fn handle_drag_leave(&mut self, drag: PageframeDragEvent) {
+        let previous = self.doc.inner_mut().overlay.drag_target.take();
+        if let Some(previous) = previous {
+            self.run_drag_event(previous, DomEventData::DragLeave(drag));
+        }
+        self.doc.inner_mut().overlay.drag_page_accepts = false;
+    }
+
+    fn handle_drop(&mut self, drag: &PageframeDragEvent) {
+        if self.doc.inner().overlay.drag_target.is_none() {
+            self.handle_drag_over(drag.clone());
+        }
+        let target = self.doc.inner_mut().overlay.drag_target.take();
+        let accepted = std::mem::take(&mut self.doc.inner_mut().overlay.drag_page_accepts);
+        if accepted
+            && let Some(target) = target
+            && self.run_drag_event(target, DomEventData::Drop(drag.clone()))
+        {
+            return;
+        }
+        self.drop_on_file_input(drag);
+    }
+
+    #[cfg(feature = "file-input")]
+    fn drop_on_file_input(&mut self, drag: &PageframeDragEvent) {
+        let input = self
+            .doc
+            .inner()
+            .file_drop_target(drag.page_x(), drag.page_y());
+        if let Some(input) = input {
+            super::files::dropped_paths(
+                &mut self.doc.inner_mut(),
+                input,
+                &drag.files,
+                &mut |event| {
+                    self.queue.push_back(event);
+                },
+            );
+            self.process_queue();
+        }
+    }
+
+    #[cfg(not(feature = "file-input"))]
+    fn drop_on_file_input(&mut self, _drag: &PageframeDragEvent) {}
 
     fn abort_range_drag(&mut self) {
         let mut events = Vec::new();
@@ -377,8 +488,17 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
         self.process_queue();
     }
 
+    pub fn flush_queued_events(&mut self) {
+        self.process_queue();
+    }
+
     fn process_queue(&mut self) {
-        while let Some(mut event) = self.queue.pop_front() {
+        loop {
+            let queued = self.doc.inner_mut().take_queued_events();
+            self.queue.extend(queued);
+            let Some(mut event) = self.queue.pop_front() else {
+                return;
+            };
             let event_state = self.run_handler_event(&mut event, EventState::default());
             if !event_state.is_cancelled() {
                 self.run_default_action(&mut event);
@@ -453,6 +573,12 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
                 self.adjust_element_coords(event.target, &data.coords, &mut data.element);
             }
             DomEventData::Wheel(data) => {
+                self.adjust_element_coords(event.target, &data.coords, &mut data.element);
+            }
+            DomEventData::DragEnter(data)
+            | DomEventData::DragOver(data)
+            | DomEventData::DragLeave(data)
+            | DomEventData::Drop(data) => {
                 self.adjust_element_coords(event.target, &data.coords, &mut data.element);
             }
             _ => {}

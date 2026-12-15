@@ -232,6 +232,12 @@ fn register_web_apis_natives(ctx: &DomCtx, context: &mut Context) {
         1,
         window::clipboard_write_text,
     );
+    register_global_fn(
+        context,
+        "__pageframe_read_file",
+        1,
+        crate::dom::files::read_file,
+    );
 }
 
 fn register_location_natives(ctx: &DomCtx, context: &mut Context) {
@@ -302,6 +308,25 @@ fn register_elements_natives(ctx: &DomCtx, context: &mut Context) {
         window::dialog_is_modal,
     );
     register_global_fn(context, "__pageframe_active_modal", 0, window::active_modal);
+    register_global_fn(
+        context,
+        "__pageframe_top_layer_top",
+        0,
+        window::top_layer_top,
+    );
+    register_global_fn(context, "__pageframe_popover", 3, window::popover_op);
+    register_global_fn(
+        context,
+        "__pageframe_dialog_return_value",
+        2,
+        window::dialog_return_value,
+    );
+    register_global_fn(
+        context,
+        "__pageframe_input_files",
+        1,
+        crate::dom::files::input_files,
+    );
 }
 
 fn register_network_natives(context: &mut Context) {

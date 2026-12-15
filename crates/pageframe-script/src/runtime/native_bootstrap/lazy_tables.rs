@@ -132,6 +132,8 @@ pub(super) const GLOBAL_GROUPS: &[(u16, &[&str])] = &[
             "Blob",
             "File",
             "FileReader",
+            "FileList",
+            "DataTransfer",
             "Clipboard",
             "VisualViewport",
             "visualViewport",
@@ -165,6 +167,7 @@ pub(super) const GLOBAL_GROUPS: &[(u16, &[&str])] = &[
             "PromiseRejectionEvent",
             "SubmitEvent",
             "ToggleEvent",
+            "DragEvent",
             "AnimationEvent",
             "TransitionEvent",
         ],
@@ -203,13 +206,24 @@ pub(super) const ELEMENT_METHODS: &[(u16, &[&str])] = &[
             "releasePointerCapture",
             "hasPointerCapture",
             "click",
+            "showPopover",
+            "hidePopover",
+            "togglePopover",
         ],
     ),
     (MOD_ANIMATIONS, &["animate", "getAnimations"]),
 ];
 
-pub(super) const ELEMENT_RW_ACCESSORS: &[(u16, &str)] =
-    &[(MOD_ELEMENTS, "open"), (MOD_ELEMENTS, "returnValue")];
+pub(super) const ELEMENT_RW_ACCESSORS: &[(u16, &str)] = &[
+    (MOD_ELEMENTS, "open"),
+    (MOD_ELEMENTS, "returnValue"),
+    (MOD_ELEMENTS, "popover"),
+    (MOD_ELEMENTS, "popoverTargetElement"),
+    (MOD_ELEMENTS, "popoverTargetAction"),
+    (MOD_ELEMENTS, "commandForElement"),
+    (MOD_ELEMENTS, "command"),
+    (MOD_ELEMENTS, "files"),
+];
 
 pub(super) const DOCUMENT_RO_GETTERS: &[(u16, &str)] = &[
     (MOD_STYLESHEETS, "fonts"),

@@ -535,8 +535,14 @@ impl DocumentMutator<'_> {
                 .insert(NodeFlags::HAS_INLINE_ON_ATTR);
         }
         self.queue_radio_attr_change(node_id, &name.local);
+        let popover = (name.local == local_name!("popover"))
+            .then(|| self.doc.popover_mode(node_id))
+            .flatten();
         self.write_attribute(node_id, &name, value, AttrSource::Reparse);
         self.queue_derived_state(node_id, &name.local);
+        if popover.is_some() && self.doc.popover_mode(node_id) != popover {
+            self.doc.hide_popover(node_id, crate::FocusReturn::Stay);
+        }
     }
 
     fn queue_radio_attr_change(&mut self, node_id: NodeId, attr: &LocalName) {
@@ -856,9 +862,7 @@ impl DocumentMutator<'_> {
         self.queue_radio_attr_change(node_id, &name.local);
         self.queue_derived_state(node_id, &name.local);
         self.doc.date_attribute_changed(node_id, &name.local, None);
-        if name.local == local_name!("open") {
-            self.doc.remove_from_top_layer(node_id);
-        }
+        self.doc.top_layer_attribute_removed(node_id, &name.local);
         let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
         if node_is_in_document {
             if self.is_bulk_parse() {

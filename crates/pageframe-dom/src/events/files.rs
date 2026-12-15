@@ -214,6 +214,23 @@ pub(super) fn dropped(
     select_files(doc, id, files, dispatch);
 }
 
+pub(super) fn dropped_paths(
+    doc: &mut BaseDocument,
+    id: NodeId,
+    paths: &[PathBuf],
+    dispatch: &mut dyn FnMut(DomEvent),
+) {
+    if !doc.is_file_input(id) || !doc.drop_available(id) {
+        return;
+    }
+    let files = paths
+        .iter()
+        .filter(|path| path.is_absolute() && path.file_name().is_some())
+        .cloned()
+        .collect();
+    select_files(doc, id, files, dispatch);
+}
+
 fn select_files(
     doc: &mut BaseDocument,
     id: NodeId,

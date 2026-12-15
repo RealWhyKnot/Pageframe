@@ -114,8 +114,8 @@ impl<'doc> Ui<'doc> {
 }
 
 pub struct Selection<'doc> {
-    doc: &'doc mut BaseDocument,
-    nodes: Vec<NodeId>,
+    pub(crate) doc: &'doc mut BaseDocument,
+    pub(crate) nodes: Vec<NodeId>,
 }
 
 fn qual(name: &str) -> QualName {

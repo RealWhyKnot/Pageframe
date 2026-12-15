@@ -291,8 +291,20 @@
 
     {
         const blobBytes = new WeakMap();
+        const diskFiles = new WeakMap();
+        const readFile = __pageframe_read_file;
+        delete globalThis.__pageframe_read_file;
+        const bytesOf = (blob) => {
+            let bytes = blobBytes.get(blob);
+            if (bytes) return bytes;
+            const disk = diskFiles.get(blob);
+            if (!disk) return new Uint8Array(0);
+            bytes = new Uint8Array(readFile(disk.path));
+            blobBytes.set(blob, bytes);
+            return bytes;
+        };
         const partBytes = (part) => {
-            if (part instanceof Blob) return blobBytes.get(part);
+            if (part instanceof Blob) return bytesOf(part);
             if (part instanceof ArrayBuffer) return new Uint8Array(part.slice(0));
             if (ArrayBuffer.isView(part)) return new Uint8Array(part.buffer.slice(part.byteOffset, part.byteOffset + part.byteLength));
             return new TextEncoder().encode(String(part));
@@ -311,16 +323,16 @@
                 const type = String(options?.type ?? "");
                 this.#type = /^[\x20-\x7e]*$/.test(type) ? type.toLowerCase() : "";
             }
-            get size() { return blobBytes.get(this).length; }
+            get size() { return blobBytes.get(this)?.length ?? diskFiles.get(this)?.size ?? 0; }
             get type() { return this.#type; }
             slice(start = 0, end = this.size, type = "") {
                 const size = this.size;
                 const clamp = (value) => (value < 0 ? Math.max(size + value, 0) : Math.min(value, size));
-                return new Blob([blobBytes.get(this).slice(clamp(start), clamp(end))], { type });
+                return new Blob([bytesOf(this).slice(clamp(start), clamp(end))], { type });
             }
-            text() { return Promise.resolve(new TextDecoder().decode(blobBytes.get(this))); }
-            arrayBuffer() { return Promise.resolve(blobBytes.get(this).slice().buffer); }
-            bytes() { return Promise.resolve(blobBytes.get(this).slice()); }
+            text() { return Promise.resolve().then(() => new TextDecoder().decode(bytesOf(this))); }
+            arrayBuffer() { return Promise.resolve().then(() => bytesOf(this).slice().buffer); }
+            bytes() { return Promise.resolve().then(() => bytesOf(this).slice()); }
             get [Symbol.toStringTag]() { return "Blob"; }
         }
         class File extends Blob {
@@ -362,7 +374,18 @@
                 }
                 this.#readyState = 1;
                 this.#result = null;
-                const bytes = blobBytes.get(blob);
+                let bytes;
+                try {
+                    bytes = bytesOf(blob);
+                } catch (error) {
+                    this.#readyState = 2;
+                    this.#error = new DOMException(String(error?.message ?? error), "NotReadableError");
+                    setTimeout(() => {
+                        this.dispatchEvent(new ProgressEvent("error"));
+                        this.dispatchEvent(new ProgressEvent("loadend"));
+                    }, 0);
+                    return;
+                }
                 const fire = (type) => this.dispatchEvent(new ProgressEvent(type, { lengthComputable: true, loaded: bytes.length, total: bytes.length }));
                 const token = {};
                 this.#pending = token;
@@ -401,7 +424,76 @@
         if (!Object.hasOwn(globalThis, "Blob")) globalThis.Blob = Blob;
         if (!Object.hasOwn(globalThis, "File")) globalThis.File = File;
         if (!Object.hasOwn(globalThis, "FileReader")) globalThis.FileReader = FileReader;
-        globalThis.__pageframe_blob_bytes = (blob) => blobBytes.get(blob);
+        globalThis.__pageframe_blob_bytes = (blob) => bytesOf(blob);
+
+        const diskFile = (entry) => {
+            const file = new File([], entry.name, { type: entry.type, lastModified: entry.lastModified });
+            blobBytes.delete(file);
+            diskFiles.set(file, { path: entry.path, size: entry.size });
+            Object.defineProperty(file, "path", { value: entry.path, enumerable: true });
+            return file;
+        };
+        const listToken = {};
+        class FileList {
+            #files = [];
+            constructor(token) {
+                if (token !== listToken) throw new TypeError("Illegal constructor");
+            }
+            get length() { return this.#files.length; }
+            item(index) { return this.#files[index >>> 0] ?? null; }
+            [Symbol.iterator]() { return this.#files[Symbol.iterator](); }
+            get [Symbol.toStringTag]() { return "FileList"; }
+            static make(files) {
+                const list = new FileList(listToken);
+                list.#files = files;
+                files.forEach((file, index) => Object.defineProperty(list, index, { value: file, enumerable: true }));
+                return list;
+            }
+        }
+        const fileList = (entries) => FileList.make(entries.filter((entry) => !entry.directory).map(diskFile));
+        const effects = ["none", "copy", "move", "link"];
+        const allowed = ["none", "copy", "copyLink", "copyMove", "link", "linkMove", "move", "all", "uninitialized"];
+        class DataTransfer {
+            #files = FileList.make([]);
+            #hasFiles = false;
+            #data = new Map();
+            #dropEffect = "none";
+            #effectAllowed = "uninitialized";
+            get dropEffect() { return this.#dropEffect; }
+            set dropEffect(value) { if (effects.includes(value)) this.#dropEffect = value; }
+            get effectAllowed() { return this.#effectAllowed; }
+            set effectAllowed(value) { if (allowed.includes(value)) this.#effectAllowed = value; }
+            get files() { return this.#files; }
+            get types() {
+                const types = [...this.#data.keys()];
+                if (this.#hasFiles) types.push("Files");
+                return Object.freeze(types);
+            }
+            get items() {
+                const items = [...this.#files].map((file) => ({ kind: "file", type: file.type, getAsFile: () => file, getAsString() {} }));
+                for (const [type, value] of this.#data) items.push({ kind: "string", type, getAsFile: () => null, getAsString: (callback) => callback?.(value) });
+                return Object.freeze(items);
+            }
+            getData(format) { return this.#data.get(String(format).toLowerCase()) ?? ""; }
+            setData(format, data) { this.#data.set(String(format).toLowerCase(), String(data)); }
+            clearData(format) {
+                if (format === undefined) this.#data.clear();
+                else this.#data.delete(String(format).toLowerCase());
+            }
+            setDragImage() {}
+            get [Symbol.toStringTag]() { return "DataTransfer"; }
+            static fromFiles(entries) {
+                const transfer = new DataTransfer();
+                transfer.#files = fileList(entries);
+                transfer.#hasFiles = true;
+                return transfer;
+            }
+        }
+        if (!Object.hasOwn(globalThis, "FileList")) globalThis.FileList = FileList;
+        if (!Object.hasOwn(globalThis, "DataTransfer")) globalThis.DataTransfer = DataTransfer;
+        const hidden = (name, value) => Object.defineProperty(globalThis, name, { value, configurable: true });
+        hidden("__pageframe_data_transfer", (entries) => DataTransfer.fromFiles(entries));
+        hidden("__pageframe_file_list", (entries) => fileList(entries));
     }
 
     {

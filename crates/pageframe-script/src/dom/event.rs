@@ -265,7 +265,7 @@ pub(crate) fn create_event(
     JsObject::from_proto_and_data(Some(proto), data)
 }
 
-fn add_modifiers(event: &JsObject, mods: Modifiers, context: &mut Context) {
+pub(super) fn add_modifiers(event: &JsObject, mods: Modifiers, context: &mut Context) {
     define_value(
         event,
         "ctrlKey",
@@ -483,6 +483,28 @@ pub(crate) fn create_event_for_dom_event(
             super::event_fields::set_composed(&event, true);
         }
 
+        DomEventData::BeforeToggle(toggle) | DomEventData::Toggle(toggle) => {
+            define_value(
+                &event,
+                "oldState",
+                js_str(toggle.old_state.as_str()),
+                context,
+            );
+            define_value(
+                &event,
+                "newState",
+                js_str(toggle.new_state.as_str()),
+                context,
+            );
+        }
+
+        DomEventData::DragEnter(drag)
+        | DomEventData::DragOver(drag)
+        | DomEventData::DragLeave(drag)
+        | DomEventData::Drop(drag) => {
+            super::drag::add_drag_fields(ctx, &event, drag, context);
+        }
+
         _ => {}
     }
 
@@ -523,8 +545,15 @@ fn interface_name(data: &DomEventData) -> &'static str {
         | DomEventData::Blur(_)
         | DomEventData::FocusIn(_)
         | DomEventData::FocusOut(_) => "FocusEvent",
+        DomEventData::BeforeToggle(_) | DomEventData::Toggle(_) => "ToggleEvent",
+        DomEventData::DragEnter(_)
+        | DomEventData::DragOver(_)
+        | DomEventData::DragLeave(_)
+        | DomEventData::Drop(_) => "DragEvent",
         DomEventData::Scroll(_)
         | DomEventData::Change(_)
+        | DomEventData::Cancel
+        | DomEventData::Close
         | DomEventData::AppleStandardKeybinding(_) => "Event",
     }
 }

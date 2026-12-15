@@ -400,6 +400,16 @@ impl ScriptDocument {
         }
     }
 
+    fn flush_queued_events(&mut self) -> bool {
+        if !self.inner.borrow().has_queued_events() {
+            return false;
+        }
+        self.run_event_driver(|driver| {
+            driver.flush_queued_events();
+        });
+        true
+    }
+
     pub fn dispatch_dom_event(&mut self, event: DomEvent) {
         self.run_event_driver(|driver| driver.handle_dom_event(event));
     }
@@ -549,6 +559,7 @@ impl Document for ScriptDocument {
             ran = self.runtime.is_some();
         }
 
+        ran |= self.flush_queued_events();
         let Some(runtime) = &mut self.runtime else {
             return ran;
         };
@@ -563,6 +574,7 @@ impl Document for ScriptDocument {
         }
         ran |= runtime.run_due_timers();
         crate::canvas::flush(&runtime.ctx);
+        ran |= self.flush_queued_events();
         self.arm_timer_thread();
         ran
     }

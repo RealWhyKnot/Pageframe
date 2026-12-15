@@ -1,11 +1,19 @@
     const setDialogModal = __pageframe_dialog_set_modal;
     const isDialogModal = __pageframe_dialog_is_modal;
     const activeModal = __pageframe_active_modal;
+    const topLayerTop = __pageframe_top_layer_top;
+    const popoverOp = __pageframe_popover;
+    const inputFiles = __pageframe_input_files;
+    const nativeReturnValue = __pageframe_dialog_return_value;
     const elementProto = globalThis.__pageframe_element_proto
         ?? (document.documentElement ? Object.getPrototypeOf(document.documentElement) : null);
     delete globalThis.__pageframe_dialog_set_modal;
     delete globalThis.__pageframe_dialog_is_modal;
     delete globalThis.__pageframe_active_modal;
+    delete globalThis.__pageframe_top_layer_top;
+    delete globalThis.__pageframe_popover;
+    delete globalThis.__pageframe_input_files;
+    delete globalThis.__pageframe_dialog_return_value;
     delete globalThis.__pageframe_element_proto;
     if (elementProto) {
         const isTag = (element, name) => element.localName === name && (element.namespaceURI ?? "http://www.w3.org/1999/xhtml") === "http://www.w3.org/1999/xhtml";
@@ -62,7 +70,7 @@
         const dialogState = (dialog) => {
             let state = dialogs.get(dialog);
             if (!state) {
-                state = { returnValue: "", opener: null };
+                state = { opener: null };
                 dialogs.set(dialog, state);
             }
             return state;
@@ -96,9 +104,9 @@
                 else this.removeAttribute("open");
             });
         accessor("returnValue",
-            function () { return isTag(this, "dialog") ? dialogState(this).returnValue : undefined; },
+            function () { return isTag(this, "dialog") ? nativeReturnValue(this) : undefined; },
             function (value) {
-                if (isTag(this, "dialog")) dialogState(this).returnValue = String(value);
+                if (isTag(this, "dialog")) nativeReturnValue(this, String(value));
                 else Object.defineProperty(this, "returnValue", { value, writable: true, configurable: true, enumerable: true });
             });
         method("show", function show() {
@@ -130,7 +138,7 @@
             const active = document.activeElement;
             const hadFocus = active !== null && active !== document.body && this.contains(active);
             this.removeAttribute("open");
-            if (result !== undefined) state.returnValue = String(result);
+            if (result !== undefined) nativeReturnValue(this, String(result));
             setDialogModal(this, false);
             const opener = state.opener;
             state.opener = null;
@@ -144,9 +152,111 @@
         globalThis.addEventListener("keydown", (event) => {
             if (event.key !== "Escape" || event.defaultPrevented) return;
             const dialog = activeModal();
-            if (!dialog || !dialog.hasAttribute("open")) return;
+            if (!dialog || !dialog.hasAttribute("open") || topLayerTop() !== dialog) return;
             event.preventDefault();
             dialog.requestClose();
+        });
+
+        const popoverState = (value) => {
+            if (value === null) return null;
+            const lower = String(value).toLowerCase();
+            if (lower === "" || lower === "auto") return "auto";
+            return lower === "hint" ? "hint" : "manual";
+        };
+        const popoverError = (operation, message, name) =>
+            new DOMException("Failed to execute '" + operation + "' on 'HTMLElement': " + message, name);
+        const checkPopover = (element, operation, wantOpen) => {
+            if (!popoverOp(element, "valid")) {
+                throw popoverError(operation, "Not supported on elements that do not have a valid value for the 'popover' attribute.", "NotSupportedError");
+            }
+            if (!element.isConnected) {
+                throw popoverError(operation, "Invalid on disconnected popover elements.", "InvalidStateError");
+            }
+            if (wantOpen && isTag(element, "dialog") && element.hasAttribute("open") && !popoverOp(element, "open")) {
+                throw popoverError(operation, "Invalid on dialogs that are already open.", "InvalidStateError");
+            }
+        };
+        const toggleEvent = (type, oldState, newState, cancelable) =>
+            new ToggleEvent(type, { oldState, newState, cancelable });
+        const showPopover = (element, invoker) => {
+            checkPopover(element, "showPopover", true);
+            if (popoverOp(element, "open")) return;
+            if (!element.dispatchEvent(toggleEvent("beforetoggle", "closed", "open", true))) return;
+            if (!element.isConnected || popoverOp(element, "open")) return;
+            popoverOp(element, "show", invoker ?? null);
+        };
+        const hidePopover = (element) => {
+            checkPopover(element, "hidePopover", false);
+            if (!popoverOp(element, "open")) return;
+            element.dispatchEvent(toggleEvent("beforetoggle", "open", "closed", false));
+            if (!popoverOp(element, "open")) return;
+            popoverOp(element, "hide");
+        };
+        const invokerTarget = (element, attribute) => {
+            const id = element.getAttribute(attribute);
+            if (id === null) return null;
+            const root = typeof element.getRootNode === "function" ? element.getRootNode() : document;
+            return typeof root.getElementById === "function" ? root.getElementById(id) : document.getElementById(id);
+        };
+        const invokerReflect = (name, attribute, tags) => accessor(name,
+            function () {
+                if (!tags.includes(this.localName)) return undefined;
+                return invokerTarget(this, attribute);
+            },
+            function (value) {
+                if (!tags.includes(this.localName)) return;
+                if (value === null || value === undefined) {
+                    this.removeAttribute(attribute);
+                    return;
+                }
+                if (!value.id) value.id = "pageframe-invoker-" + Math.random().toString(36).slice(2);
+                this.setAttribute(attribute, value.id);
+            });
+        accessor("popover",
+            function () { return popoverState(this.getAttribute("popover")); },
+            function (value) {
+                if (value === null || value === undefined) this.removeAttribute("popover");
+                else this.setAttribute("popover", String(value));
+            });
+        invokerReflect("popoverTargetElement", "popovertarget", ["button", "input"]);
+        invokerReflect("commandForElement", "commandfor", ["button"]);
+        accessor("popoverTargetAction",
+            function () {
+                const value = (this.getAttribute("popovertargetaction") ?? "").toLowerCase();
+                return value === "show" || value === "hide" ? value : "toggle";
+            },
+            function (value) { this.setAttribute("popovertargetaction", String(value)); });
+        accessor("command",
+            function () { return this.getAttribute("command") ?? ""; },
+            function (value) { this.setAttribute("command", String(value)); });
+        const fileLists = new WeakMap();
+        accessor("files",
+            function () {
+                if (!isTag(this, "input")) return undefined;
+                if ((this.getAttribute("type") ?? "").toLowerCase() !== "file") return null;
+                const entries = inputFiles(this);
+                const key = entries.map((entry) => entry.path).join("\n");
+                const cached = fileLists.get(this);
+                if (cached && cached.key === key) return cached.list;
+                if (typeof FileList !== "function") return null;
+                const list = __pageframe_file_list(entries);
+                fileLists.set(this, { key, list });
+                return list;
+            },
+            function () {});
+        method("showPopover", function showPopover_(options) {
+            showPopover(this, options && typeof options === "object" ? options.source : null);
+        });
+        method("hidePopover", function hidePopover_() {
+            hidePopover(this);
+        });
+        method("togglePopover", function togglePopover(options) {
+            const force = typeof options === "boolean" ? options : options?.force;
+            const open = popoverOp(this, "open");
+            if (open && force !== true) hidePopover(this);
+            else if (!open && force !== false) showPopover(this, options && typeof options === "object" ? options.source : null);
+            else checkPopover(this, "togglePopover", false);
+            return popoverOp(this, "open");
         });
 
         const captures = new WeakMap();

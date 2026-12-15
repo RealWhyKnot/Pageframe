@@ -603,6 +603,9 @@ impl selectors::Element for PageframeNode<'_> {
             NonTSPseudoClass::Modal => self.element_state().contains(ElementState::MODAL),
             NonTSPseudoClass::MozInert => self.element_state().contains(ElementState::INERT),
             NonTSPseudoClass::Open => self.element_state().contains(ElementState::OPEN),
+            NonTSPseudoClass::PopoverOpen => {
+                self.element_state().contains(ElementState::POPOVER_OPEN)
+            }
             NonTSPseudoClass::FocusVisible
             | NonTSPseudoClass::PlaceholderShown
             | NonTSPseudoClass::ReadWrite
@@ -633,7 +636,6 @@ impl selectors::Element for PageframeNode<'_> {
             | NonTSPseudoClass::Default
             | NonTSPseudoClass::InRange
             | NonTSPseudoClass::OutOfRange
-            | NonTSPseudoClass::PopoverOpen
             | NonTSPseudoClass::UserInvalid
             | NonTSPseudoClass::UserValid
             | NonTSPseudoClass::MozMeterOptimum

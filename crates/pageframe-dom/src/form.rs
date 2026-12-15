@@ -50,6 +50,21 @@ impl BaseDocument {
             .collect()
     }
 
+    pub(crate) fn form_targets_dialog(&self, form_id: NodeId, submitter_id: NodeId) -> bool {
+        let Some(element) = self.get_node(form_id).and_then(Node::element_data) else {
+            return false;
+        };
+        get_form_attr(
+            self,
+            element,
+            local_name!("method"),
+            submitter_id,
+            local_name!("formmethod"),
+        )
+        .and_then(|method| method.parse::<FormMethod>().ok())
+            == Some(FormMethod::Dialog)
+    }
+
     /// Submits a form with the given form node ID and submitter node ID
     ///
     /// # Arguments
@@ -343,9 +358,13 @@ fn get_submitter_attr(
     doc.get_node(submitter_id)
         .and_then(|node| node.element_data())
         .and_then(|element_data| {
-            if element_data.name.local == local_name!("button")
-                && element_data.input_type().as_deref() == Some("submit")
-            {
+            let is_submitter = element_data.is_submit_button()
+                || (element_data.name.local == local_name!("input")
+                    && matches!(
+                        element_data.input_type().as_deref(),
+                        Some("submit" | "image")
+                    ));
+            if is_submitter {
                 element_data.attr(local_name)
             } else {
                 None

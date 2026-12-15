@@ -9,9 +9,11 @@
 pub(crate) mod animations;
 pub(crate) mod dispatch;
 pub(crate) mod document;
+pub(crate) mod drag;
 pub(crate) mod element;
 pub(crate) mod event;
 pub(crate) mod event_fields;
+pub(crate) mod files;
 mod fragment;
 pub(crate) mod hyperlink;
 pub(crate) mod image;

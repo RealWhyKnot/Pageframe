@@ -216,8 +216,67 @@ pub(super) fn dialog_is_modal(
     let modal = args
         .first()
         .and_then(crate::dom::node_id_of_value)
-        .is_some_and(|node_id| ctx.doc.borrow().is_in_top_layer(node_id));
+        .is_some_and(|node_id| ctx.doc.borrow().is_modal(node_id));
     Ok(modal.into())
+}
+
+pub(super) fn top_layer_top(
+    _: &JsValue,
+    _: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let top = ctx.doc.borrow().top_layer_top();
+    Ok(crate::dom::node_or_null(&ctx, top, context))
+}
+
+pub(super) fn dialog_return_value(
+    _: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let Some(node_id) = args.first().and_then(crate::dom::node_id_of_value) else {
+        return Ok(JsValue::undefined());
+    };
+    if let Some(value) = args.get(1) {
+        let value = value.to_string(context)?.to_std_string_lossy();
+        ctx.doc.borrow_mut().set_dialog_return_value(node_id, value);
+        return Ok(JsValue::undefined());
+    }
+    let value = ctx
+        .doc
+        .borrow()
+        .dialog_return_value(node_id)
+        .unwrap_or_default()
+        .to_owned();
+    Ok(JsString::from(value).into())
+}
+
+pub(super) fn popover_op(
+    _: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let Some(node_id) = args.first().and_then(crate::dom::node_id_of_value) else {
+        return Ok(false.into());
+    };
+    let op = args
+        .get(1)
+        .map(|value| value.to_string(context))
+        .transpose()?
+        .map_or_default(|value| value.to_std_string_lossy());
+    let invoker = args.get(2).and_then(crate::dom::node_id_of_value);
+    let mut doc = ctx.doc.borrow_mut();
+    let result = match op.as_str() {
+        "show" => doc.show_popover(node_id, invoker),
+        "hide" => doc.hide_popover_from_script(node_id),
+        "open" => doc.is_popover_open(node_id),
+        "valid" => doc.popover_mode(node_id).is_some(),
+        _ => false,
+    };
+    Ok(result.into())
 }
 
 pub(super) fn active_modal(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {

@@ -1,3 +1,4 @@
+use markup5ever::{LocalName, local_name};
 use num_traits::ToPrimitive;
 use pageframe_traits::events::HitResult;
 use pageframe_traits::node_id::NodeId;
@@ -25,7 +26,54 @@ impl BaseDocument {
     }
 
     pub fn active_modal(&self) -> Option<NodeId> {
+        self.top_layer
+            .iter()
+            .rev()
+            .copied()
+            .find(|&id| self.is_modal(id))
+    }
+
+    pub fn is_modal(&self, node_id: NodeId) -> bool {
+        self.nodes
+            .get(node_id)
+            .is_some_and(|node| node.element_state().contains(ElementState::MODAL))
+    }
+
+    pub fn top_layer_top(&self) -> Option<NodeId> {
         self.top_layer.last().copied()
+    }
+
+    fn is_above_active_modal(&self, node_id: NodeId) -> bool {
+        let Some(modal) = self.active_modal() else {
+            return false;
+        };
+        let rank = |id: NodeId| self.top_layer.iter().position(|&entry| entry == id);
+        rank(node_id)
+            .zip(rank(modal))
+            .is_some_and(|(node, modal)| node > modal)
+    }
+
+    pub(crate) fn top_layer_attribute_removed(&mut self, node_id: NodeId, name: &LocalName) {
+        if *name == local_name!("open") && self.is_modal(node_id) {
+            self.remove_from_top_layer(node_id);
+        }
+        if *name == local_name!("popover") {
+            self.hide_popover(node_id, crate::FocusReturn::Stay);
+        }
+    }
+
+    pub(crate) fn push_top_layer(&mut self, node_id: NodeId) -> bool {
+        let Some(node) = self.nodes.get(node_id) else {
+            return false;
+        };
+        if !node.is_element() || !node.flags.is_in_document() {
+            return false;
+        }
+        self.top_layer.retain(|&id| id != node_id);
+        self.top_layer.push(node_id);
+        self.nodes[node_id].flags.insert(NodeFlags::IN_TOP_LAYER);
+        self.resolve_dirty = true;
+        true
     }
 
     pub fn is_in_top_layer(&self, node_id: NodeId) -> bool {
@@ -38,14 +86,9 @@ impl BaseDocument {
         if !modal {
             return self.remove_from_top_layer(node_id);
         }
-        let Some(node) = self.nodes.get(node_id) else {
-            return false;
-        };
-        if !node.is_element() || !node.flags.is_in_document() {
+        if !self.push_top_layer(node_id) {
             return false;
         }
-        self.top_layer.retain(|&id| id != node_id);
-        self.top_layer.push(node_id);
         match self.focus_node_id {
             Some(focus) if focus != node_id => {
                 self.modal_openers.insert(node_id, focus);
@@ -54,9 +97,7 @@ impl BaseDocument {
                 self.modal_openers.remove(&node_id);
             }
         }
-        self.nodes[node_id].flags.insert(NodeFlags::IN_TOP_LAYER);
-        self.set_modal_state(node_id, true);
-        self.resolve_dirty = true;
+        self.set_top_layer_state(node_id, ElementState::MODAL, true);
         true
     }
 
@@ -71,7 +112,13 @@ impl BaseDocument {
             node.flags.remove(NodeFlags::IN_TOP_LAYER);
         }
         self.unhoist(node_id);
-        self.set_modal_state(node_id, false);
+        self.set_top_layer_state(
+            node_id,
+            ElementState::MODAL | ElementState::POPOVER_OPEN,
+            false,
+        );
+        self.overlay.popover_invokers.remove(&node_id);
+        self.overlay.popover_focus_return.remove(&node_id);
         self.resolve_dirty = true;
         true
     }
@@ -114,7 +161,7 @@ impl BaseDocument {
         }
     }
 
-    fn set_modal_state(&mut self, node_id: NodeId, modal: bool) {
+    pub(crate) fn set_top_layer_state(&mut self, node_id: NodeId, state: ElementState, on: bool) {
         let Some(node) = self.nodes.get(node_id) else {
             return;
         };
@@ -122,13 +169,13 @@ impl BaseDocument {
         let parent = node.parent;
         let apply = |node: &mut Node| {
             if let Some(element) = node.element_data_mut() {
-                element.element_state.set(ElementState::MODAL, modal);
+                element.element_state.set(state, on);
             }
             node.insert_damage(ALL_DAMAGE);
             node.mark_ancestors_dirty();
         };
         if in_document {
-            self.snapshot_node_and(node_id, ElementState::MODAL, apply);
+            self.snapshot_node_and(node_id, state, apply);
             if let Some(parent) = parent.and_then(|id| self.nodes.get_mut(id)) {
                 parent.insert_damage(ALL_DAMAGE);
             }
@@ -148,7 +195,7 @@ impl BaseDocument {
             if node.has_inert_attribute() {
                 return true;
             }
-            if Some(id) == modal {
+            if Some(id) == modal || self.is_above_active_modal(id) {
                 return false;
             }
             current = node.parent;
@@ -217,28 +264,45 @@ impl BaseDocument {
         }
     }
 
-    pub(crate) fn hit_active_modal(
+    pub(crate) fn hit_top_layer(
         &self,
         x_pos: f32,
         y_pos: f32,
         control: &mut Option<OverflowControl>,
     ) -> Option<HitResult> {
-        let modal = self.active_modal()?;
-        let node = self.nodes.get(modal)?;
-        let scroll = self.viewport_scroll();
-        let origin = self.top_layer_origin(modal);
-        let local_x = x_pos - scroll.x.to_f32().unwrap_or(0.0) - origin.x;
-        let local_y = y_pos - scroll.y.to_f32().unwrap_or(0.0) - origin.y;
-        node.hit_inner(local_x, local_y, self.viewport().scale_f64(), control)
-            .or_else(|| {
+        let modal = self.active_modal();
+        for &id in self.top_layer.iter().rev() {
+            let Some(node) = self.nodes.get(id) else {
+                continue;
+            };
+            if matches!(node.taffy_display(), taffy::Display::None) && Some(id) != modal {
+                continue;
+            }
+            let (local_x, local_y) = self.top_layer_local(id, x_pos, y_pos);
+            let hit = node.hit_inner(local_x, local_y, self.viewport().scale_f64(), control);
+            if hit.is_some() {
+                return hit;
+            }
+            if Some(id) == modal {
                 let location = node.final_layout().location;
-                Some(HitResult {
-                    node_id: modal,
+                return Some(HitResult {
+                    node_id: id,
                     x: local_x - location.x,
                     y: local_y - location.y,
                     is_text: false,
-                })
-            })
+                });
+            }
+        }
+        None
+    }
+
+    fn top_layer_local(&self, node_id: NodeId, x_pos: f32, y_pos: f32) -> (f32, f32) {
+        let scroll = self.viewport_scroll();
+        let origin = self.top_layer_origin(node_id);
+        (
+            x_pos - scroll.x.to_f32().unwrap_or(0.0) - origin.x,
+            y_pos - scroll.y.to_f32().unwrap_or(0.0) - origin.y,
+        )
     }
 
     pub(crate) fn refresh_top_layer(&mut self) {

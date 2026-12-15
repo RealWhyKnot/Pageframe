@@ -787,6 +787,18 @@ fn activate_label(
     true
 }
 
+fn submits_form(element: &crate::node::ElementData) -> bool {
+    matches!(element.input_type().as_deref(), Some("submit" | "reset"))
+        || element.is_submit_button()
+}
+
+fn activate_button(doc: &mut BaseDocument, id: NodeId, submits: bool) {
+    let form_action = submits && doc.controls_to_form.contains_key(&id);
+    if form_action || !doc.activate_invoker(id) {
+        activate_form_button(doc, id);
+    }
+}
+
 fn activate_form_button(doc: &mut BaseDocument, id: NodeId) {
     let Some(&form) = doc.controls_to_form.get(&id) else {
         return;
@@ -794,12 +806,25 @@ fn activate_form_button(doc: &mut BaseDocument, id: NodeId) {
     let Some(element) = doc.nodes[id].element_data() else {
         return;
     };
-    match element.input_type().as_deref() {
-        Some("reset") => doc.reset_form(form),
-        Some("submit") => doc.submit_form(form, id),
-        _ if element.is_submit_button() => doc.submit_form(form, id),
-        _ => {}
+    let submits = match element.input_type().as_deref() {
+        Some("reset") => {
+            doc.reset_form(form);
+            return;
+        }
+        Some("submit") => true,
+        _ => element.is_submit_button(),
+    };
+    if !submits {
+        return;
     }
+    if doc.form_targets_dialog(form, id)
+        && let Some(dialog) = doc.nearest_dialog(form)
+    {
+        let value = element.attr(local_name!("value")).map(str::to_owned);
+        doc.close_dialog(dialog, value.as_deref());
+        return;
+    }
+    doc.submit_form(form, id);
 }
 
 fn handle_element_click(
@@ -901,7 +926,8 @@ fn handle_element_click(
             tracing::info!("Clicked link without href: {:?}", el.attrs());
         }
         _ if el.is_button_input() || el.name.local == local_name!("button") => {
-            activate_form_button(doc, node_id);
+            let submits = submits_form(el);
+            activate_button(doc, node_id, submits);
             return true;
         }
         #[cfg(feature = "file-input")]

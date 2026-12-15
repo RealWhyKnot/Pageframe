@@ -88,6 +88,7 @@
         subclass("PromiseRejectionEvent", BaseEvent, { promise: undefined, reason: undefined });
         subclass("SubmitEvent", BaseEvent, { submitter: null });
         subclass("ToggleEvent", BaseEvent, { oldState: "", newState: "" });
+        subclass("DragEvent", MouseEvent, { dataTransfer: null });
         subclass("AnimationEvent", BaseEvent, { animationName: "", elapsedTime: 0, pseudoElement: "" });
         subclass("TransitionEvent", BaseEvent, { propertyName: "", elapsedTime: 0, pseudoElement: "" });
     }

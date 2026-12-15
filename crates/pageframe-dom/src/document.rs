@@ -381,6 +381,7 @@ pub struct BaseDocument {
     pub(crate) top_layer: Vec<NodeId>,
     pub(crate) backdrop_styles: HashMap<NodeId, ServoArc<ComputedValues>>,
     pub(crate) modal_openers: HashMap<NodeId, NodeId>,
+    pub(crate) overlay: crate::overlay::OverlayState,
     /// The node which is currently active (if any)
     pub(crate) active_node_id: Option<NodeId>,
     /// The node which recieved a mousedown event (if any)
@@ -703,6 +704,7 @@ impl BaseDocument {
             top_layer: Vec::new(),
             backdrop_styles: HashMap::new(),
             modal_openers: HashMap::new(),
+            overlay: crate::overlay::OverlayState::default(),
             active_node_id: None,
             mousedown_node_id: None,
             has_active_animations: false,
@@ -2369,9 +2371,8 @@ impl BaseDocument {
             return (None, None);
         }
         let mut control = None;
-        if self.active_modal().is_some() {
-            let hit = self.hit_active_modal(pos_x, pos_y, &mut control);
-            return (hit, control);
+        if let Some(hit) = self.hit_top_layer(pos_x, pos_y, &mut control) {
+            return (Some(hit), control);
         }
         let hit =
             self.root_element()
@@ -2567,6 +2568,36 @@ impl BaseDocument {
         self.queue_device_changes(DeviceChanges::MEDIA_TYPE);
     }
 
+    #[must_use]
+    pub fn drag_accepted(&self, page_x: f32, page_y: f32) -> bool {
+        self.overlay.drag_page_accepts || self.file_drop_target_at(page_x, page_y)
+    }
+
+    #[cfg(feature = "file-input")]
+    #[must_use]
+    pub fn file_input_paths(&self, node_id: NodeId) -> Vec<std::path::PathBuf> {
+        self.get_node(node_id)
+            .and_then(Node::element_data)
+            .and_then(|element| element.file_data())
+            .map_or_default(|files| files.iter().cloned().collect())
+    }
+
+    #[cfg(not(feature = "file-input"))]
+    #[must_use]
+    pub fn file_input_paths(&self, _node_id: NodeId) -> Vec<std::path::PathBuf> {
+        Vec::new()
+    }
+
+    #[cfg(feature = "file-input")]
+    fn file_drop_target_at(&self, page_x: f32, page_y: f32) -> bool {
+        self.file_drop_target(page_x, page_y).is_some()
+    }
+
+    #[cfg(not(feature = "file-input"))]
+    fn file_drop_target_at(&self, _page_x: f32, _page_y: f32) -> bool {
+        false
+    }
+
     pub fn viewport(&self) -> &Viewport {
         &self.viewport
     }
@@ -2645,6 +2676,7 @@ impl BaseDocument {
             || custom_widget_is_animating
             || (self.scroll_animation != ScrollAnimationState::None)
             || self.scrollbars_animating()
+            || self.tooltip_pending()
     }
 
     /// Record pending [`DeviceChanges`] and request a redraw so that they are

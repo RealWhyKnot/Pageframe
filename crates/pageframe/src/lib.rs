@@ -4,6 +4,7 @@ mod error;
 mod event;
 pub mod host;
 mod net;
+mod overlay;
 mod page;
 mod ui;
 

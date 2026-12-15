@@ -1,6 +1,5 @@
 //! Types to represent UI and DOM events
 
-use std::str::FromStr;
 use std::sync::Arc;
 
 use atomic_refcell::AtomicRefCell;
@@ -9,6 +8,12 @@ use keyboard_types::{Code, Key, Location, Modifiers};
 use smol_str::SmolStr;
 
 use crate::NodeId;
+
+mod kind;
+mod transfer;
+
+pub use kind::DomEventKind;
+pub use transfer::{DropEffect, PageframeDragEvent, PageframeToggleEvent, ToggleState};
 
 #[derive(Default)]
 pub struct EventState {
@@ -80,6 +85,10 @@ pub enum UiEvent {
         target: NodeId,
         uris: Vec<String>,
     },
+    DragEnter(PageframeDragEvent),
+    DragOver(PageframeDragEvent),
+    DragLeave(PageframeDragEvent),
+    Drop(PageframeDragEvent),
 }
 impl UiEvent {
     #[must_use]
@@ -120,111 +129,6 @@ impl DomEvent {
     #[must_use]
     pub fn name(&self) -> &'static str {
         self.data.name()
-    }
-}
-
-#[derive(Copy, Clone, Debug, PartialEq)]
-#[repr(u8)]
-pub enum DomEventKind {
-    PointerMove,
-    PointerDown,
-    PointerUp,
-    PointerCancel,
-    PointerEnter,
-    PointerLeave,
-    PointerOver,
-    PointerOut,
-
-    MouseMove,
-    MouseDown,
-    MouseUp,
-    MouseEnter,
-    MouseLeave,
-    MouseOver,
-    MouseOut,
-
-    TouchStart,
-    TouchMove,
-    TouchEnd,
-    TouchCancel,
-
-    Scroll,
-    Wheel,
-
-    Click,
-    ContextMenu,
-    DoubleClick,
-
-    KeyPress,
-    KeyDown,
-    KeyUp,
-    Input,
-    Change,
-    Ime,
-
-    Focus,
-    Blur,
-    FocusIn,
-    FocusOut,
-
-    AppleStandardKeybinding,
-}
-impl DomEventKind {
-    #[must_use]
-    #[expect(
-        clippy::as_conversions,
-        reason = "fieldless repr(u8) enum discriminant"
-    )]
-    pub fn discriminant(self) -> u8 {
-        self as u8
-    }
-}
-impl FromStr for DomEventKind {
-    type Err = ();
-    fn from_str(s: &str) -> Result<Self, ()> {
-        match s.trim_start_matches("on") {
-            "pointermove" => Ok(Self::PointerMove),
-            "pointerdown" => Ok(Self::PointerDown),
-            "pointerup" => Ok(Self::PointerUp),
-            "pointercancel" => Ok(Self::PointerCancel),
-            "pointerenter" => Ok(Self::PointerEnter),
-            "pointerleave" => Ok(Self::PointerLeave),
-            "pointerover" => Ok(Self::PointerOver),
-            "pointerout" => Ok(Self::PointerOut),
-
-            "mousemove" => Ok(Self::MouseMove),
-            "mousedown" => Ok(Self::MouseDown),
-            "mouseup" => Ok(Self::MouseUp),
-            "mouseenter" => Ok(Self::MouseEnter),
-            "mouseleave" => Ok(Self::MouseLeave),
-            "mouseover" => Ok(Self::MouseOver),
-            "mouseout" => Ok(Self::MouseOut),
-
-            "touchstart" => Ok(Self::TouchStart),
-            "touchmove" => Ok(Self::TouchMove),
-            "touchend" => Ok(Self::TouchEnd),
-            "touchcancel" => Ok(Self::TouchCancel),
-
-            "scroll" => Ok(Self::Scroll),
-            "wheel" => Ok(Self::Wheel),
-
-            "click" => Ok(Self::Click),
-            "contextmenu" => Ok(Self::ContextMenu),
-            "dblclick" => Ok(Self::DoubleClick),
-
-            "keypress" => Ok(Self::KeyPress),
-            "keydown" => Ok(Self::KeyDown),
-            "keyup" => Ok(Self::KeyUp),
-            "input" => Ok(Self::Input),
-            "change" => Ok(Self::Change),
-            "composition" => Ok(Self::Ime),
-
-            "focus" => Ok(Self::Focus),
-            "blur" => Ok(Self::Blur),
-            "focusin" => Ok(Self::FocusIn),
-            "focusout" => Ok(Self::FocusOut),
-            _ => Err(()),
-        }
     }
 }
 
@@ -273,6 +177,16 @@ pub enum DomEventData {
     FocusOut(PageframeFocusEvent),
 
     AppleStandardKeybinding(SmolStr),
+
+    BeforeToggle(PageframeToggleEvent),
+    Toggle(PageframeToggleEvent),
+    Cancel,
+    Close,
+
+    DragEnter(PageframeDragEvent),
+    DragOver(PageframeDragEvent),
+    DragLeave(PageframeDragEvent),
+    Drop(PageframeDragEvent),
 }
 impl DomEventData {
     #[must_use]
@@ -331,6 +245,16 @@ impl DomEventData {
             Self::FocusOut { .. } => "focusout",
 
             Self::AppleStandardKeybinding { .. } => "applekeybinding",
+
+            Self::BeforeToggle { .. } => "beforetoggle",
+            Self::Toggle { .. } => "toggle",
+            Self::Cancel => "cancel",
+            Self::Close => "close",
+
+            Self::DragEnter { .. } => "dragenter",
+            Self::DragOver { .. } => "dragover",
+            Self::DragLeave { .. } => "dragleave",
+            Self::Drop { .. } => "drop",
         }
     }
 
@@ -379,6 +303,16 @@ impl DomEventData {
             Self::FocusOut { .. } => DomEventKind::FocusOut,
 
             Self::AppleStandardKeybinding { .. } => DomEventKind::AppleStandardKeybinding,
+
+            Self::BeforeToggle { .. } => DomEventKind::BeforeToggle,
+            Self::Toggle { .. } => DomEventKind::Toggle,
+            Self::Cancel => DomEventKind::Cancel,
+            Self::Close => DomEventKind::Close,
+
+            Self::DragEnter { .. } => DomEventKind::DragEnter,
+            Self::DragOver { .. } => DomEventKind::DragOver,
+            Self::DragLeave { .. } => DomEventKind::DragLeave,
+            Self::Drop { .. } => DomEventKind::Drop,
         }
     }
 
@@ -406,9 +340,17 @@ impl DomEventData {
             | Self::KeyUp { .. }
             | Self::KeyPress { .. }
             | Self::Ime { .. }
-            | Self::AppleStandardKeybinding { .. } => true,
+            | Self::AppleStandardKeybinding { .. }
+            | Self::BeforeToggle { .. }
+            | Self::Cancel
+            | Self::DragEnter { .. }
+            | Self::DragOver { .. }
+            | Self::Drop { .. } => true,
 
-            Self::PointerCancel { .. }
+            Self::Toggle { .. }
+            | Self::Close
+            | Self::DragLeave { .. }
+            | Self::PointerCancel { .. }
             | Self::PointerEnter { .. }
             | Self::PointerLeave { .. }
             | Self::MouseEnter { .. }
@@ -453,9 +395,17 @@ impl DomEventData {
             | Self::Input { .. }
             | Self::Change { .. }
             | Self::FocusIn { .. }
-            | Self::FocusOut { .. } => true,
+            | Self::FocusOut { .. }
+            | Self::DragEnter { .. }
+            | Self::DragOver { .. }
+            | Self::DragLeave { .. }
+            | Self::Drop { .. } => true,
 
-            Self::PointerEnter { .. }
+            Self::BeforeToggle { .. }
+            | Self::Toggle { .. }
+            | Self::Cancel
+            | Self::Close
+            | Self::PointerEnter { .. }
             | Self::PointerLeave { .. }
             | Self::MouseEnter { .. }
             | Self::MouseLeave { .. }

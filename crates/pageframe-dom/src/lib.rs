@@ -45,6 +45,7 @@ mod constructed_sheets;
 mod cssom;
 mod cssom_attributes;
 mod debug;
+mod dialog;
 mod dir_auto;
 mod disabled;
 mod events;
@@ -59,10 +60,13 @@ mod html;
 mod iframe;
 mod image_cache;
 mod inline_style;
+mod invoker;
 /// Integration of taffy and the DOM.
 mod layout;
 pub mod media;
 mod mutator;
+mod overlay;
+mod popover;
 mod pseudo_style;
 mod query_selector;
 mod range_input;
@@ -87,6 +91,7 @@ mod stylo_to_kurbo;
 mod stylo_to_parley;
 mod svg_clip;
 mod svg_invalidation;
+mod tooltip;
 mod top_layer;
 pub mod traversal;
 /// Versioned storage for the nodes of the DOM tree.
@@ -102,6 +107,7 @@ pub use constructed_sheets::{ConstructedSheetId, ConstructedSheetOptions, Styles
 pub use cssom::{CssRuleInfo, CssomError};
 pub use form_validation::{PatternCheck, ValidityFlags};
 pub use inline_style::InlineStyle;
+pub use popover::{FocusReturn, PopoverAction, PopoverMode};
 pub use resolved_style::{
     css_property_is_supported, parse_transform_matrix, resolved_style_property_names,
 };
@@ -110,6 +116,7 @@ pub use stylo_taffy::writing_mode::WritingModeExt;
 pub use stylo_to_kurbo::{
     resolve_2d_transform, resolve_projective_transform, transform_goes_beyond_a_shift,
 };
+pub use tooltip::TooltipLayout;
 pub use visibility_check::VisibilityCheck;
 
 pub mod inline_trim;

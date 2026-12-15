@@ -46,6 +46,18 @@ impl<State> Page<State> {
 
     pub fn update(&mut self, change: impl FnOnce(&mut State, &mut Ui<'_>)) {
         change(&mut self.state, &mut Ui::new(&mut self.doc));
+        self.flush_queued_events();
+    }
+
+    fn flush_queued_events(&mut self) {
+        if !self.doc.inner().has_queued_events() {
+            return;
+        }
+        let dispatch = Dispatch {
+            state: &mut self.state,
+            handlers: &mut self.handlers,
+        };
+        EventDriver::new(&mut self.doc, dispatch).flush_queued_events();
     }
 }
 

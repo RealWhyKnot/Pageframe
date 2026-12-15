@@ -23,6 +23,7 @@ mod select_popup;
 mod svg;
 mod table_borders;
 mod text_field;
+mod tooltip;
 
 use pageframe_dom::CopyStyleGetters;
 use pageframe_dom::WritingModeExt as _;
@@ -247,6 +248,7 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
         self.draw_top_layer(scene, viewport_clip_rect);
         self.draw_select_popup(scene);
         self.draw_date_popup(scene);
+        self.draw_tooltip(scene);
 
         // Render debug overlay
         if self.dom.devtools().highlight_hover

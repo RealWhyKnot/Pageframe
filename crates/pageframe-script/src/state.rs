@@ -97,6 +97,7 @@ pub(crate) struct RuntimeState {
     /// [`ScriptDocument::take_js_errors`](crate::ScriptDocument::take_js_errors).
     pub uncaught_errors: Vec<String>,
     pub js_logs: crate::runtime::JsLogLimiter,
+    pub granted_files: std::collections::HashSet<std::path::PathBuf>,
     /// Set while a window `error` event is being dispatched for an uncaught
     /// exception, so that exceptions thrown by `error` handlers themselves are
     /// only recorded and not re-dispatched
