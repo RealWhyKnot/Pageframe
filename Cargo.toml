@@ -136,7 +136,6 @@ bitflags = "2.8.0"
 bytemuck = "1"
 num-traits = "0.2.19"
 rayon = "1"
-test-that = "0.6.0"
 thread_local = "1"
 
 # Unicode (ICU4X)

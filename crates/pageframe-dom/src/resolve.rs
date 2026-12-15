@@ -284,7 +284,14 @@ impl BaseDocument {
         }
         self.flush_pending_device_changes();
 
-        let style_traversed = self.resolve_stylist_inner(current_time_for_animations);
+        let mut style_traversed = self.resolve_stylist_inner(current_time_for_animations);
+        if self
+            .focus_node_id
+            .is_some_and(|id| !self.can_retain_focus(id))
+        {
+            self.clear_focus();
+            style_traversed |= self.resolve_stylist_inner(current_time_for_animations);
+        }
         refresh_placeholder_styles(self);
         if style_traversed || self.generated_content_dirty || !self.incremental_layout {
             self.resolve_generated_content();
@@ -304,6 +311,7 @@ impl BaseDocument {
             || !self.incremental_layout
             || total_damage.intersects(CONSTRUCT_DESCENDENT | CONSTRUCT_BOX | CONSTRUCT_FC)
         {
+            self.mark_accessibility_dirty();
             self.resolve_layout_children();
             #[cfg(debug_assertions)]
             self.assert_layout_parents_consistent();

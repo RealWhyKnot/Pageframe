@@ -372,6 +372,8 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
         let animation_time = self.current_animation_time();
         let mut inner = self.doc.inner_mut();
         inner.resolve(animation_time);
+        #[cfg(feature = "accessibility")]
+        self.accessibility.update_if_changed(&inner);
         let (width, height) = inner.viewport().window_size;
         let scale = inner.viewport().scale_f64();
         let insets = self.safe_area_insets;
@@ -424,14 +426,6 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
         if let Some(waker) = &self.waker {
             let cx = std::task::Context::from_waker(waker);
             if self.doc.poll(Some(cx)) {
-                #[cfg(feature = "accessibility")]
-                {
-                    let inner = self.doc.inner();
-                    if inner.has_changes() {
-                        self.accessibility.update_tree(&inner);
-                    }
-                }
-
                 self.request_redraw();
                 return true;
             }
@@ -456,6 +450,8 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
 
         let mut inner = self.doc.inner_mut();
         inner.resolve(animation_time);
+        #[cfg(feature = "accessibility")]
+        self.accessibility.update_if_changed(&inner);
 
         // Unregister resources (e.g. textures) from dropped custom widget nodes
         #[cfg(feature = "custom-widget")]
@@ -623,8 +619,9 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
 
     #[cfg(feature = "accessibility")]
     pub fn build_accessibility_tree(&mut self) {
-        let inner = self.doc.inner();
-        self.accessibility.update_tree(&inner);
+        let time = self.current_animation_time();
+        self.doc.inner_mut().resolve(time);
+        self.accessibility.update_tree(&self.doc.inner());
     }
 
     #[cfg(target_arch = "wasm32")]

@@ -1,3 +1,5 @@
+mod controls;
+
 use crate::{
     BaseDocument, ElementData, Node as PageframeDomNode, NodeData, NodeId as PageframeDomNodeId,
     local_name,
@@ -12,21 +14,12 @@ impl BaseDocument {
             .store(false, std::sync::atomic::Ordering::Relaxed);
         let mut nodes = std::collections::HashMap::new();
         let mut window = AccessKitNode::new(Role::Window);
-        let mut hidden_nodes = std::collections::HashSet::new();
         let mut labelled_by_nodes = Vec::new();
         let mut described_by_nodes = Vec::new();
 
-        self.visit(|node_id, node| {
-            if node
-                .parent
-                .is_some_and(|parent_id| hidden_nodes.contains(&parent_id))
-                || node.is_hidden_from_accessibility_tree()
-            {
-                hidden_nodes.insert(node_id);
-                return;
-            }
-            let parent = node
-                .parent
+        self.visit_accessible_nodes(|node, parent_id| {
+            let node_id = node.id;
+            let parent = parent_id
                 .and_then(|parent_id| nodes.get_mut(&parent_id))
                 .map_or(&mut window, |(_, parent)| parent);
             let (id, builder) = Self::build_accessibility_node(node, parent);
@@ -101,6 +94,46 @@ impl BaseDocument {
         }
     }
 
+    fn visit_accessible_nodes(
+        &self,
+        mut visit: impl FnMut(&PageframeDomNode, Option<PageframeDomNodeId>),
+    ) {
+        let root = self.active_modal().unwrap_or(self.root_node_id);
+        let mut pending = Vec::new();
+        if root == self.root_node_id
+            || self.check_visibility(root, crate::VisibilityCheck::default())
+        {
+            pending.push((root, None, true));
+        }
+        while let Some((node_id, parent_id, inherited_visibility)) = pending.pop() {
+            let node = &self.nodes[node_id];
+            let style = node.primary_styles();
+            if node.has_inert_attribute()
+                || style.as_ref().map_or_else(
+                    || node.attr(local_name!("hidden")).is_some(),
+                    |style| style.clone_display().is_none(),
+                )
+            {
+                continue;
+            }
+            let visible = style.as_ref().map_or(inherited_visibility, |style| {
+                style.clone_visibility() == visibility::computed_value::T::Visible
+            });
+            let parent = if visible {
+                visit(node, parent_id);
+                Some(node_id)
+            } else {
+                parent_id
+            };
+            if !style
+                .as_ref()
+                .is_some_and(|style| crate::skips_contents_for_style(style))
+            {
+                pending.extend(node.children.iter().rev().map(|&id| (id, parent, visible)));
+            }
+        }
+    }
+
     fn referenced_dom_ids_to_node_ids<'a>(
         &'a self,
         nodes_reference: &'a str,
@@ -143,9 +176,7 @@ impl BaseDocument {
                 builder.set_expanded(aria_expanded);
             }
 
-            if element_data.attr(local_name!("aria-disabled")) == Some("true") {
-                builder.set_disabled();
-            }
+            controls::apply(element_data, &mut builder);
 
             if let Some(aria_selected) = element_data.attr(local_name!("aria-selected"))
                 && let Ok(aria_selected) = aria_selected.parse()
@@ -186,14 +217,6 @@ impl BaseDocument {
 }
 
 impl PageframeDomNode {
-    // https://www.w3.org/TR/wai-aria-1.2/#tree_exclusion
-    fn is_hidden_from_accessibility_tree(&self) -> bool {
-        self.primary_styles().is_some_and(|style| {
-            style.clone_display().is_none()
-                || style.clone_visibility() == visibility::computed_value::T::Hidden
-        })
-    }
-
     fn write_text_alternative(&self, out: &mut FlatText) {
         match self
             .attr(local_name!("aria-label"))
@@ -269,6 +292,7 @@ fn role_from_name(name: &str) -> Option<Role> {
         "slider" => Some(Role::Slider),
         "spinbutton" => Some(Role::SpinButton),
         "status" => Some(Role::Status),
+        "switch" => Some(Role::Switch),
         "tab" => Some(Role::Tab),
         "tabpanel" => Some(Role::TabPanel),
         "textbox" => Some(Role::TextInput),

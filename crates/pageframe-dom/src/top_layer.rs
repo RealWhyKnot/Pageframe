@@ -157,11 +157,19 @@ impl BaseDocument {
     }
 
     pub(crate) fn is_sequentially_focusable(&self, node: &Node) -> bool {
-        node.is_focussable()
-            && !self.is_inert(node.id)
-            && node
-                .primary_styles()
-                .is_some_and(|style| !style.get_box().display.is_none())
+        node.is_focussable() && self.can_retain_focus(node.id)
+    }
+
+    pub(crate) fn can_retain_focus(&self, id: NodeId) -> bool {
+        !self.nodes[id].is_disabled()
+            && !self.is_inert(id)
+            && self.check_visibility(
+                id,
+                crate::VisibilityCheck {
+                    visibility_css: true,
+                    opacity: false,
+                },
+            )
     }
 
     pub(crate) fn has_focus_in_modal(&self) -> bool {

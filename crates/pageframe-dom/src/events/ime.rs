@@ -8,7 +8,9 @@ pub(crate) fn handle_ime_event<F: FnMut(DomEvent)>(
     event: PageframeImeEvent,
     dispatch_event: F,
 ) {
-    if let Some(node_id) = doc.focus_node_id {
+    if let Some(node_id) = doc.focus_node_id
+        && (matches!(event, PageframeImeEvent::Disabled) || !doc.is_inert(node_id))
+    {
         let node = &mut doc.nodes[node_id];
         let text_input_data = node
             .data

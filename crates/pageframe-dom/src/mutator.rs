@@ -1783,6 +1783,7 @@ impl DocumentMutator<'_> {
             self.finalize_bulk_parse();
         }
         if self.mutations_occurred {
+            self.doc.mark_accessibility_dirty();
             self.doc.resolve_dirty = true;
         }
         for root in mem::take(&mut self.disabled_roots) {

@@ -44,8 +44,13 @@ impl AccessibilityState {
             ),
         }
     }
+    pub(crate) fn update_if_changed(&mut self, doc: &BaseDocument) {
+        if doc.has_changes() && !doc.has_pending_critical_resources() {
+            self.update_tree(doc);
+        }
+    }
+
     pub fn update_tree(&mut self, doc: &BaseDocument) {
-        let _ = doc;
         self.adapter
             .update_if_active(|| doc.build_accessibility_tree());
     }
