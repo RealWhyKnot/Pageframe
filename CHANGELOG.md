@@ -4,6 +4,12 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 
 ## Unreleased
 
+_No notable changes yet._
+
+---
+
+## [v0.3.1](https://github.com/RealWhyKnot/Pageframe/releases/tag/v0.3.1) - 2026-12-15
+
 ### Changed
 
 - Speed up innerHTML and image loading (6f84fe2)
