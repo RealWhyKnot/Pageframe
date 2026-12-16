@@ -3,14 +3,11 @@ use pageframe_render::{Filter, PaintScene};
 use peniko::{BlendMode, Fill};
 use std::{cell::Cell, sync::Arc};
 
-const LAYER_LIMIT: u32 = 1024;
+const PROJECTION_LAYER_BUDGET: u32 = 1024;
 
 #[derive(Default)]
 pub(crate) struct LayerManager {
     layers_used: Cell<u32>,
-    layer_depth: Cell<u32>,
-    layers_wanted: Cell<u32>,
-    layers_reserved: Cell<u32>,
 }
 
 impl LayerManager {
@@ -41,7 +38,7 @@ impl LayerManager {
             backdrop_filter,
         );
         paint_layer(scene);
-        self.maybe_pop_layer(scene, layer_used);
+        Self::maybe_pop_layer(scene, layer_used);
     }
 
     pub(crate) fn maybe_with_clip_layer<S: PaintScene, F: FnOnce(&mut S)>(
@@ -53,19 +50,12 @@ impl LayerManager {
         shape: &impl Shape,
         paint: F,
     ) {
-        let used = condition && self.claim_layer();
-        if used {
+        if condition {
             scene.push_clip_layer(fill, transform, shape);
-            self.layers_used.update(|count| count + 1);
-            self.layer_depth.update(|depth| depth + 1);
+            self.take(1);
         }
         paint(scene);
-        self.maybe_pop_layer(scene, used);
-    }
-
-    fn claim_layer(&self) -> bool {
-        self.layers_wanted.update(|count| count + 1);
-        self.layers_used.get() + self.layers_reserved.get() <= LAYER_LIMIT
+        Self::maybe_pop_layer(scene, condition);
     }
 
     #[expect(
@@ -86,15 +76,7 @@ impl LayerManager {
         if !condition {
             return false;
         }
-        self.layers_wanted.update(|count| count + 1);
 
-        // Check if clips are above limit
-        let layers_available = self.layers_used.get() + self.layers_reserved.get() <= LAYER_LIMIT;
-        if !layers_available {
-            return false;
-        }
-
-        // Actually push the layer
         if blend_mode == BlendMode::default()
             && opacity.to_bits() == 1.0_f32.to_bits()
             && filter.is_none()
@@ -113,71 +95,36 @@ impl LayerManager {
             );
         }
 
-        // Update accounting
-        self.layers_used.update(|count| count + 1);
-        self.layer_depth.update(|depth| depth + 1);
-        self.layer_depth
-            .update(|depth| depth.max(self.layer_depth.get()));
+        self.take(1);
 
         true
     }
 
     pub(crate) fn layers_left(&self) -> u32 {
-        (LAYER_LIMIT + 1).saturating_sub(self.layers_used.get() + self.layers_reserved.get())
+        PROJECTION_LAYER_BUDGET.saturating_sub(self.layers_used.get())
     }
 
     pub(crate) fn layers_used(&self) -> u32 {
         self.layers_used.get()
     }
 
-    pub(crate) fn layers_wanted(&self) -> u32 {
-        self.layers_wanted.get()
-    }
-
-    pub(crate) fn can_fit_layers(&self, delta: u32) -> bool {
-        self.layers_used
-            .get()
-            .saturating_add(self.layers_reserved.get())
-            .saturating_add(delta)
-            <= LAYER_LIMIT
-    }
-
-    pub(crate) fn snapshot(&self) -> (u32, u32) {
-        (self.layers_used.get(), self.layers_wanted.get())
-    }
-
-    pub(crate) fn restore(&self, (used, wanted): (u32, u32)) {
+    pub(crate) fn restore(&self, used: u32) {
         self.layers_used.set(used);
-        self.layers_wanted.set(wanted);
     }
 
     pub(crate) fn count_layers(&self, paint: impl FnOnce()) -> u32 {
         let used = self.layers_used.get();
-        let wanted = self.layers_wanted.get();
         paint();
-        let count = self.layers_used.get() - used;
-        self.layers_used.set(used);
-        self.layers_wanted.set(wanted);
-        count
+        self.layers_used.replace(used) - used
     }
 
     pub(crate) fn take(&self, count: u32) {
         self.layers_used.update(|used| used + count);
-        self.layers_wanted.update(|wanted| wanted + count);
     }
 
-    pub(crate) fn reserve(&self, count: u32) {
-        self.layers_reserved.update(|reserved| reserved + count);
-    }
-
-    pub(crate) fn release(&self, count: u32) {
-        self.layers_reserved.update(|reserved| reserved - count);
-    }
-
-    pub(crate) fn maybe_pop_layer(&self, scene: &mut impl PaintScene, condition: bool) {
+    pub(crate) fn maybe_pop_layer(scene: &mut impl PaintScene, condition: bool) {
         if condition {
             scene.pop_layer();
-            self.layer_depth.update(|depth| depth - 1);
         }
     }
 }
@@ -240,11 +187,11 @@ mod tests {
     }
 
     #[test]
-    fn disabled_or_exhausted_layers_do_not_pop() {
+    fn only_disabled_layers_are_skipped() {
         let manager = LayerManager::default();
-        let mut scene = Scene::new();
-        for condition in [false, true] {
-            manager.layers_used.set(LAYER_LIMIT + 1);
+        manager.take(PROJECTION_LAYER_BUDGET * 2);
+        for (condition, commands) in [(false, 0), (true, 2)] {
+            let mut scene = Scene::new();
             manager.maybe_with_layer(
                 &mut scene,
                 condition,
@@ -256,7 +203,16 @@ mod tests {
                 None,
                 |_| {},
             );
+            manager.maybe_with_clip_layer(
+                &mut scene,
+                condition,
+                Fill::NonZero,
+                Affine::IDENTITY,
+                &Rect::ZERO,
+                |_| {},
+            );
+            assert_eq!(scene.commands.len(), commands * 2);
         }
-        assert_eq!(scene.commands.len(), 0);
+        assert_eq!(manager.layers_left(), 0);
     }
 }

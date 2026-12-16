@@ -3,6 +3,7 @@ use crate::color::{Color, ToColorColor};
 use crate::gradient::{hash_peniko_gradient, to_peniko_gradient};
 use crate::image_cache::ImageCache;
 use crate::kurbo_css::BoxPath;
+use crate::layers::LayerManager;
 use crate::text::is_invisible;
 use kurbo::{self, Affine, Point, Rect, Size, Vec2};
 use num_traits::ToPrimitive as _;
@@ -251,7 +252,7 @@ impl ElementCx<'_, '_> {
                 )
             };
             self.draw_image_layer(scene, &layer, self.box_rect(layer.clip));
-            self.context.layer_manager.maybe_pop_layer(scene, pushed);
+            LayerManager::maybe_pop_layer(scene, pushed);
         }
         if text_run {
             self.end_text_clip_group(scene);

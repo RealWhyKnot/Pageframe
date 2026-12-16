@@ -1,4 +1,5 @@
 use super::PageframeDomPainter;
+use crate::layers::LayerManager;
 use euclid::default::Transform3D;
 use kurbo::{Affine, BezPath, Point, Rect, Shape, Vec2};
 use pageframe_dom::{Node, NodeId};
@@ -342,7 +343,6 @@ impl PageframeDomPainter<'_, '_> {
                     if !pushed {
                         continue;
                     }
-                    self.layer_manager.reserve(1);
                     self.render_element_with(
                         scene,
                         node_id,
@@ -350,7 +350,6 @@ impl PageframeDomPainter<'_, '_> {
                         visible,
                         Some(own_transform),
                     );
-                    self.layer_manager.release(1);
                     let erase_bounds = bounds.inflate(1.0, 1.0);
                     let mut around_triangle = erase_bounds.to_path(0.1);
                     around_triangle.extend(triangle_shape.iter());
@@ -373,12 +372,12 @@ impl PageframeDomPainter<'_, '_> {
                             &around_triangle,
                         );
                     }
-                    self.layer_manager.maybe_pop_layer(scene, mask_pushed);
-                    self.layer_manager.maybe_pop_layer(scene, true);
+                    LayerManager::maybe_pop_layer(scene, mask_pushed);
+                    scene.pop_layer();
                 }
             }
         }
-        self.layer_manager.maybe_pop_layer(scene, true);
+        scene.pop_layer();
     }
 }
 

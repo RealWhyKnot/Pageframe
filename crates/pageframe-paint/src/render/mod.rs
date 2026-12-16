@@ -436,7 +436,7 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
                 );
             }
         }
-        self.layer_manager.maybe_pop_layer(scene, pushed);
+        LayerManager::maybe_pop_layer(scene, pushed);
     }
 
     fn stroke_inline_text_mask(
@@ -878,11 +878,9 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
             },
         );
 
-        self.layer_manager
-            .maybe_pop_layer(scene, outer_layers.blend);
-        self.layer_manager.maybe_pop_layer(scene, outer_layers.row);
-        self.layer_manager
-            .maybe_pop_layer(scene, outer_layers.css_clip);
+        LayerManager::maybe_pop_layer(scene, outer_layers.blend);
+        LayerManager::maybe_pop_layer(scene, outer_layers.row);
+        LayerManager::maybe_pop_layer(scene, outer_layers.css_clip);
     }
 
     fn push_outer_effect_layers(
@@ -1303,7 +1301,7 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
             CacheLookup::Hit {
                 fragment,
                 layers_used_delta,
-            } if self.layer_manager.can_fit_layers(layers_used_delta) => {
+            } => {
                 self.dom
                     .with_retained_scene_cache::<RetainedFragmentCache, _>(
                         RetainedFragmentCache::record_hit,
@@ -1311,9 +1309,6 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
                 self.layer_manager.take(layers_used_delta);
                 scene
                     .draw_retained_fragment(&fragment, Affine::translate(decomposed.replay_offset));
-            }
-            CacheLookup::Hit { .. } => {
-                self.record_bypass_and_paint(cx, scene, body);
             }
             CacheLookup::Ineligible => {
                 self.paint_effect_body(cx, scene, body);
@@ -1368,7 +1363,7 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
             ..*body
         };
         let saved_transform = cx.transform;
-        let layer_snapshot = self.layer_manager.snapshot();
+        let layers_before = self.layer_manager.layers_used();
         let deferred_base = self.deferred_paints.borrow().len();
 
         cx.transform = decomposed.local_transform;
@@ -1390,17 +1385,10 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
 
         let poisoned = capture.is_none_or(|state| state.poisoned);
         let deferred_escaped = self.deferred_paints.borrow().len() != deferred_base;
-        let layers_used_delta = self
-            .layer_manager
-            .layers_used()
-            .saturating_sub(layer_snapshot.0);
-        let layers_wanted_delta = self
-            .layer_manager
-            .layers_wanted()
-            .saturating_sub(layer_snapshot.1);
+        let layers_used_delta = self.layer_manager.layers_used() - layers_before;
 
         if poisoned || deferred_escaped {
-            self.layer_manager.restore(layer_snapshot);
+            self.layer_manager.restore(layers_before);
             self.deferred_paints.borrow_mut().truncate(deferred_base);
             self.dom
                 .with_retained_scene_cache::<RetainedFragmentCache, _>(|cache| {
@@ -1411,10 +1399,6 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
             return;
         }
         let replay_transform = Affine::translate(decomposed.replay_offset);
-        if layers_used_delta != layers_wanted_delta {
-            replay_scene_ref(&recorded, scene, replay_transform);
-            return;
-        }
         if recorded.commands.len() < MIN_CACHED_COMMANDS {
             self.dom
                 .with_retained_scene_cache::<RetainedFragmentCache, _>(|cache| {
@@ -1589,7 +1573,7 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
             ),
         };
         self.paint_effect_body_contents(cx, scene, body, unscrolled_transform, hidden);
-        self.layer_manager.maybe_pop_layer(scene, pushed);
+        LayerManager::maybe_pop_layer(scene, pushed);
 
         cx.transform = unscrolled_transform;
         if should_clip {
@@ -3127,9 +3111,9 @@ impl ElementCx<'_, '_> {
         });
         self.render_node(scene, hoisted_child.node_id, transform, clip_rect);
         for _ in 0..rounded {
-            self.context.layer_manager.maybe_pop_layer(scene, true);
+            scene.pop_layer();
         }
-        self.context.layer_manager.maybe_pop_layer(scene, pushed);
+        LayerManager::maybe_pop_layer(scene, pushed);
     }
 
     /// Clip replaced content to the content box when its object-fit/object-position
@@ -3173,7 +3157,7 @@ impl ElementCx<'_, '_> {
             )
         };
         paint(scene);
-        self.context.layer_manager.maybe_pop_layer(scene, pushed);
+        LayerManager::maybe_pop_layer(scene, pushed);
     }
 
     fn draw_image_fallback(&self, scene: &mut impl PaintScene) {
