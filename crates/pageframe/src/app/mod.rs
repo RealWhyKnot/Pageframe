@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use pageframe_dom::{DocumentConfig, LocalName, QualName, UserAgentStylesheet, ns};
+use pageframe_dom::{DocumentConfig, LocalName, QualName, StyleThreading, UserAgentStylesheet, ns};
 use pageframe_html::{HtmlDocument, HtmlProvider};
 use pageframe_traits::shell::{ColorScheme, Viewport};
 use url::Url;
@@ -37,6 +37,7 @@ pub struct App<State> {
     handlers: Vec<PendingHandler<State>>,
     starts: Vec<Start<State>>,
     async_local_files: bool,
+    style_threading: StyleThreading,
 }
 
 impl<State: 'static> App<State> {
@@ -53,6 +54,7 @@ impl<State: 'static> App<State> {
             handlers: Vec::new(),
             starts: Vec::new(),
             async_local_files: false,
+            style_threading: StyleThreading::default(),
         }
     }
 
@@ -119,6 +121,12 @@ impl<State: 'static> App<State> {
     }
 
     #[must_use]
+    pub fn style_threading(mut self, threading: StyleThreading) -> Self {
+        self.style_threading = threading;
+        self
+    }
+
+    #[must_use]
     pub fn on_start(mut self, start: impl FnOnce(&mut State, &mut Ui<'_>) + 'static) -> Self {
         self.starts.push(Box::new(start));
         self
@@ -141,6 +149,7 @@ impl<State: 'static> App<State> {
             ua_stylesheets: vec![UserAgentStylesheet::default_sheet()],
             net_provider: Some(Arc::new(net_provider)),
             html_parser_provider: Some(Arc::new(HtmlProvider)),
+            style_threading: self.style_threading,
             ..Default::default()
         };
         let mut doc = HtmlDocument::from_html(&self.html, config);
