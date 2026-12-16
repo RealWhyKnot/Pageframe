@@ -6,6 +6,8 @@ use super::corner::arc_points;
 use super::non_uniform_radii::NonUniformRoundedRectRadii;
 use super::{Corner, CssBoxKind, Direction, Edge, EdgeEnd, add_insets, get_corner_insets};
 
+const ROUNDED_PATH_CAPACITY: usize = 32;
+
 /// There are several nested boxes at play here:
 /// We have 4 boxes, 4 corners, and clockwise/anticlockwise for a total of 16 different options
 ///
@@ -403,14 +405,14 @@ impl CssBox {
 
     /// Construct a bezpath drawing the frame border
     pub(crate) fn border_box_path(&self) -> BezPath {
-        let mut path = BezPath::new();
+        let mut path = BezPath::with_capacity(ROUNDED_PATH_CAPACITY);
         self.shape(&mut path, CssBoxKind::BorderBox, Direction::Clockwise);
         path
     }
 
     /// Construct a bezpath drawing the frame padding
     pub(crate) fn padding_box_path(&self) -> BezPath {
-        let mut path = BezPath::new();
+        let mut path = BezPath::with_capacity(ROUNDED_PATH_CAPACITY);
         self.shape(&mut path, CssBoxKind::PaddingBox, Direction::Clockwise);
         path
     }
@@ -434,7 +436,7 @@ impl CssBox {
             .into_iter()
             .all(|corner| self.is_sharp(corner, kind));
         if !all_sharp {
-            let mut path = BezPath::new();
+            let mut path = BezPath::with_capacity(ROUNDED_PATH_CAPACITY);
             self.shape(&mut path, kind, Direction::Clockwise);
             return BoxPath::Curved(path);
         }

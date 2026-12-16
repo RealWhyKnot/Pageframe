@@ -1,14 +1,52 @@
 use kurbo::{Arc, BezPath, PathEl, Point, Vec2};
+use smallvec::SmallVec;
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2};
+use std::sync::LazyLock;
 
 const TOLERANCE: f64 = 0.25;
-const MAX_SPLITS: u32 = 5;
+const MAX_SPLITS: usize = 5;
 const MAX_SHIFT: u32 = 6;
 const FIXED_SCALE: f64 = 256.0;
 const TALL_STEP: f64 = 2.0;
 const ANGLE_SLACK: f64 = 1e-9;
 const QUARTER_HANDLE: f64 = 0.552_284_749_830_793_6;
 const HANDLE_SLACK: f64 = 0.01;
+
+pub(super) type ArcPoints = SmallVec<[Point; 32]>;
+
+struct QuadTurn {
+    first: Vec2,
+    tangent: Vec2,
+    last: Option<Vec2>,
+}
+
+struct QuarterSplit {
+    reach: f64,
+    turns: Vec<QuadTurn>,
+}
+
+impl QuarterSplit {
+    fn new(splits: u32) -> Self {
+        let count = 1_u32 << splits;
+        let step = FRAC_PI_2 / f64::from(count);
+        Self {
+            reach: (step / 2.0).tan(),
+            turns: (0..count)
+                .map(|index| {
+                    let turn = step * f64::from(index);
+                    QuadTurn {
+                        first: Vec2::from_angle(turn),
+                        tangent: Vec2::from_angle(turn + FRAC_PI_2),
+                        last: (index + 1 < count).then(|| Vec2::from_angle(turn + step)),
+                    }
+                })
+                .collect(),
+        }
+    }
+}
+
+static QUARTER_SPLITS: LazyLock<[QuarterSplit; MAX_SPLITS + 1]> =
+    LazyLock::new(|| [0, 1, 2, 3, 4, 5].map(QuarterSplit::new));
 
 pub(crate) fn flatten_quarter_arcs(path: &BezPath, phase: f64) -> BezPath {
     let mut flat = BezPath::new();
@@ -84,15 +122,17 @@ fn quarter_arc([from, first, second, to]: [Point; 4]) -> Option<Arc> {
     };
     Some(Arc::new(center, radii, start.y.atan2(start.x), sweep, 0.0))
 }
-pub(super) fn arc_points(arc: &Arc, phase: f64) -> Vec<Point> {
+
+pub(super) fn arc_points(arc: &Arc, phase: f64) -> ArcPoints {
     let end = arc.start_angle + arc.sweep_angle;
     let (low, high) = if arc.sweep_angle < 0.0 {
         (end, arc.start_angle)
     } else {
         (arc.start_angle, end)
     };
-    let base = (f64::midpoint(low, high) / FRAC_PI_2).floor() * FRAC_PI_2;
-    let from = Vec2::new(base.cos().round(), base.sin().round());
+    let quadrant = (f64::midpoint(low, high) / FRAC_PI_2).floor();
+    let base = quadrant * FRAC_PI_2;
+    let from = quadrant_axis(quadrant);
     let to = Vec2::new(-from.y, from.x);
     let quarter = Quarter {
         center: arc.center,
@@ -101,7 +141,7 @@ pub(super) fn arc_points(arc: &Arc, phase: f64) -> Vec<Point> {
         to,
     };
 
-    let mut points = Vec::new();
+    let mut points = ArcPoints::new();
     for quad in quarter.quads() {
         quad_lines(&mut points, quad, phase);
     }
@@ -110,6 +150,19 @@ pub(super) fn arc_points(arc: &Arc, phase: f64) -> Vec<Point> {
         points.reverse();
     }
     points
+}
+
+fn quadrant_axis(quadrant: f64) -> Vec2 {
+    let turn = quadrant.rem_euclid(4.0);
+    if turn < 1.0 {
+        Vec2::new(1.0, 0.0)
+    } else if turn < 2.0 {
+        Vec2::new(0.0, 1.0)
+    } else if turn < 3.0 {
+        Vec2::new(-1.0, 0.0)
+    } else {
+        Vec2::new(0.0, -1.0)
+    }
 }
 
 struct Quarter {
@@ -125,8 +178,11 @@ impl Quarter {
     }
 
     fn unit(&self, angle: f64) -> Vec2 {
-        let (sin, cos) = angle.sin_cos();
-        self.from * cos + self.to * sin
+        self.turned(Vec2::from_angle(angle))
+    }
+
+    fn turned(&self, turn: Vec2) -> Vec2 {
+        self.from * turn.x + self.to * turn.y
     }
 
     fn angle(&self, point: Point) -> f64 {
@@ -135,7 +191,7 @@ impl Quarter {
         unit.dot(self.to).atan2(unit.dot(self.from))
     }
 
-    fn quads(&self) -> Vec<[Point; 3]> {
+    fn quads(&self) -> impl Iterator<Item = [Point; 3]> {
         let factor = (FRAC_1_SQRT_2 - 1.0) / (4.0 * (1.0 + FRAC_1_SQRT_2));
         let bend = self.place(self.from + self.to) - self.center;
         let mut error = (bend * factor).hypot();
@@ -144,26 +200,17 @@ impl Quarter {
             error *= 0.25;
             splits += 1;
         }
-        let count = 1_u32 << splits;
-        let step = FRAC_PI_2 / f64::from(count);
-        let reach = (step / 2.0).tan();
-        (0..count)
-            .map(|index| {
-                let turn = step * f64::from(index);
-                let first = self.unit(turn);
-                let tangent = self.unit(turn + FRAC_PI_2);
-                let last = if index + 1 == count {
-                    self.to
-                } else {
-                    self.unit(turn + step)
-                };
-                [
-                    self.place(first),
-                    self.place(first + tangent * reach),
-                    self.place(last),
-                ]
-            })
-            .collect()
+        let split = &QUARTER_SPLITS[splits];
+        split.turns.iter().map(|turn| {
+            let first = self.turned(turn.first);
+            let tangent = self.turned(turn.tangent);
+            let last = turn.last.map_or(self.to, |last| self.turned(last));
+            [
+                self.place(first),
+                self.place(first + tangent * split.reach),
+                self.place(last),
+            ]
+        })
     }
 
     fn cut(&self, points: &[Point], angle: f64) -> Option<Point> {
@@ -186,13 +233,13 @@ impl Quarter {
         })
     }
 
-    fn trim(&self, points: Vec<Point>, low: f64, high: f64) -> Vec<Point> {
+    fn trim(&self, points: ArcPoints, low: f64, high: f64) -> ArcPoints {
         let starts_inside = low > ANGLE_SLACK;
         let ends_inside = high < FRAC_PI_2 - ANGLE_SLACK;
         if !starts_inside && !ends_inside {
             return points;
         }
-        let mut kept = Vec::with_capacity(points.len() + 2);
+        let mut kept = ArcPoints::with_capacity(points.len() + 2);
         if starts_inside && let Some(point) = self.cut(&points, low) {
             kept.push(point);
         }
@@ -221,14 +268,15 @@ impl Quarter {
     }
 }
 
-fn quad_lines(points: &mut Vec<Point>, [start, control, end]: [Point; 3], phase: f64) {
+fn quad_lines(points: &mut ArcPoints, [start, control, end]: [Point; 3], phase: f64) {
     let rises = start.y > end.y;
     let (top, bottom) = if rises { (end, start) } else { (start, end) };
     let steps = segment_count(top, control, bottom);
     let last_y = snap_y(bottom.y, phase);
     let mut previous = Point::new(top.x, snap_y(top.y, phase).min(last_y));
     let mut previous_y = top.y;
-    let mut run = vec![previous];
+    let run = points.len();
+    points.push(previous);
     for step in 1..=steps {
         let point = if step == steps {
             Point::new(bottom.x, last_y)
@@ -255,16 +303,19 @@ fn quad_lines(points: &mut Vec<Point>, [start, control, end]: [Point; 3], phase:
             }
         };
         previous = point;
-        run.push(point);
+        points.push(point);
     }
     if rises {
-        run.reverse();
+        points[run..].reverse();
     }
-    for point in run {
-        if points.last() != Some(&point) {
-            points.push(point);
+    let mut kept = run;
+    for index in run..points.len() {
+        if kept == 0 || points[kept - 1] != points[index] {
+            points[kept] = points[index];
+            kept += 1;
         }
     }
+    points.truncate(kept);
 }
 
 fn segment_count(start: Point, control: Point, end: Point) -> u32 {

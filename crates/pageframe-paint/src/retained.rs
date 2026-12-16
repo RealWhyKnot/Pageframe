@@ -15,7 +15,7 @@ pub(crate) const MAX_FULL_RECORD_EXTENT: f64 = 4096.0;
 pub(crate) const LOCAL_CLIP_MARGIN: f64 = 64.0;
 pub(crate) const SCROLL_BAND_MARGIN: f64 = 256.0;
 
-const MAX_CACHE_ENTRIES: usize = 64;
+const MAX_CACHE_ENTRIES: usize = 512;
 const MAX_CACHE_ESTIMATED_BYTES: usize = 16 << 20;
 const MAX_SAFE_TRANSLATION: f64 = 1.0e7;
 const IMAGE_PAINT_OVERHEAD_BYTES: usize = 128;
