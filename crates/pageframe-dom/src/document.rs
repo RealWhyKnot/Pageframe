@@ -357,6 +357,8 @@ pub struct BaseDocument {
     pub(crate) font_ctx: Arc<Mutex<parley::FontContext>>,
     pub(crate) font_metrics_cache: Arc<FontMetricsCache>,
     pub(crate) inserted_subtrees: Vec<NodeId>,
+    #[cfg(feature = "svg")]
+    pub(crate) inline_svgs: crate::svg_cache::InlineSvgCache,
     #[cfg(feature = "parallel-construct")]
     /// Thread-and-document-local copies to the font context
     pub(crate) thread_font_contexts: ThreadLocal<RefCell<Box<FontContext>>>,
@@ -695,6 +697,8 @@ impl BaseDocument {
             font_ctx: core.font_ctx,
             font_metrics_cache: core.font_metrics_cache,
             inserted_subtrees: Vec::new(),
+            #[cfg(feature = "svg")]
+            inline_svgs: crate::svg_cache::InlineSvgCache::default(),
             #[cfg(feature = "parallel-construct")]
             thread_font_contexts: ThreadLocal::new(),
             layout_ctx: parley::LayoutContext::new(),

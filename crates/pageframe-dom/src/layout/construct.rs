@@ -533,7 +533,7 @@ fn try_construct_special_element(doc: &mut BaseDocument, container_node_id: Node
         doc.iter_subtree_mut(container_node_id, |id: NodeId, doc: &mut BaseDocument| {
             doc.nodes[id].remove_damage(CONSTRUCT_BOX | CONSTRUCT_DESCENDENT | CONSTRUCT_FC);
         });
-        match crate::util::parse_svg_image(outer_html.as_bytes()) {
+        match doc.inline_svgs.parse(&outer_html) {
             Ok(svg) => {
                 if let Some(element) = doc.nodes[container_node_id].element_data_mut() {
                     element.special_data = SpecialElementData::Image(Box::new(

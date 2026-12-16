@@ -2,6 +2,8 @@ use std::cell::RefCell;
 
 use pageframe_traits::node_id::NodeId;
 use selectors::SelectorList;
+use selectors::matching::QuirksMode;
+use selectors::parser::{Component, Selector};
 use smallvec::SmallVec;
 use style::dom::{TDocument, TNode};
 use style::dom_apis::{
@@ -66,6 +68,27 @@ impl SelectorCache {
     fn len(&self) -> usize {
         self.entries.len()
     }
+}
+
+fn required_id(selector: &Selector<SelectorImpl>) -> Option<&str> {
+    let is_plain = selector.iter_raw_match_order().all(|component| {
+        matches!(
+            component,
+            Component::ID(_)
+                | Component::Class(_)
+                | Component::LocalName(_)
+                | Component::Combinator(_)
+                | Component::AttributeInNoNamespaceExists { .. }
+                | Component::AttributeInNoNamespace { .. }
+        )
+    });
+    if !is_plain {
+        return None;
+    }
+    selector.iter().find_map(|component| match component {
+        Component::ID(id) => Some(&***id),
+        _ => None,
+    })
 }
 
 thread_local! {
@@ -164,6 +187,9 @@ impl BaseDocument {
         scope: NodeId,
         selector_list: &SelectorList<SelectorImpl>,
     ) -> Option<NodeId> {
+        if let Some(matches) = self.query_by_id(scope, selector_list) {
+            return matches.first().copied();
+        }
         let root_node = &self.nodes[scope];
         let mut result = None;
         query_selector::<&Node, QueryFirst>(
@@ -225,6 +251,9 @@ impl BaseDocument {
         scope: NodeId,
         selector_list: &SelectorList<SelectorImpl>,
     ) -> SmallVec<[NodeId; 32]> {
+        if let Some(matches) = self.query_by_id(scope, selector_list) {
+            return matches;
+        }
         let root_node = &self.nodes[scope];
         let mut results = SmallVec::new();
         query_selector::<&Node, QueryAll>(
@@ -235,6 +264,35 @@ impl BaseDocument {
         );
 
         results.iter().map(|node| node.id).collect()
+    }
+
+    fn query_by_id(
+        &self,
+        scope: NodeId,
+        selector_list: &SelectorList<SelectorImpl>,
+    ) -> Option<SmallVec<[NodeId; 32]>> {
+        if self.quirks_mode() == QuirksMode::Quirks || !self.nodes[scope].flags.is_in_document() {
+            return None;
+        }
+        let mut matches = SmallVec::new();
+        for selector in selector_list.slice() {
+            let id = required_id(selector)?;
+            for &node_id in self.nodes_to_id.get(id).into_iter().flatten() {
+                if !matches.contains(&node_id)
+                    && self.is_below(scope, node_id)
+                    && self.nodes[node_id].matches_selector_raw(selector_list)
+                {
+                    matches.push(node_id);
+                }
+            }
+        }
+        matches.sort_by(|&first, &second| self.compare_document_order(first, second));
+        Some(matches)
+    }
+
+    fn is_below(&self, scope: NodeId, node_id: NodeId) -> bool {
+        std::iter::successors(self.nodes[node_id].parent, |&id| self.nodes[id].parent)
+            .any(|ancestor| ancestor == scope)
     }
 
     fn may_use_invalidation_for(&self, scope: NodeId) -> MayUseInvalidation {

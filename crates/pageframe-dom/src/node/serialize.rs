@@ -20,6 +20,7 @@ struct SerializeOpts {
     resolve_current_color: bool,
     /// Declare the `xlink` prefix on the root element so that the output is well-formed XML
     declare_xlink_ns: bool,
+    svg_fonts: bool,
 }
 
 impl SerializeOpts {
@@ -28,6 +29,7 @@ impl SerializeOpts {
             style,
             resolve_current_color: false,
             declare_xlink_ns: false,
+            svg_fonts: false,
         }
     }
 }
@@ -131,9 +133,21 @@ impl Node {
             style: OutputStyle::Normal,
             resolve_current_color: true,
             declare_xlink_ns: true,
+            svg_fonts: self.contains_svg_text(),
         };
         self.write_outer_html_in_style(&mut output, opts, 0);
         output
+    }
+
+    #[cfg(feature = "svg")]
+    fn contains_svg_text(&self) -> bool {
+        self.children.iter().any(|&child_id| {
+            let child = &self.tree()[child_id];
+            child
+                .element_data()
+                .is_some_and(|element| &*element.name.local == "text")
+                || child.contains_svg_text()
+        })
     }
 
     fn write_outer_html_in_style(&self, writer: &mut String, opts: SerializeOpts, nesting: usize) {
@@ -185,12 +199,8 @@ impl Node {
         }
     }
 
-    fn resolve_svg_paint(
-        &self,
-        data: &super::ElementData,
-        resolve_current_color: bool,
-    ) -> Option<String> {
-        (resolve_current_color && data.name.ns == ns!(svg))
+    fn resolve_svg_paint(&self, data: &super::ElementData, opts: SerializeOpts) -> Option<String> {
+        (opts.resolve_current_color && data.name.ns == ns!(svg))
             .then(|| self.primary_styles())
             .flatten()
             .map(|style| {
@@ -207,6 +217,7 @@ impl Node {
                 svg_paint_css(
                     &style,
                     parent_style.as_ref().map(|style| &***style),
+                    opts.svg_fonts,
                     |name| is_declared_on_element(&style, &guard, name),
                 )
             })
@@ -248,7 +259,7 @@ impl Node {
             writer.push('"');
         }
 
-        let svg_paint = self.resolve_svg_paint(data, opts.resolve_current_color);
+        let svg_paint = self.resolve_svg_paint(data, opts);
 
         for attr in data.attrs() {
             if svg_paint.is_some() && attr.name.ns == ns!() && &*attr.name.local == "style" {
@@ -336,11 +347,12 @@ fn is_declared_on_element(
 fn svg_paint_css(
     style: &style::properties::ComputedValues,
     parent_style: Option<&style::properties::ComputedValues>,
+    with_fonts: bool,
     is_set_on_element: impl Fn(&str) -> bool,
 ) -> String {
     let mut css = String::new();
-    let parent_values = parent_style.map(svg_paint_values);
-    for (index, (name, value)) in svg_paint_values(style).into_iter().enumerate() {
+    let parent_values = parent_style.map(|style| svg_paint_values(style, with_fonts));
+    for (index, (name, value)) in svg_paint_values(style, with_fonts).into_iter().enumerate() {
         let Some(value) = value else {
             continue;
         };
@@ -360,6 +372,7 @@ fn svg_paint_css(
 
 fn svg_paint_values(
     style: &style::properties::ComputedValues,
+    with_fonts: bool,
 ) -> [(&'static str, Option<String>); 15] {
     use style::values::computed::url::ComputedUrl;
     use style::values::generics::svg::{SVGPaintFallback, SVGPaintKind};
@@ -402,13 +415,19 @@ fn svg_paint_values(
     let svg = style.get_inherited_svg();
     let font = style.get_font();
     [
-        ("font-family", Some(svg_font_family(&font.font_family))),
+        (
+            "font-family",
+            with_fonts.then(|| svg_font_family(&font.font_family)),
+        ),
         ("font-size", Some(font.font_size.to_css_string())),
         (
             "font-style",
-            Some(svg_font_style(font.font_style).to_owned()),
+            with_fonts.then(|| svg_font_style(font.font_style).to_owned()),
         ),
-        ("font-weight", Some(svg_font_weight(font.font_weight))),
+        (
+            "font-weight",
+            with_fonts.then(|| svg_font_weight(font.font_weight)),
+        ),
         ("fill", paint(&svg.fill)),
         ("stroke", paint(&svg.stroke)),
         ("fill-opacity", Some(svg.fill_opacity.to_css_string())),

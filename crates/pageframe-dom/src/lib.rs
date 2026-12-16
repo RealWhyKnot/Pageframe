@@ -89,6 +89,8 @@ mod stylo_device;
 mod stylo_to_cursor_icon;
 mod stylo_to_kurbo;
 mod stylo_to_parley;
+#[cfg(feature = "svg")]
+mod svg_cache;
 mod svg_clip;
 mod svg_invalidation;
 mod tooltip;
