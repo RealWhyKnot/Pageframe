@@ -49,6 +49,8 @@ fn f64_to_f32(value: f64) -> f32 {
 }
 
 const FRAME_RETRY: Duration = Duration::from_millis(16);
+#[cfg(feature = "vello")]
+const GPU_BUSY_RETRY: Duration = Duration::from_millis(2);
 const RENDERER_RETRY: Duration = Duration::from_millis(250);
 
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -494,7 +496,7 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
                     paint_scene(scene, doc, scale, width, height, insets.left, insets.top);
                 }) {
                     FrameStatus::Presented => FrameOutcome::Presented,
-                    FrameStatus::Retry => FrameOutcome::Retry(FRAME_RETRY),
+                    FrameStatus::Retry => FrameOutcome::Retry(GPU_BUSY_RETRY),
                     FrameStatus::Occluded => FrameOutcome::Retry(Duration::from_millis(100)),
                     FrameStatus::DeviceLost => FrameOutcome::DeviceLost,
                 };
