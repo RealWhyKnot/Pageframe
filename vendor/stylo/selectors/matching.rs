@@ -352,6 +352,34 @@ pub fn early_reject_by_local_name<E: Element>(
     false
 }
 
+/// Returns true if this compound requires an attribute value the given element
+/// doesn't have.
+pub fn early_reject_by_attribute_value<E: Element>(
+    selector: &Selector<E::Impl>,
+    from_offset: usize,
+    element: E,
+) -> bool {
+    selector
+        .iter_from(from_offset)
+        .any(|component| match *component {
+            Component::AttributeInNoNamespace {
+                ref local_name,
+                ref value,
+                operator,
+                case_sensitivity,
+            } => !element.attr_matches(
+                &NamespaceConstraint::Specific(&crate::parser::namespace_empty_string::<E::Impl>()),
+                local_name,
+                &AttrSelectorOperation::WithValue {
+                    operator,
+                    case_sensitivity: to_unconditional_case_sensitivity(case_sensitivity, element),
+                    value,
+                },
+            ),
+            _ => false,
+        })
+}
+
 /// Matches a compound selector belonging to `selector`, starting at offset
 /// `from_offset`, matching left to right.
 ///

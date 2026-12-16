@@ -356,6 +356,7 @@ pub struct BaseDocument {
     /// A Parley font context
     pub(crate) font_ctx: Arc<Mutex<parley::FontContext>>,
     pub(crate) font_metrics_cache: Arc<FontMetricsCache>,
+    pub(crate) inserted_subtrees: Vec<NodeId>,
     #[cfg(feature = "parallel-construct")]
     /// Thread-and-document-local copies to the font context
     pub(crate) thread_font_contexts: ThreadLocal<RefCell<Box<FontContext>>>,
@@ -693,6 +694,7 @@ impl BaseDocument {
             constructed_sheets: crate::constructed_sheets::ConstructedSheets::default(),
             font_ctx: core.font_ctx,
             font_metrics_cache: core.font_metrics_cache,
+            inserted_subtrees: Vec::new(),
             #[cfg(feature = "parallel-construct")]
             thread_font_contexts: ThreadLocal::new(),
             layout_ctx: parley::LayoutContext::new(),

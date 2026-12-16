@@ -127,6 +127,7 @@ impl BaseDocument {
             || self.web_animations_need_restyle()
             || self.stylist.stylesheets_have_changed()
             || !self.snapshots.is_empty()
+            || !self.inserted_subtrees.is_empty()
             || !self.deferred_construction_nodes.is_empty()
             || !self.pending_style_image_nodes.is_empty()
             || !self.pending_placeholder_hosts.is_empty()

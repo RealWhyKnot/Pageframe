@@ -1591,10 +1591,7 @@ impl DocumentMutator<'_> {
                 self.process_removed_subtree(child_id);
             }
             if !bulk && new_parent_is_in_document {
-                self.doc.invalidate_relative_selectors_for_mutation(
-                    child_id,
-                    DomMutationOperation::Insert,
-                );
+                self.doc.inserted_subtrees.push(child_id);
             }
         }
 

@@ -29,7 +29,7 @@ use selectors::OpaqueElement;
 use selectors::matching::{
     ElementSelectorFlags, MatchingContext, MatchingForInvalidation, MatchingMode,
     NeedsSelectorFlags, QuirksMode, SelectorCaches, VisitedHandlingMode,
-    early_reject_by_local_name, matches_selector,
+    early_reject_by_attribute_value, early_reject_by_local_name, matches_selector,
 };
 use selectors::parser::SelectorKey;
 use smallvec::{SmallVec, smallvec};
@@ -502,6 +502,18 @@ where
                     dependency.selector_offset,
                     element,
                 ) {
+                    return;
+                }
+                // A mutation doesn't change the element's attributes, so a value that doesn't
+                // match now can't have affected `:has()`. A pending snapshot means it might have.
+                if self.optimization_context.is_some()
+                    && !element.has_snapshot()
+                    && early_reject_by_attribute_value(
+                        &dependency.selector,
+                        dependency.selector_offset,
+                        element,
+                    )
+                {
                     return;
                 }
                 self.insert_invalidation(element, dependency, host);

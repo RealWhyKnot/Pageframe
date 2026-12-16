@@ -2,6 +2,7 @@ use crate::document::BaseDocument;
 use crate::stylo::PageframeNode;
 use markup5ever::local_name;
 use pageframe_traits::node_id::NodeId;
+use selectors::Element as _;
 use selectors::matching::ElementSelectorFlags;
 use style::dom::TElement;
 use style::invalidation::element::element_wrapper::{ElementSnapshot, ElementWrapper, Snapshots};
@@ -18,6 +19,21 @@ use style_dom::ElementState;
 
 fn mark_invalidated(element: PageframeNode<'_>, _result: &InvalidationResult) {
     element.mark_ancestors_dirty();
+}
+
+fn inherited_search_path(element: PageframeNode<'_>) -> ElementSelectorFlags {
+    let from = |source: Option<PageframeNode<'_>>, direction| {
+        source.map_or(ElementSelectorFlags::empty(), |source| {
+            source.relative_selector_search_direction() & direction
+        })
+    };
+    from(
+        element.parent_element(),
+        ElementSelectorFlags::RELATIVE_SELECTOR_SEARCH_DIRECTION_ANCESTOR,
+    ) | from(
+        element.prev_sibling_element(),
+        ElementSelectorFlags::RELATIVE_SELECTOR_SEARCH_DIRECTION_SIBLING,
+    )
 }
 
 struct ChangedNames {
@@ -129,6 +145,12 @@ impl BaseDocument {
         }
     }
 
+    pub(crate) fn invalidate_relative_selectors_for_insertions(&self, subtrees: &[NodeId]) {
+        for &node_id in subtrees {
+            self.invalidate_relative_selectors_for_mutation(node_id, DomMutationOperation::Insert);
+        }
+    }
+
     pub(crate) fn invalidate_relative_selectors_for_mutation(
         &self,
         node_id: NodeId,
@@ -147,6 +169,16 @@ impl BaseDocument {
             return;
         }
         let element: PageframeNode<'_> = node;
+        let search_path = match operation {
+            DomMutationOperation::Insert => {
+                let inherited = inherited_search_path(element);
+                if inherited.is_empty() {
+                    return;
+                }
+                inherited
+            }
+            _ => ElementSelectorFlags::empty(),
+        };
         let invalidator = RelativeSelectorInvalidator {
             element,
             quirks_mode: self.stylist.quirks_mode(),
@@ -157,7 +189,7 @@ impl BaseDocument {
         invalidator.invalidate_relative_selectors_for_dom_mutation(
             true,
             &self.stylist,
-            ElementSelectorFlags::empty(),
+            search_path,
             operation,
         );
     }

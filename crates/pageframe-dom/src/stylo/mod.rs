@@ -208,6 +208,8 @@ impl crate::document::BaseDocument {
         // Mark actively animating nodes as dirty
         self.advance_animations_before_restyle(now);
 
+        let inserted_subtrees = std::mem::take(&mut self.inserted_subtrees);
+
         let (traversed, nodes_needing_style_image_flush, placeholder_hosts, container_nodes) = {
             let guard = self.guard.read();
             let guards = StylesheetGuards {
@@ -220,6 +222,7 @@ impl crate::document::BaseDocument {
                 .flush(&guards)
                 .process_style(root, Some(&self.snapshots));
             self.invalidate_relative_selectors_for_snapshots();
+            self.invalidate_relative_selectors_for_insertions(&inserted_subtrees);
 
             // Build the style context used by the style traversal
             let context = SharedStyleContext {
