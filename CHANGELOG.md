@@ -4,7 +4,20 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 
 ## Unreleased
 
-_No notable changes yet._
+### Added
+
+- Let apps thread style calculation (9de53ab)
+
+### Changed
+
+- **shell:** Retry busy frames sooner (bc54457)
+- **render:** Speed up rounded corners (a7402db)
+- **dom:** Reuse parsed icons and id lookups (8897cf0)
+
+### Fixed
+
+- **dom:** Recheck :has() after inserts (5d7e988)
+- **render:** Clip every layer on busy pages (ab5f085)
 
 ---
 
