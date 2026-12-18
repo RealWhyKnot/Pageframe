@@ -48,6 +48,11 @@ pub(crate) const ALL_DAMAGE: RestyleDamage =
 pub(crate) const GENERATED_TEXT: RestyleDamage =
     RestyleDamage::from_bits_retain(0b_0000_0001_0000_0000);
 
+pub(crate) const STYLE_RELAYOUT: RestyleDamage =
+    RestyleDamage::from_bits_retain(0b_0000_0010_0000_0000);
+
+const CHILD_LIST_DAMAGE: RestyleDamage = ALL_DAMAGE.difference(CONSTRUCT_BOX);
+
 impl BaseDocument {
     fn relayout_viewport_body(&mut self, root_id: NodeId) {
         let root = &self.nodes[root_id];
@@ -68,8 +73,22 @@ impl BaseDocument {
             .try_stylo_element_data_mut()
             .and_then(crate::node::StyloData::get_mut)
         {
-            data.damage.insert(RestyleDamage::RELAYOUT);
+            data.damage.insert(RestyleDamage::RELAYOUT | STYLE_RELAYOUT);
         }
+    }
+
+    pub(crate) fn insert_child_list_damage(&mut self, parent_id: NodeId) {
+        let parent = &self.nodes[parent_id];
+        let below_root_element = parent
+            .parent
+            .is_some_and(|id| self.nodes[id].parent.is_some());
+        let settles_in_parent =
+            below_root_element && parent.flags.is_in_document() && is_construction_boundary(parent);
+        self.nodes[parent_id].insert_damage(if settles_in_parent {
+            CHILD_LIST_DAMAGE
+        } else {
+            ALL_DAMAGE
+        });
     }
 
     /// Union `RestyleDamage` up the tree and clear the layout caches of every
@@ -162,7 +181,7 @@ impl BaseDocument {
         }
 
         let mut damage_for_parent = damage;
-        damage_for_parent.remove(CONSTRUCT_BOX | CONSTRUCT_FC);
+        damage_for_parent.remove(CONSTRUCT_BOX | CONSTRUCT_FC | STYLE_RELAYOUT);
         if damage.intersects(CONSTRUCT_BOX | CONSTRUCT_FC) {
             damage_for_parent.insert(CONSTRUCT_DESCENDENT);
             if own_constructs_box || !is_construction_boundary(&self.nodes[node_id]) {
@@ -170,7 +189,7 @@ impl BaseDocument {
             }
         }
         if damage.intersects(ONLY_RELAYOUT | CONSTRUCT_BOX | CONSTRUCT_FC)
-            && !own_damage.contains(ONLY_RELAYOUT)
+            && !own_damage.contains(STYLE_RELAYOUT)
             && !damage_for_parent.intersects(CONSTRUCT_BOX | CONSTRUCT_FC)
             && self.keep_relayout_boundary(node_id)
         {
@@ -409,9 +428,9 @@ pub(crate) fn compute_layout_damage(old: &ComputedValues, new: &ComputedValues) 
         || (!std::ptr::eq(old_counters, new_counters) && old_counters != new_counters)
         || old.get_list().quotes != new.get_list().quotes;
     if generated_text_changed {
-        box_and_layout_damage(old, new) | GENERATED_TEXT
+        box_and_layout_damage(old, new) | STYLE_RELAYOUT | GENERATED_TEXT
     } else {
-        box_and_layout_damage(old, new)
+        box_and_layout_damage(old, new) | STYLE_RELAYOUT
     }
 }
 
@@ -577,7 +596,7 @@ impl BaseDocument {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 input.refresh_layout(&mut font_ctx, layout_ctx);
-                node.insert_damage(ONLY_RELAYOUT);
+                node.insert_damage(ONLY_RELAYOUT | STYLE_RELAYOUT);
             }
         }
 

@@ -2,7 +2,7 @@ use crate::NodeTree;
 use crate::events::{DragMode, handle_dom_event};
 use crate::font_metrics_cache::FontMetricsCache;
 use crate::layout::construct::ConstructionTask;
-use crate::layout::damage::{ALL_DAMAGE, ONLY_RELAYOUT};
+use crate::layout::damage::{ALL_DAMAGE, ONLY_RELAYOUT, STYLE_RELAYOUT};
 use crate::mutator::ViewportMut;
 use crate::net::{
     LocalFileGate, Resource, ResourceHandler, ResourceLoadResponse, StylesheetHandler,
@@ -2731,7 +2731,9 @@ impl BaseDocument {
             self.invalidate_inline_contexts();
             for (_, node) in self.nodes.iter_mut() {
                 node.insert_damage(
-                    style::selector_parser::RestyleDamage::RECALCULATE_OVERFLOW | ONLY_RELAYOUT,
+                    style::selector_parser::RestyleDamage::RECALCULATE_OVERFLOW
+                        | ONLY_RELAYOUT
+                        | STYLE_RELAYOUT,
                 );
             }
         }

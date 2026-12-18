@@ -449,7 +449,7 @@ impl DocumentMutator<'_> {
                 node.insert_damage(ALL_DAMAGE);
                 node.mark_ancestors_dirty();
                 if let Some(parent_id) = parent_id {
-                    self.doc.nodes[parent_id].insert_damage(ALL_DAMAGE);
+                    self.doc.insert_child_list_damage(parent_id);
                 }
             }
             if node_is_in_document {
@@ -498,7 +498,7 @@ impl DocumentMutator<'_> {
                     self.mark_bulk_parse_dirty();
                 } else {
                     if let Some(parent_id) = parent_id {
-                        self.doc.nodes[parent_id].insert_damage(ALL_DAMAGE);
+                        self.doc.insert_child_list_damage(parent_id);
                     }
                     if node_is_in_document {
                         self.restyle_auto_direction_ancestors(parent_id);
@@ -1109,10 +1109,10 @@ impl DocumentMutator<'_> {
             if node_is_in_document && self.doc.nodes[node_id].is_element() {
                 self.doc.generated_content_dirty = true;
             }
-            let parent = &mut self.doc.nodes[parent_id];
             if !bulk {
-                parent.insert_damage(ALL_DAMAGE);
+                self.doc.insert_child_list_damage(parent_id);
             }
+            let parent = &mut self.doc.nodes[parent_id];
             let index = index.unwrap_or(0);
             if parent.children.get(index) == Some(&node_id) {
                 parent.children.remove(index);
@@ -1176,10 +1176,10 @@ impl DocumentMutator<'_> {
             {
                 self.disabled_roots.push(parent_id);
             }
-            let parent = &mut self.doc.nodes[parent_id];
             if !bulk {
-                parent.insert_damage(ALL_DAMAGE);
+                self.doc.insert_child_list_damage(parent_id);
             }
+            let parent = &mut self.doc.nodes[parent_id];
             let parent_is_in_doc = parent.flags.is_in_document();
             let cached_index = node
                 .as_ref()
@@ -1231,7 +1231,7 @@ impl DocumentMutator<'_> {
         let parent_is_in_doc = parent.flags.is_in_document();
         let children = mem::take(&mut parent.children);
         if !bulk && !children.is_empty() {
-            parent.insert_damage(ALL_DAMAGE);
+            self.doc.insert_child_list_damage(node_id);
         }
         self.mutations_occurred |= parent_is_in_doc && !children.is_empty();
 
@@ -1527,10 +1527,10 @@ impl DocumentMutator<'_> {
             child.sibling_index.store(u32::MAX, Ordering::Relaxed);
             self.queue_disabled_refresh(child_id, old_parent_id);
 
-            let old_parent = &mut self.doc.nodes[old_parent_id];
             if !bulk {
-                old_parent.insert_damage(ALL_DAMAGE);
+                self.doc.insert_child_list_damage(old_parent_id);
             }
+            let old_parent = &mut self.doc.nodes[old_parent_id];
             let index = index.unwrap_or(0);
             if old_parent.children.get(index) == Some(&child_id) {
                 old_parent.children.remove(index);
@@ -1574,10 +1574,10 @@ impl DocumentMutator<'_> {
 
         let focus_within_old_chain = self.detach_children_before_insert(child_ids, bulk);
 
-        let new_parent = &mut self.doc.nodes[parent_id];
         if !bulk {
-            new_parent.insert_damage(ALL_DAMAGE);
+            self.doc.insert_child_list_damage(parent_id);
         }
+        let new_parent = &mut self.doc.nodes[parent_id];
         let index = insert_children_fn(new_parent, child_ids);
         self.doc.nodes.sync_sibling_indices(parent_id, index);
 
