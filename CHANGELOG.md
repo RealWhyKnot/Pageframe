@@ -21,6 +21,9 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **dom:** Reuse parsed icons and id lookups (8897cf0)
 - **dom:** Keep row layouts on reflow (e7742f0)
 - **dom:** Skip counter recount on plain restyles (91ebba5)
+- **dom:** Skip counter recount on text edits (5855a24)
+- **dom:** Keep cached sizes across sizing modes (c4b7718)
+- **dom:** Skip rounding for settled boxes (4ac4c19)
 
 ### Fixed
 
