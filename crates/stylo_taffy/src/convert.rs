@@ -189,7 +189,7 @@ pub fn margin(val: &stylo::MarginVal) -> taffy::LengthPercentageAuto {
 
 #[must_use]
 pub fn layout_unit_px(px: f32, scale: f32) -> f32 {
-    if !px.is_finite() || !scale.is_finite() || scale <= 0.0 {
+    if px == 0.0 || !px.is_finite() || !scale.is_finite() || scale <= 0.0 {
         return px;
     }
     let steps = scale * 64.0;

@@ -187,8 +187,12 @@ fn content_box_shrink(style: &ComputedValues, scale: f32) -> taffy::Size<f32> {
     }
 }
 
+fn is_length(raw: CompactLength) -> bool {
+    raw.tag() == CompactLength::LENGTH_TAG
+}
+
 fn shrink<T>(value: T, raw: CompactLength, by: f32, length: fn(f32) -> T) -> T {
-    if by <= 0.0 || raw.tag() != CompactLength::LENGTH_TAG {
+    if by <= 0.0 || !is_length(raw) {
         return value;
     }
     length((raw.value() - by).max(0.0))
@@ -199,6 +203,9 @@ pub fn shrink_size(
     style: &ComputedValues,
     scale: f32,
 ) -> taffy::Size<taffy::Dimension> {
+    if !is_length(size.width.into_raw()) && !is_length(size.height.into_raw()) {
+        return size;
+    }
     let by = content_box_shrink(style, scale);
     taffy::Size {
         width: shrink(
@@ -221,6 +228,9 @@ pub fn shrink_bounds(
     style: &ComputedValues,
     scale: f32,
 ) -> taffy::Size<taffy::LengthPercentageAuto> {
+    if !is_length(size.width.into_raw()) && !is_length(size.height.into_raw()) {
+        return size;
+    }
     let by = content_box_shrink(style, scale);
     taffy::Size {
         width: shrink(
