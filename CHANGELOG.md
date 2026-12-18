@@ -20,6 +20,7 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **render:** Speed up rounded corners (a7402db)
 - **dom:** Reuse parsed icons and id lookups (8897cf0)
 - **dom:** Keep row layouts on reflow (e7742f0)
+- **dom:** Skip counter recount on plain restyles (91ebba5)
 
 ### Fixed
 
@@ -27,6 +28,7 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **render:** Clip every layer on busy pages (ab5f085)
 - **deps:** Restore the Linux build (297d047)
 - **dom:** Draw checkbox and radio pseudos (12a0200)
+- Survive deeply nested pages (ac0bf02)
 
 ---
 
