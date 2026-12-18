@@ -1479,8 +1479,12 @@ mod tests {
     fn svg_tile_cache_reuses_blob_and_invalidates_on_size_change() {
         let svg_bytes =
             br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>"#;
-        let svg =
-            SvgImageData::from_data(svg_bytes, &usvg::Options::default()).expect("valid test svg");
+        let svg = SvgImageData::from_data(
+            svg_bytes,
+            &usvg::Options::default(),
+            &usvg::Resolvers::default(),
+        )
+        .expect("valid test svg");
         let first = svg_tile_image(&svg, Size::new(16.0, 16.0)).expect("valid svg tile");
         let second = svg_tile_image(&svg, Size::new(16.0, 16.0)).expect("cached svg tile");
         assert_eq!(first.data.id(), second.data.id());

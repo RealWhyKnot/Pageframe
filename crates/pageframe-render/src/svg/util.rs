@@ -4,7 +4,7 @@
 use crate::{Paint, PaintScene};
 use kurbo::{Affine, BezPath, Point, Rect, Stroke};
 use peniko::color::{self, DynamicColor};
-use peniko::{Blob, Color, Fill, ImageBrush, ImageData, Mix};
+use peniko::{BlendMode, Blob, Color, Compose, Fill, ImageBrush, ImageData, Mix};
 
 pub(super) fn to_affine(ts: &usvg::Transform) -> Affine {
     let usvg::Transform {
@@ -40,8 +40,8 @@ pub(super) fn to_stroke(stroke: &usvg::Stroke) -> Stroke {
     conv_stroke
 }
 
-pub(super) fn to_mix(blend_mode: usvg::BlendMode) -> Mix {
-    match blend_mode {
+pub(super) fn to_blend(blend_mode: usvg::BlendMode) -> BlendMode {
+    let mix = match blend_mode {
         usvg::BlendMode::Normal => Mix::Normal,
         usvg::BlendMode::Multiply => Mix::Multiply,
         usvg::BlendMode::Screen => Mix::Screen,
@@ -58,7 +58,11 @@ pub(super) fn to_mix(blend_mode: usvg::BlendMode) -> Mix {
         usvg::BlendMode::Saturation => Mix::Saturation,
         usvg::BlendMode::Color => Mix::Color,
         usvg::BlendMode::Luminosity => Mix::Luminosity,
-    }
+        usvg::BlendMode::PlusLighter => {
+            return BlendMode::new(Mix::Normal, Compose::PlusLighter);
+        }
+    };
+    BlendMode::new(mix, Compose::SrcOver)
 }
 
 pub(super) fn to_bez_path(path: &usvg::Path) -> BezPath {
@@ -229,7 +233,9 @@ fn to_extend(spread_method: usvg::SpreadMethod) -> peniko::Extend {
 }
 
 pub(super) fn default_error_handler<Scene: PaintScene>(scene: &mut Scene, node: &usvg::Node) {
-    let bb = node.bounding_box();
+    let Some(bb) = node.bounding_box() else {
+        return;
+    };
     let rect = Rect {
         x0: f64::from(bb.left()),
         y0: f64::from(bb.top()),

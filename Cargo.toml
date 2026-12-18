@@ -77,7 +77,7 @@ taffy = { git = "https://github.com/DioxusLabs/taffy", rev = "4aca4f4933aa9cb7a3
     "detailed_layout_info",
 ] }
 parley = { version = "0.12", path = "./vendor/parley", default-features = false, features = ["std"] }
-skrifa = { version = "0.48", default-features = false, features = [
+skrifa = { version = "0.50", default-features = false, features = [
     "std",
 ] } # Should match parley and vello versions
 
@@ -86,12 +86,12 @@ color = "0.3"
 linebender_resource_handle = "0.1"
 peniko = "0.6.0"
 kurbo = "0.13.1"
-usvg = "0.48.1"
+usvg = "0.51.0"
 svgtypes = "0.16.1" # Should match usvg's version
 
 # Windowing & Input
 raw-window-handle = "0.6.0"
-winit = { version = "=0.31.0-beta.4" }
+winit = { version = "=0.31.0-beta.5" }
 accesskit = "0.25"
 rfd = { version = "0.17.1", default-features = false }
 keyboard-types = "0.8"

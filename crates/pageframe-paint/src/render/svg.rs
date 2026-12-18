@@ -17,18 +17,21 @@ impl<'a> Viewport<'a> {
     pub(super) fn new(image: &'a SvgImageData, width: f32, height: f32, clip: bool) -> Self {
         let transform = svg_viewport_affine(image, width, height);
         let rect = Rect::new(0., 0., f64::from(width), f64::from(height));
-        let bounds = image.tree.root().abs_layer_bounding_box();
-        let ink = Rect::new(
-            f64::from(bounds.left()),
-            f64::from(bounds.top()),
-            f64::from(bounds.right()),
-            f64::from(bounds.bottom()),
-        );
+        let ink = image.tree.root().abs_layer_bounding_box().map(|bounds| {
+            Rect::new(
+                f64::from(bounds.left()),
+                f64::from(bounds.top()),
+                f64::from(bounds.right()),
+                f64::from(bounds.bottom()),
+            )
+        });
+        let overflows =
+            ink.is_some_and(|ink| !rect_contains_rect(rect, transform.transform_rect_bbox(ink)));
         Self {
             image,
             transform,
             rect,
-            clip: clip && !rect_contains_rect(rect, transform.transform_rect_bbox(ink)),
+            clip: clip && overflows,
         }
     }
 

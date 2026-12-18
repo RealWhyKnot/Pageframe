@@ -44,9 +44,9 @@ pub fn decode_font_bytes(bytes: &[u8]) -> Cow<'_, [u8]> {
 
 use parley::fontique::GenericFamily;
 #[cfg(feature = "svg")]
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 #[cfg(feature = "svg")]
-use usvg::fontdb;
+use usvg::{FontdbResolver, fontdb};
 
 pub(crate) fn generic_family_name(generic: GenericFamily) -> Option<&'static str> {
     crate::document::shared_generic_family_names()
@@ -56,29 +56,10 @@ pub(crate) fn generic_family_name(generic: GenericFamily) -> Option<&'static str
 }
 
 #[cfg(feature = "svg")]
-static EMPTY_FONT_DB: LazyLock<Arc<fontdb::Database>> =
-    LazyLock::new(|| Arc::new(fontdb::Database::new()));
+static SVG_FONTS: LazyLock<FontdbResolver> = LazyLock::new(|| FontdbResolver::new(load_svg_fonts));
 
 #[cfg(feature = "svg")]
-fn contains_ascii_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack
-        .windows(needle.len())
-        .any(|window| window.eq_ignore_ascii_case(needle))
-}
-
-#[cfg(feature = "svg")]
-fn svg_may_contain_text(source: &[u8]) -> bool {
-    source.starts_with(&[0x1f, 0x8b])
-        || source.starts_with(&[0xff, 0xfe])
-        || source.starts_with(&[0xfe, 0xff])
-        || contains_ascii_ignore_case(source, b"<text")
-        || contains_ascii_ignore_case(source, b":text")
-        || contains_ascii_ignore_case(source, b"textpath")
-        || contains_ascii_ignore_case(source, b"data:image/svg")
-}
-
-#[cfg(feature = "svg")]
-pub(crate) static FONT_DB: LazyLock<Arc<fontdb::Database>> = LazyLock::new(|| {
+fn load_svg_fonts() -> fontdb::Database {
     type SetFamily = fn(&mut fontdb::Database, String);
 
     let mut db = fontdb::Database::new();
@@ -101,8 +82,8 @@ pub(crate) static FONT_DB: LazyLock<Arc<fontdb::Database>> = LazyLock::new(|| {
             set_family(&mut db, name.to_owned());
         }
     }
-    Arc::new(db)
-});
+    db
+}
 
 /// Which kind of CSS image layer list (`background-image`, `mask-image` or
 /// `border-image-source`) to flush from style to dedicated storage on the node.
@@ -222,16 +203,11 @@ fn write_tree(out: &mut impl std::io::Write, indent: usize, node: &Node) {
 /// Parse an SVG image.
 #[cfg(feature = "svg")]
 pub(crate) fn parse_svg_image(source: &[u8]) -> Result<crate::node::SvgImageData, usvg::Error> {
-    let fontdb = if svg_may_contain_text(source) {
-        Arc::clone(&*FONT_DB)
-    } else {
-        Arc::clone(&*EMPTY_FONT_DB)
-    };
-    let options = usvg::Options {
-        fontdb,
+    let resolvers = usvg::Resolvers {
+        font: &*SVG_FONTS,
         ..Default::default()
     };
-    crate::node::SvgImageData::from_data(source, &options)
+    crate::node::SvgImageData::from_data(source, &usvg::Options::default(), &resolvers)
 }
 
 pub trait ToColorColor {
@@ -313,28 +289,33 @@ mod svg_tests {
     }
 
     #[test]
-    fn svg_text_detection_skips_plain_vector_icons() {
-        assert!(!super::svg_may_contain_text(
-            br#"<svg viewBox="0 0 24 24"><path d="M0 0h24v24H0z"/></svg>"#
-        ));
-        assert!(super::svg_may_contain_text(
-            br#"<svg><text x="0" y="10">hi</text></svg>"#
-        ));
-        assert!(super::svg_may_contain_text(
-            br#"<SVG><TEXT x="0" y="10">hi</TEXT></SVG>"#
-        ));
-        assert!(super::svg_may_contain_text(
-            br##"<svg><textPath href="#p">hi</textPath></svg>"##
-        ));
-        assert!(super::svg_may_contain_text(
-            br#"<svg xmlns:s="http://www.w3.org/2000/svg"><s:text>hi</s:text></svg>"#
-        ));
-        assert!(super::svg_may_contain_text(&[0x1f, 0x8b, 0x08, 0x00]));
-        assert!(super::svg_may_contain_text(&[0xff, 0xfe, b'<', 0x00]));
-        assert!(super::svg_may_contain_text(&[0xfe, 0xff, 0x00, b'<']));
-        assert!(super::svg_may_contain_text(
-            br#"<svg><image href="DATA:IMAGE/SVG+XML;base64,PHN2Zz48L3N2Zz4="/></svg>"#
-        ));
+    fn system_fonts_load_only_for_text() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let loaded = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&loaded);
+        let fonts = usvg::FontdbResolver::new(move || {
+            seen.store(true, Ordering::SeqCst);
+            super::load_svg_fonts()
+        });
+        let resolvers = usvg::Resolvers {
+            font: &fonts,
+            ..Default::default()
+        };
+        let parse = |source: &[u8]| {
+            crate::node::SvgImageData::from_data(source, &usvg::Options::default(), &resolvers)
+                .unwrap()
+        };
+
+        parse(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M0 0h24v24H0z"/></svg>"#);
+        assert!(!loaded.load(Ordering::SeqCst));
+
+        let svg = parse(
+            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><text y="10">hi</text></svg>"#,
+        );
+        assert!(loaded.load(Ordering::SeqCst));
+        assert!(svg.tree.root().bounding_box().is_some());
     }
 }
 

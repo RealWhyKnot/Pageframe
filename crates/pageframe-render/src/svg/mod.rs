@@ -18,7 +18,7 @@ pub fn render_svg_str<Scene: PaintScene>(
     transform: Affine,
 ) -> Result<(), Error> {
     let opt = usvg::Options::default();
-    let tree = usvg::Tree::from_str(svg, &opt)?;
+    let tree = usvg::Tree::from_str(svg, &opt, &usvg::Resolvers::default())?;
     render_svg_tree(scene, &tree, transform);
     Ok(())
 }
@@ -30,7 +30,7 @@ pub fn render_svg_str_with<Scene: PaintScene, Handler: FnMut(&mut Scene, &usvg::
     error_handler: &mut Handler,
 ) -> Result<(), Error> {
     let opt = usvg::Options::default();
-    let tree = usvg::Tree::from_str(svg, &opt)?;
+    let tree = usvg::Tree::from_str(svg, &opt, &usvg::Resolvers::default())?;
     render_svg_tree_with(scene, &tree, transform, error_handler);
     Ok(())
 }
@@ -58,7 +58,7 @@ pub fn render_svg_tree_with<Scene: PaintScene, Handler: FnMut(&mut Scene, &usvg:
 mod tests {
     use super::*;
     use crate::recording::{RenderCommand, Scene};
-    use peniko::Fill;
+    use peniko::{BlendMode, Compose, Fill, Mix};
 
     fn clip_rule(clip_attrs: &str, path_attrs: &str) -> Fill {
         let svg = format!(
@@ -79,6 +79,49 @@ mod tests {
                 _ => None,
             })
             .expect("SVG should produce a clipping layer")
+    }
+
+    fn layer_blends(group_attrs: &str, content: &str) -> Vec<BlendMode> {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                <g {group_attrs}>{content}</g>
+            </svg>"#
+        );
+        let mut scene = Scene::new();
+        render_svg_str(&mut scene, &svg, Affine::IDENTITY).unwrap();
+        scene
+            .commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::PushLayer(layer) => Some(layer.blend),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn blend_modes_reach_the_layer() {
+        let rect = r#"<rect width="50" height="50"/>"#;
+        assert_eq!(
+            layer_blends(r#"style="mix-blend-mode: plus-lighter""#, rect),
+            [BlendMode::new(Mix::Normal, Compose::PlusLighter)]
+        );
+        assert_eq!(
+            layer_blends(r#"style="mix-blend-mode: multiply""#, rect),
+            [BlendMode::new(Mix::Multiply, Compose::SrcOver)]
+        );
+        assert_eq!(
+            layer_blends(r#"opacity="0.5""#, rect),
+            [BlendMode::default()]
+        );
+    }
+
+    #[test]
+    fn groups_without_a_visible_area_push_no_layer() {
+        assert_eq!(
+            layer_blends(r#"opacity="0.5""#, r#"<path d="M0 0H50" fill="red"/>"#),
+            []
+        );
     }
 
     #[test]

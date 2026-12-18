@@ -101,7 +101,11 @@ impl SvgImageData {
     ///
     /// Like [`usvg::Tree::from_data`], gzip-compressed data (SVGZ) is
     /// decompressed first.
-    pub fn from_data(data: &[u8], options: &usvg::Options) -> Result<Self, usvg::Error> {
+    pub fn from_data(
+        data: &[u8],
+        options: &usvg::Options,
+        resolvers: &usvg::Resolvers,
+    ) -> Result<Self, usvg::Error> {
         // Gzip magic bytes, matching the SVGZ detection in `usvg::Tree::from_data`.
         let decompressed;
         let data = if data.starts_with(&[0x1f, 0x8b]) {
@@ -118,7 +122,7 @@ impl SvgImageData {
         };
         let doc = roxmltree::Document::parse_with_options(text, xml_options)
             .map_err(usvg::Error::ParsingFailed)?;
-        let tree = usvg::Tree::from_xmltree(&doc, options)?;
+        let tree = usvg::Tree::from_xmltree(&doc, options, resolvers)?;
         Ok(Self {
             id: NEXT_SVG_ID.fetch_add(1, Ordering::Relaxed),
             tree: Arc::new(tree),

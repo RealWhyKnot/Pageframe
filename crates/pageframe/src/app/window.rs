@@ -45,7 +45,7 @@ impl<State: 'static> App<State> {
             WindowRenderer::new(),
             attributes,
         ));
-        event_loop.run_app(application)?;
+        event_loop.run_app(Box::new(application))?;
         Ok(())
     }
 }

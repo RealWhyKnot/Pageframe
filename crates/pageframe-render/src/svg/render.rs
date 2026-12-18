@@ -121,7 +121,7 @@ fn render_usvg_group<Scene: PaintScene, Handler: FnMut(&mut Scene, &usvg::Node)>
 ) {
     let alpha = group.opacity().get();
     let is_fully_opaque = alpha >= 1.0;
-    let mix = util::to_mix(group.blend_mode());
+    let blend = util::to_blend(group.blend_mode());
     let clip_path = group
         .clip_path()
         .and_then(|path| path.root().children().first());
@@ -134,10 +134,7 @@ fn render_usvg_group<Scene: PaintScene, Handler: FnMut(&mut Scene, &usvg::Node)>
                     Some(usvg::FillRule::EvenOdd) => Fill::EvenOdd,
                     _ => Fill::NonZero,
                 },
-                BlendMode {
-                    mix,
-                    compose: peniko::Compose::SrcOver,
-                },
+                blend,
                 alpha,
                 global_transform * transform,
                 &local_path,
@@ -146,8 +143,10 @@ fn render_usvg_group<Scene: PaintScene, Handler: FnMut(&mut Scene, &usvg::Node)>
             );
             true
         }
-        _ if mix != peniko::Mix::Normal || !is_fully_opaque => {
-            let bounding_box = group.layer_bounding_box();
+        _ if blend != BlendMode::default() || !is_fully_opaque => {
+            let Some(bounding_box) = group.layer_bounding_box() else {
+                return;
+            };
             let rect = kurbo::Rect::from_origin_size(
                 (f64::from(bounding_box.x()), f64::from(bounding_box.y())),
                 (
@@ -160,10 +159,7 @@ fn render_usvg_group<Scene: PaintScene, Handler: FnMut(&mut Scene, &usvg::Node)>
                 .inflate(2.0, 2.0);
             scene.push_layer(
                 Fill::NonZero,
-                BlendMode {
-                    mix,
-                    compose: peniko::Compose::SrcOver,
-                },
+                blend,
                 alpha,
                 Affine::IDENTITY,
                 &rect,
