@@ -43,23 +43,70 @@ impl DeviceSnap {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Anchor {
+    at: f32,
+    device: f32,
+}
+
+#[derive(Clone, Copy)]
+struct Span {
+    start: Anchor,
+    end: Anchor,
+    extent: f32,
+}
+
 impl DeviceSnap {
-    fn inset_from_end(self, start: f32, size: f32, inset: f32) -> f32 {
-        self.between(start + size - inset, start + size)
+    fn anchor(self, at: f32) -> Anchor {
+        Anchor {
+            at,
+            device: self.device(at),
+        }
     }
 
-    fn edges(
-        self,
-        origin_x: f32,
-        origin_y: f32,
-        size: taffy::Size<f32>,
-        rect: Rect<f32>,
-    ) -> Rect<f32> {
+    fn moved(self, from: Anchor, offset: f32) -> Anchor {
+        let at = from.at + offset;
+        if offset == 0.0 && from.device.is_finite() {
+            Anchor {
+                at,
+                device: from.device,
+            }
+        } else {
+            self.anchor(at)
+        }
+    }
+
+    fn span(self, start: Anchor, extent: f32) -> Span {
+        Span {
+            start,
+            end: self.moved(start, extent),
+            extent,
+        }
+    }
+
+    fn gap(self, from: Anchor, to: Anchor) -> f32 {
+        (to.device - from.device) / self.scale
+    }
+
+    fn start_inset(self, span: Span, offset: f32) -> f32 {
+        let to = if offset.to_bits() == span.extent.to_bits() {
+            span.end
+        } else {
+            self.moved(span.start, offset)
+        };
+        self.gap(span.start, to)
+    }
+
+    fn end_inset(self, span: Span, inset: f32) -> f32 {
+        self.gap(self.moved(span.end, -inset), span.end)
+    }
+
+    fn edges(self, across: Span, down: Span, rect: Rect<f32>) -> Rect<f32> {
         Rect {
-            left: self.shift(origin_x, rect.left),
-            right: self.inset_from_end(origin_x, size.width, rect.right),
-            top: self.shift(origin_y, rect.top),
-            bottom: self.inset_from_end(origin_y, size.height, rect.bottom),
+            left: self.start_inset(across, rect.left),
+            right: self.end_inset(across, rect.right),
+            top: self.start_inset(down, rect.top),
+            bottom: self.end_inset(down, rect.bottom),
         }
     }
 }
@@ -157,18 +204,23 @@ pub(crate) fn snap_layout(
         (pos_x, pos_y)
     };
 
+    let across = snap.span(snap.anchor(pos_x), size.width);
+    let down = snap.span(snap.anchor(pos_y), size.height);
+    let snapped_x = across.start.device / snap.scale;
+    let snapped_y = down.start.device / snap.scale;
+
     let mut layout = unrounded;
-    layout.location.x = snap.between(parent.x, pos_x);
-    layout.location.y = snap.between(parent.y, pos_y);
-    layout.size.width = snap.shift(pos_x, size.width);
-    layout.size.height = snap.shift(pos_y, size.height);
+    layout.location.x = snap.gap(snap.anchor(parent.x), across.start);
+    layout.location.y = snap.gap(snap.anchor(parent.y), down.start);
+    layout.size.width = snap.gap(across.start, across.end);
+    layout.size.height = snap.gap(down.start, down.end);
     layout.scrollbar_size = unrounded.scrollbar_size.map(|length| snap.round(length));
-    layout.border = snap.edges(pos_x, pos_y, size, unrounded.border);
-    layout.padding = snap.edges(pos_x, pos_y, size, unrounded.padding);
+    layout.border = snap.edges(across, down, unrounded.border);
+    layout.padding = snap.edges(across, down, unrounded.padding);
 
     let overflow = unrounded.scrollable_overflow_rect.rect();
-    let overflow_edge = |offset: f32, edge: f32| {
-        let rounded = snap.shift(offset, edge);
+    let overflow_edge = |span: Span, edge: f32| {
+        let rounded = snap.start_inset(span, edge);
         if rounded == 0.0 {
             rounded.copysign(edge)
         } else {
@@ -177,10 +229,10 @@ pub(crate) fn snap_layout(
     };
     layout.scrollable_overflow_rect = ScrollableOverflow::new(
         Rect {
-            left: overflow_edge(pos_x, overflow.left),
-            right: overflow_edge(pos_x, overflow.right),
-            top: overflow_edge(pos_y, overflow.top),
-            bottom: overflow_edge(pos_y, overflow.bottom),
+            left: overflow_edge(across, overflow.left),
+            right: overflow_edge(across, overflow.right),
+            top: overflow_edge(down, overflow.top),
+            bottom: overflow_edge(down, overflow.bottom),
         },
         unrounded.scrollable_overflow_rect.is_reversed(),
     );
@@ -188,33 +240,20 @@ pub(crate) fn snap_layout(
     tree.set_final_layout(node_id, &layout);
     tree.node_from_id_mut(node_id).layout_data_mut().unsnapped = crate::node::UnsnappedBox {
         offset: taffy::Point {
-            x: pos_x - snap.round(pos_x),
-            y: pos_y - snap.round(pos_y),
+            x: pos_x - snapped_x,
+            y: pos_y - snapped_y,
         },
         size,
         border: unrounded.border,
         padding: unrounded.padding,
     };
-    let offset = |start: f32, edge: f32, padding: f32, rounded_edge: f32, rounded_padding: f32| {
-        start + edge + padding - (snap.round(start) + rounded_edge + rounded_padding)
-    };
     tree.set_content_box_subpixel_offset(
         node_id,
         taffy::Point {
-            x: offset(
-                pos_x,
-                unrounded.border.left,
-                unrounded.padding.left,
-                layout.border.left,
-                layout.padding.left,
-            ),
-            y: offset(
-                pos_y,
-                unrounded.border.top,
-                unrounded.padding.top,
-                layout.border.top,
-                layout.padding.top,
-            ),
+            x: pos_x + unrounded.border.left + unrounded.padding.left
+                - (snapped_x + layout.border.left + layout.padding.left),
+            y: pos_y + unrounded.border.top + unrounded.padding.top
+                - (snapped_y + layout.border.top + layout.padding.top),
         },
     );
     Point { x: pos_x, y: pos_y }
