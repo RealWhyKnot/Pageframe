@@ -27,6 +27,7 @@ mod tooltip;
 
 use pageframe_dom::CopyStyleGetters;
 use pageframe_dom::WritingModeExt as _;
+use pageframe_traits::deep_stack::with_deep_stack;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -428,12 +429,14 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
                 {
                     continue;
                 }
-                self.draw_text_mask(
-                    scene,
-                    child_id,
-                    self.node_transform(child, transform),
-                    false,
-                );
+                with_deep_stack(|| {
+                    self.draw_text_mask(
+                        scene,
+                        child_id,
+                        self.node_transform(child, transform),
+                        false,
+                    );
+                });
             }
         }
         LayerManager::maybe_pop_layer(scene, pushed);
@@ -1709,7 +1712,7 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
                         transform,
                         clip_rect,
                         ..
-                    } => self.render_node(scene, node_id, transform, clip_rect),
+                    } => with_deep_stack(|| self.render_node(scene, node_id, transform, clip_rect)),
                     DeferredPaint::InlineLayer {
                         root,
                         layer,
@@ -2933,7 +2936,7 @@ impl ElementCx<'_, '_> {
                 let child = &self.context.dom.as_ref().tree()[*child_id];
                 if self.is_float_under_text(child) {
                     let transform = self.child_transform(child, parent_style_transform);
-                    self.render_node(scene, *child_id, transform, clip_rect);
+                    with_deep_stack(|| self.render_node(scene, *child_id, transform, clip_rect));
                 }
             }
         }
@@ -3026,7 +3029,9 @@ impl ElementCx<'_, '_> {
                             level,
                         });
                 } else {
-                    self.render_node(scene, *child_id, child_transform, clip_rect);
+                    with_deep_stack(|| {
+                        self.render_node(scene, *child_id, child_transform, clip_rect);
+                    });
                 }
             }
         }
@@ -3109,7 +3114,7 @@ impl ElementCx<'_, '_> {
             }
             pushed
         });
-        self.render_node(scene, hoisted_child.node_id, transform, clip_rect);
+        with_deep_stack(|| self.render_node(scene, hoisted_child.node_id, transform, clip_rect));
         for _ in 0..rounded {
             scene.pop_layer();
         }

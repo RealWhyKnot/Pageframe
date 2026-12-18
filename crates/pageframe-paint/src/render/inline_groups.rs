@@ -3,6 +3,7 @@ use crate::text::{GroupedRun, InlineFragment, LineEllipsis, TextPaintOptions};
 use kurbo::{Affine, Rect};
 use pageframe_dom::NodeId;
 use pageframe_render::PaintScene;
+use pageframe_traits::deep_stack::with_deep_stack;
 use parley::PositionedLayoutItem;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -251,7 +252,9 @@ impl ElementCx<'_, '_> {
             |scene| {
                 self.draw_inline_group(scene, transform, pass, Some(group.id), group.lines);
                 for &child in &group.children {
-                    self.draw_paint_group(scene, transform, pass, groups, &groups[child]);
+                    with_deep_stack(|| {
+                        self.draw_paint_group(scene, transform, pass, groups, &groups[child]);
+                    });
                 }
             },
         );

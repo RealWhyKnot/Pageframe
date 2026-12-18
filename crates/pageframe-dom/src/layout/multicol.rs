@@ -1,3 +1,4 @@
+use pageframe_traits::deep_stack::with_deep_stack;
 use std::ops::Range;
 
 use style::computed_values::direction::T as Direction;
@@ -643,7 +644,7 @@ impl BaseDocument {
                 });
             }
             let before = solids.len();
-            self.collect_solids(child_id, child_top, solids);
+            with_deep_stack(|| self.collect_solids(child_id, child_top, solids));
             if solids.len() == before && inner_bottom > inner_top {
                 solids.push(Solid {
                     top: inner_top,

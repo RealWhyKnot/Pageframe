@@ -1,3 +1,4 @@
+use pageframe_traits::deep_stack::with_deep_stack;
 use pageframe_traits::node_id::NodeId;
 use parley::PositionedLayoutItem;
 use style::computed_values::position::T as Position;
@@ -329,7 +330,7 @@ impl LayoutPassState<'_> {
         let Some(last) = last else {
             return 0.0;
         };
-        let space = self.block_end_annotation_space(last);
+        let space = with_deep_stack(|| self.block_end_annotation_space(last));
         if space <= 0.0 {
             return 0.0;
         }

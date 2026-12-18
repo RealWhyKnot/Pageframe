@@ -9,6 +9,7 @@ use crate::node::{
 };
 use crate::{document::BaseDocument, dom_node_id, node::Node, taffy_node_id};
 use markup5ever::{LocalName, local_name};
+use pageframe_traits::deep_stack::with_deep_stack;
 use std::collections::HashSet;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
@@ -287,14 +288,16 @@ impl LayoutPassState<'_> {
         inputs: taffy::tree::LayoutInput,
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::tree::LayoutOutput {
-        #[cfg(feature = "writing-mode")]
-        {
-            self.compute_child_layout_in_own_wm(node_id, inputs, block_ctx)
-        }
-        #[cfg(not(feature = "writing-mode"))]
-        {
-            self.compute_child_layout_in_current_wm(node_id, inputs, block_ctx)
-        }
+        with_deep_stack(|| {
+            #[cfg(feature = "writing-mode")]
+            {
+                self.compute_child_layout_in_own_wm(node_id, inputs, block_ctx)
+            }
+            #[cfg(not(feature = "writing-mode"))]
+            {
+                self.compute_child_layout_in_current_wm(node_id, inputs, block_ctx)
+            }
+        })
     }
 
     /// Lay out `node_id` in the writing mode of the currently running algorithm (its parent's)

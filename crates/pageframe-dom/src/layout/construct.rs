@@ -1,4 +1,5 @@
 use core::str;
+use pageframe_traits::deep_stack::with_deep_stack;
 use pageframe_traits::node_id::NodeId;
 use std::sync::Arc;
 use stylo_taffy::CopyStyleGetters;
@@ -377,7 +378,7 @@ fn classify_flow_children(
             // Transparent for box generation: the contents node casts
             // no vote itself — its children decide.
             classification.insert(FlowClassification::HAS_CONTENTS);
-            classify_flow_children(doc, child_id, classification);
+            with_deep_stack(|| classify_flow_children(doc, child_id, classification));
         } else if !matches!(display.inside(), DisplayInside::None) {
             let position = style.map_or(PositionProperty::Static, ComputedValues::clone_position);
             let float = style.map_or(Float::None, ComputedValues::clone_float);
@@ -455,7 +456,7 @@ fn has_inline_content(doc: &BaseDocument, node_id: NodeId) -> bool {
                 let display = child.display_style().unwrap_or(Display::inline());
                 match (display.outside(), display.inside()) {
                     (DisplayOutside::None, DisplayInside::Contents) => {
-                        has_inline_content(doc, child_id)
+                        with_deep_stack(|| has_inline_content(doc, child_id))
                     }
                     (DisplayOutside::None | DisplayOutside::Block, _) => false,
                     (DisplayOutside::Inline, DisplayInside::Flow) if !child.is_ruby_box() => {
@@ -1361,7 +1362,7 @@ fn flush_inline_pseudos_recursive(doc: &mut BaseDocument, node_id: NodeId) {
                 | (DisplayOutside::Inline, DisplayInside::Flow)
         );
         if do_recurse {
-            flush_inline_pseudos_recursive(doc, child_id);
+            with_deep_stack(|| flush_inline_pseudos_recursive(doc, child_id));
         }
     });
 }
@@ -1409,12 +1410,14 @@ fn find_inline_layout_embedded_boxes_recursive(
             node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
             node.set_layout_children(None);
             iter_children!(doc.nodes[node_id], |child_id| {
-                find_inline_layout_embedded_boxes_recursive(
-                    doc,
-                    parent_id,
-                    child_id,
-                    layout_children,
-                );
+                with_deep_stack(|| {
+                    find_inline_layout_embedded_boxes_recursive(
+                        doc,
+                        parent_id,
+                        child_id,
+                        layout_children,
+                    );
+                });
             });
         }
         (DisplayOutside::Inline, DisplayInside::Flow) => {
@@ -1429,12 +1432,14 @@ fn find_inline_layout_embedded_boxes_recursive(
                 node.set_layout_children(None);
                 node.flags.reset_construction_flags();
                 iter_children_and_pseudos!(doc.nodes[node_id], |child_id| {
-                    find_inline_layout_embedded_boxes_recursive(
-                        doc,
-                        node_id,
-                        child_id,
-                        layout_children,
-                    );
+                    with_deep_stack(|| {
+                        find_inline_layout_embedded_boxes_recursive(
+                            doc,
+                            node_id,
+                            child_id,
+                            layout_children,
+                        );
+                    });
                 });
             }
         }

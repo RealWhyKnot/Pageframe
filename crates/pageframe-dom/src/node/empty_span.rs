@@ -3,6 +3,7 @@ use super::inline_hit::{LineSpans, SpanGeometry};
 use super::node::{FontExtent, Node};
 use crate::inline_trim::LineTrim;
 use crate::node::NodeData;
+use pageframe_traits::deep_stack::with_deep_stack;
 use pageframe_traits::node_id::NodeId;
 use parley::{
     AlignmentBaseline, BaselineShift, BreakReason, InlineBoxKind, Layout, Line,
@@ -98,7 +99,7 @@ fn trailing_content(root: &Node, id: NodeId) -> Option<bool> {
             .children
             .iter()
             .rev()
-            .find_map(|&child| trailing_content(root, child)),
+            .find_map(|&child| with_deep_stack(|| trailing_content(root, child))),
         NodeData::Element(_) => Some(false),
         _ => None,
     }

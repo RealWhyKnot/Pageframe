@@ -1,4 +1,6 @@
 use super::LayoutPassState;
+#[cfg(not(feature = "writing-mode"))]
+use pageframe_traits::deep_stack::with_deep_stack;
 use style::values::computed::CSSPixelLength;
 use style::values::specified::box_::WillChangeBits;
 #[cfg(not(feature = "writing-mode"))]
@@ -89,12 +91,12 @@ fn round_inner(
     for index in 0..tree.child_count(node_id) {
         let child = tree.get_child_id(node_id, index);
         if !tree.is_out_of_flow(child) {
-            round_inner(tree, child, snap, position.x, position.y);
+            with_deep_stack(|| round_inner(tree, child, snap, position.x, position.y));
         }
     }
     for index in 0..tree.hoisted_child_count(node_id) {
         let child = tree.get_hoisted_child_id(node_id, index);
-        round_inner(tree, child, snap, position.x, position.y);
+        with_deep_stack(|| round_inner(tree, child, snap, position.x, position.y));
     }
     tree.snap_table_parts(node_id, |layout| layout, position, snap);
 }

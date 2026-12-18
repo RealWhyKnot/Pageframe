@@ -6,6 +6,7 @@ use euclid::{Point2D, Rect, Size2D};
 use keyboard_types::Modifiers;
 use kurbo::{Affine, Rect as KurboRect};
 use markup5ever::{LocalName, local_name};
+use pageframe_traits::deep_stack::with_deep_stack;
 use pageframe_traits::events::{
     DomEventData, HitResult, PageframePointerEvent, PageframePointerId, PointerCoords,
 };
@@ -1816,12 +1817,14 @@ impl Node {
             .unwrap_or(1.0)
             * crate::layout::round::LAYOUT_UNITS;
         let layout_unit = |value: f32| (value * units).floor() / units;
-        self.hit_phased(
-            layout_unit(x_pos),
-            layout_unit(y_pos),
-            super::hit_probe::HitProbe::device_pixel(scale),
-            control,
-        )
+        with_deep_stack(|| {
+            self.hit_phased(
+                layout_unit(x_pos),
+                layout_unit(y_pos),
+                super::hit_probe::HitProbe::device_pixel(scale),
+                control,
+            )
+        })
         .map(|(hit, _)| hit)
     }
 
@@ -2161,7 +2164,9 @@ impl Node {
             if hoisted_child.is_clipped_at(self.tree(), self.id, probe.span(child_x, child_y)) {
                 continue;
             }
-            if let Some((hit, _)) = child.hit_phased(child_x, child_y, probe, control) {
+            if let Some((hit, _)) =
+                with_deep_stack(|| child.hit_phased(child_x, child_y, probe, control))
+            {
                 return Some((hit, HitPhase::Positioned));
             }
         }
@@ -2329,7 +2334,7 @@ impl Node {
         if child.hit_leaf_misses(child_x, child_y, probe) {
             return None;
         }
-        child.hit_phased(child_x, child_y, probe, control)
+        with_deep_stack(|| child.hit_phased(child_x, child_y, probe, control))
     }
 
     fn hit_inline_layer(
@@ -2720,19 +2725,25 @@ impl Node {
         mut scroller: ScrollerBox,
         scrolls: ScrollOffsets,
     ) -> crate::util::Point<f32> {
-        let location = self.final_layout().location;
-        let point = scrolls.apply(point, self) + location + self.sticky_offset();
-        scroller.leave(self, location, self.final_layout().size);
-        let Some(parent) = self.containing_block().map(|id| self.with(id)) else {
-            return crate::util::Point {
-                x: point.x,
-                y: point.y,
+        let mut node = self;
+        let mut point = point;
+        let mut scrolls = scrolls;
+        loop {
+            let location = node.final_layout().location;
+            point = scrolls.apply(point, node) + location + node.sticky_offset();
+            scroller.leave(node, location, node.final_layout().size);
+            let Some(parent) = node.containing_block().map(|id| node.with(id)) else {
+                return crate::util::Point {
+                    x: point.x,
+                    y: point.y,
+                };
             };
-        };
-        let point = parent.columns().map_or(point, |columns| {
-            scroller.place(columns, point, taffy::Size::ZERO).0
-        });
-        parent.position_in_document(point, scroller, ScrollOffsets::Applied)
+            point = parent.columns().map_or(point, |columns| {
+                scroller.place(columns, point, taffy::Size::ZERO).0
+            });
+            node = parent;
+            scrolls = ScrollOffsets::Applied;
+        }
     }
 
     /// Whether this node can act as an [`offset_parent`](Self::offset_parent): a positioned

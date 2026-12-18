@@ -1,3 +1,4 @@
+use pageframe_traits::deep_stack::with_deep_stack;
 use pageframe_traits::node_id::NodeId;
 use style::computed_values::float::T as Float;
 use stylo_taffy::CopyStyleGetters;
@@ -176,7 +177,7 @@ impl BaseDocument {
                 }
                 child_top + bottom
             } else {
-                self.count_clamped_lines(walk, child_id, child_top);
+                with_deep_stack(|| self.count_clamped_lines(walk, child_id, child_top));
                 walk.cut.as_ref().map_or(0.0, |cut| cut.bottom)
             };
             if let Some(cut) = walk.cut.as_mut().filter(|_| !had_cut) {

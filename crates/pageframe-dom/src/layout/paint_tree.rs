@@ -8,6 +8,7 @@
 //! memoised per geometry generation, so replaying a cached list for a clean
 //! subtree can never paint or hit-test a box where layout no longer puts it.
 
+use pageframe_traits::deep_stack::with_deep_stack;
 use pageframe_traits::node_id::NodeId;
 use smallvec::SmallVec;
 use std::cell::{Cell, RefCell};
@@ -341,7 +342,7 @@ impl BaseDocument {
     /// own lists are still valid and the entries they contributed to the
     /// enclosing stacking context are replayed from `Node::sc_contribution_cache`.
     pub(crate) fn build_paint_tree(&mut self, root_id: NodeId) {
-        self.build_paint_tree_impl(root_id, None);
+        with_deep_stack(|| self.build_paint_tree_impl(root_id, None));
     }
 
     pub fn invalidate_paint_epochs_for_node(&mut self, node_id: NodeId) {
@@ -377,18 +378,18 @@ impl BaseDocument {
         let (before, after) = (node.before(), node.after());
 
         for &anon_id in &anonymous_blocks {
-            self.stamp_damaged_subtree(anon_id, batch_epoch);
+            with_deep_stack(|| self.stamp_damaged_subtree(anon_id, batch_epoch));
         }
         if !is_anonymous {
             for &child_id in &children {
-                self.stamp_damaged_subtree(child_id, batch_epoch);
+                with_deep_stack(|| self.stamp_damaged_subtree(child_id, batch_epoch));
             }
         }
         if let Some(before_id) = before {
-            self.stamp_damaged_subtree(before_id, batch_epoch);
+            with_deep_stack(|| self.stamp_damaged_subtree(before_id, batch_epoch));
         }
         if let Some(after_id) = after {
-            self.stamp_damaged_subtree(after_id, batch_epoch);
+            with_deep_stack(|| self.stamp_damaged_subtree(after_id, batch_epoch));
         }
 
         let node = &mut self.nodes[node_id];
@@ -658,12 +659,14 @@ impl BaseDocument {
                     _ => false,
                 });
         if removed_column {
-            self.build_paint_tree_impl(child_id, Some(entries));
+            with_deep_stack(|| self.build_paint_tree_impl(child_id, Some(entries)));
             return;
         }
         let is_sc_root = self.nodes[child_id].is_stacking_context_root(is_flex_or_grid);
         let first_entry = entries.len();
-        self.build_paint_tree_impl(child_id, if is_sc_root { None } else { Some(entries) });
+        with_deep_stack(|| {
+            self.build_paint_tree_impl(child_id, if is_sc_root { None } else { Some(entries) });
+        });
 
         let child = &self.nodes[child_id];
         let z_index = child.z_index();
@@ -806,14 +809,16 @@ impl BaseDocument {
         is_flex_or_grid: bool,
         entries: &mut ThinVec<HoistedPaintChild>,
     ) {
-        self.build_paint_tree_impl(
-            child_id,
-            if self.nodes[child_id].is_stacking_context_root(false) {
-                None
-            } else {
-                Some(entries)
-            },
-        );
+        with_deep_stack(|| {
+            self.build_paint_tree_impl(
+                child_id,
+                if self.nodes[child_id].is_stacking_context_root(false) {
+                    None
+                } else {
+                    Some(entries)
+                },
+            );
+        });
 
         let z_index = self.nodes[child_id].z_index();
         if z_index != 0 {

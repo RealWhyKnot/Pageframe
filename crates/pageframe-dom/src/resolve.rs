@@ -1,5 +1,6 @@
 //! Resolve style and layout
 
+use pageframe_traits::deep_stack::with_deep_stack;
 use pageframe_traits::node_id::NodeId;
 use std::cell::RefCell;
 
@@ -49,7 +50,7 @@ fn resolve_layout_children_recursive(doc: &mut BaseDocument, node_id: NodeId) {
 
         // Recurse into newly collected layout children
         for child_id in layout_children.iter().copied() {
-            resolve_layout_children_recursive(doc, child_id);
+            with_deep_stack(|| resolve_layout_children_recursive(doc, child_id));
             doc.nodes[child_id].layout_parent.set(Some(node_id));
             if let Some(mut data) = doc.nodes[child_id]
                 .try_stylo_element_data_mut()
@@ -75,7 +76,7 @@ fn resolve_layout_children_recursive(doc: &mut BaseDocument, node_id: NodeId) {
                 if !doc.nodes.contains_key(child_id) {
                     continue;
                 }
-                resolve_layout_children_recursive(doc, child_id);
+                with_deep_stack(|| resolve_layout_children_recursive(doc, child_id));
                 doc.nodes[child_id].layout_parent.set(Some(node_id));
             }
 
@@ -415,7 +416,7 @@ impl BaseDocument {
                 if self.nodes[child_id].is_out_of_flow() {
                     continue;
                 }
-                let child_rect_in_self = self.resolve_transforms(child_id);
+                let child_rect_in_self = with_deep_stack(|| self.resolve_transforms(child_id));
                 overflow = overflow.union(child_rect_in_self);
             }
         }
@@ -424,7 +425,7 @@ impl BaseDocument {
             if !self.nodes.contains_key(child_id) {
                 continue;
             }
-            let child_rect_in_self = self.resolve_transforms(child_id);
+            let child_rect_in_self = with_deep_stack(|| self.resolve_transforms(child_id));
             overflow = overflow.union(child_rect_in_self);
         }
         self.nodes[node_id].set_hoisted_children(hoisted_children);
@@ -433,7 +434,7 @@ impl BaseDocument {
             if self.nodes[pseudo].is_out_of_flow() {
                 continue;
             }
-            let child_rect_in_self = self.resolve_transforms(pseudo);
+            let child_rect_in_self = with_deep_stack(|| self.resolve_transforms(pseudo));
             overflow = overflow.union(child_rect_in_self);
         }
 

@@ -1,3 +1,4 @@
+use pageframe_traits::deep_stack::with_deep_stack;
 use pageframe_traits::node_id::NodeId;
 use std::cmp::Ordering;
 
@@ -162,7 +163,7 @@ impl BaseDocument {
             let children = std::mem::take(&mut doc.nodes[node_id].children);
             for child_id in children.iter().copied() {
                 cb(child_id, doc);
-                iter_subtree_mut_inner(doc, child_id, cb);
+                with_deep_stack(|| iter_subtree_mut_inner(doc, child_id, cb));
             }
             doc.nodes[node_id].children = children;
         }
@@ -532,7 +533,7 @@ impl BaseDocument {
                 result.push(child_id);
             } else {
                 // Recurse into block children
-                self.collect_all_inline_roots_in_subtree(child_id, result);
+                with_deep_stack(|| self.collect_all_inline_roots_in_subtree(child_id, result));
             }
         }
     }

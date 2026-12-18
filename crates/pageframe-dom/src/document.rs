@@ -26,6 +26,7 @@ use cursor_icon::CursorIcon;
 use linebender_resource_handle::Blob;
 use markup5ever::{LocalName, local_name};
 use num_traits::ToPrimitive;
+use pageframe_traits::deep_stack::with_deep_stack;
 use pageframe_traits::devtools::DevtoolSettings;
 use pageframe_traits::events::{DomEvent, HitResult, UiEvent};
 use pageframe_traits::navigation::{DummyNavigationProvider, NavigationProvider};
@@ -1306,14 +1307,14 @@ impl BaseDocument {
         if let Some(node) = &mut node {
             on_drop(node_id);
             if let Some(before) = node.before() {
-                self.drop_node_ignoring_parent_with(before, on_drop);
+                with_deep_stack(|| self.drop_node_ignoring_parent_with(before, on_drop));
             }
             if let Some(after) = node.after() {
-                self.drop_node_ignoring_parent_with(after, on_drop);
+                with_deep_stack(|| self.drop_node_ignoring_parent_with(after, on_drop));
             }
 
             for &child in &node.children {
-                self.drop_node_ignoring_parent_with(child, on_drop);
+                with_deep_stack(|| self.drop_node_ignoring_parent_with(child, on_drop));
             }
 
             // Anonymous blocks live only in the slab, so deallocate the ones this
@@ -1381,7 +1382,7 @@ impl BaseDocument {
         // Recursively clone children
         let new_children: ThinVec<NodeId> = children
             .into_iter()
-            .map(|child_id| self.deep_clone_node(child_id))
+            .map(|child_id| with_deep_stack(|| self.deep_clone_node(child_id)))
             .collect();
         for &child_id in &new_children {
             self.nodes[child_id].parent = Some(new_node_id);
@@ -3462,7 +3463,9 @@ impl BaseDocument {
                 .unwrap_or(last)
         };
         let location = chosen.final_layout().location;
-        self.nearest_text_position(chosen, local_x - location.x, local_y - location.y)
+        with_deep_stack(|| {
+            self.nearest_text_position(chosen, local_x - location.x, local_y - location.y)
+        })
     }
 
     /// Set the text selection range (creates a new selection from anchor to focus)

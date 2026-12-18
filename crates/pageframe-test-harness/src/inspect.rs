@@ -1,5 +1,6 @@
 //! DOM and layout inspection helpers.
 
+use pageframe_traits::deep_stack::with_deep_stack;
 use std::fmt::Write as _;
 
 use pageframe_dom::{Document, Node, NodeData};
@@ -216,7 +217,7 @@ fn write_node(out: &mut String, doc: &pageframe_dom::BaseDocument, node: &Node, 
 
     for child_id in &node.children {
         if let Some(child) = doc.get_node(*child_id) {
-            write_node(out, doc, child, depth + 1);
+            with_deep_stack(|| write_node(out, doc, child, depth + 1));
         }
     }
 }

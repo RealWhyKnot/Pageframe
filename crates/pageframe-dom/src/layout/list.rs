@@ -1,4 +1,5 @@
 use markup5ever::local_name;
+use pageframe_traits::deep_stack::with_deep_stack;
 use pageframe_traits::node_id::NodeId;
 use style::computed_values::list_style_type::T as ListStyleType;
 use style::{
@@ -140,7 +141,7 @@ fn last_item(doc: &BaseDocument, node_id: NodeId) -> Option<NodeId> {
         .children
         .iter()
         .rev()
-        .find_map(|child_id| last_item(doc, *child_id))
+        .find_map(|child_id| with_deep_stack(|| last_item(doc, *child_id)))
         .or(is_item.then_some(node_id))
 }
 
@@ -194,9 +195,9 @@ fn count_list_items(doc: &BaseDocument, node_id: NodeId, through_wrappers: bool)
         .iter()
         .map(|child_id| {
             if is_list_item(doc, *child_id) {
-                1 + count_list_items(doc, *child_id, through_wrappers)
+                1 + with_deep_stack(|| count_list_items(doc, *child_id, through_wrappers))
             } else if through_wrappers && is_wrapper(doc, *child_id) {
-                count_list_items(doc, *child_id, through_wrappers)
+                with_deep_stack(|| count_list_items(doc, *child_id, through_wrappers))
             } else {
                 0
             }

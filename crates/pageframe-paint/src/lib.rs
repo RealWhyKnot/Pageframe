@@ -13,6 +13,9 @@ mod text;
 
 pub use retained::{RetainedSceneCacheStats, retained_scene_cache_stats};
 
+#[cfg(feature = "custom-widget")]
+use pageframe_traits::deep_stack::with_deep_stack;
+
 use std::collections::HashMap;
 
 use pageframe_dom::{BaseDocument, NodeId, util::Color};
@@ -94,7 +97,9 @@ fn build_custom_widget_scenes(
     for node_id in sub_document_node_ids {
         if let Some(sub_doc) = doc.get_node_mut(node_id).and_then(|node| node.subdoc_mut()) {
             let mut inner = sub_doc.inner_mut();
-            build_custom_widget_scenes(custom_widget_scenes, &mut inner, render_ctx, scale);
+            with_deep_stack(|| {
+                build_custom_widget_scenes(custom_widget_scenes, &mut inner, render_ctx, scale);
+            });
         }
     }
 }

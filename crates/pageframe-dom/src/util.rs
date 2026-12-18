@@ -1,6 +1,7 @@
 use crate::node::{Node, NodeData};
 use color::{AlphaColor, Srgb};
 use keyboard_types::Modifiers;
+use pageframe_traits::deep_stack::with_deep_stack;
 use std::borrow::Cow;
 use style::color::AbsoluteColor;
 
@@ -191,7 +192,7 @@ fn write_tree(out: &mut impl std::io::Write, indent: usize, node: &Node) {
 
     if !node.children.is_empty() {
         for child_id in &node.children {
-            write_tree(out, indent + 2, node.with(*child_id));
+            with_deep_stack(|| write_tree(out, indent + 2, node.with(*child_id)));
         }
 
         if let NodeData::Element(data) = &node.data {

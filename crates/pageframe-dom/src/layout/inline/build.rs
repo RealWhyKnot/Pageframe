@@ -1,4 +1,5 @@
 use markup5ever::local_name;
+use pageframe_traits::deep_stack::with_deep_stack;
 use pageframe_traits::node_id::NodeId;
 use parley::{
     FontContext, InlineBox, InlineBoxKind, LayoutContext, TreeBuilder, WhiteSpaceCollapse,
@@ -80,7 +81,7 @@ fn trailing_space(nodes: &crate::NodeTree, node_id: NodeId) -> Option<bool> {
             node.after()
                 .into_iter()
                 .chain(node.children.iter().rev().copied())
-                .find_map(|child| trailing_space(nodes, child))
+                .find_map(|child| with_deep_stack(|| trailing_space(nodes, child)))
         }
         _ => None,
     }
@@ -444,34 +445,40 @@ fn build_inline_children_and_pseudos(
     state: &mut BuildState,
 ) {
     if let Some(before_id) = node.before() {
-        build_inline_layout_recursive(
-            builder,
-            text_transformer,
-            nodes,
-            before_id,
-            text_transform,
-            state,
-        );
+        with_deep_stack(|| {
+            build_inline_layout_recursive(
+                builder,
+                text_transformer,
+                nodes,
+                before_id,
+                text_transform,
+                state,
+            );
+        });
     }
     for child_id in node.children.iter().copied() {
-        build_inline_layout_recursive(
-            builder,
-            text_transformer,
-            nodes,
-            child_id,
-            text_transform,
-            state,
-        );
+        with_deep_stack(|| {
+            build_inline_layout_recursive(
+                builder,
+                text_transformer,
+                nodes,
+                child_id,
+                text_transform,
+                state,
+            );
+        });
     }
     if let Some(after_id) = node.after() {
-        build_inline_layout_recursive(
-            builder,
-            text_transformer,
-            nodes,
-            after_id,
-            text_transform,
-            state,
-        );
+        with_deep_stack(|| {
+            build_inline_layout_recursive(
+                builder,
+                text_transformer,
+                nodes,
+                after_id,
+                text_transform,
+                state,
+            );
+        });
     }
 }
 
@@ -546,14 +553,16 @@ fn build_inline_element(
         (DisplayOutside::None, DisplayInside::Contents) => {
             push_display_contents_style(builder, style);
             for child_id in node.children.iter().copied() {
-                build_inline_layout_recursive(
-                    builder,
-                    text_transformer,
-                    nodes,
-                    child_id,
-                    &text_transform,
-                    state,
-                );
+                with_deep_stack(|| {
+                    build_inline_layout_recursive(
+                        builder,
+                        text_transformer,
+                        nodes,
+                        child_id,
+                        &text_transform,
+                        state,
+                    );
+                });
             }
             builder.pop_style_span();
         }

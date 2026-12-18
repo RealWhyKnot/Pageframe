@@ -24,6 +24,7 @@ use super::{BlockContext, LayoutPassState, resolve_calc_value};
 use crate::document::{BaseDocument, FragmentSpan, ScrollOffsets, ScrollerBox};
 use crate::dom_node_id;
 use crate::node::Node;
+use pageframe_traits::deep_stack::with_deep_stack;
 use stylo_taffy::WritingMode;
 use stylo_taffy::WritingModeExt;
 use taffy::{
@@ -263,12 +264,12 @@ impl LayoutPassState<'_> {
         for index in 0..self.child_count(node_id) {
             let child = self.get_child_id(node_id, index);
             if !self.is_out_of_flow(child) {
-                self.physicalise_and_round_inner(child, wm, size, pos, snap);
+                with_deep_stack(|| self.physicalise_and_round_inner(child, wm, size, pos, snap));
             }
         }
         for index in 0..self.hoisted_child_count(node_id) {
             let child = self.get_hoisted_child_id(node_id, index);
-            self.physicalise_and_round_inner(child, wm, size, pos, snap);
+            with_deep_stack(|| self.physicalise_and_round_inner(child, wm, size, pos, snap));
         }
         let physical = |layout| physical_layout(layout, wm, size, false);
         self.snap_table_parts(node_id, physical, pos, snap);
@@ -585,7 +586,8 @@ impl BaseDocument {
         };
 
         let placer = &self.nodes[placer_id];
-        let (mut pos, grand_wm, grand_size) = self.placer_geometry(placer, placer_id, root_id);
+        let (mut pos, grand_wm, grand_size) =
+            with_deep_stack(|| self.placer_geometry(placer, placer_id, root_id));
         let logical = placer.unrounded_layout();
         let (location, size) = if grand_wm.is_vertical() {
             let overflow = placer.layout_style().overflow();

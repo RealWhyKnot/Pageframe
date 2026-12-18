@@ -3,6 +3,7 @@ use super::inline_hit::{SpanChain, SpanGeometry};
 use super::node::{LineAxes, Node};
 use crate::inline_trim::collapses_spaces;
 use crate::layout::round::LAYOUT_UNITS;
+use pageframe_traits::deep_stack::with_deep_stack;
 use pageframe_traits::node_id::NodeId;
 use parley::{BreakReason, InlineBoxKind, Line, PositionedLayoutItem};
 use std::ops::Range;
@@ -79,7 +80,7 @@ fn pick(runs: &[&CaretRun], depth: usize, point: f32) -> Option<Picked> {
         if group.is_leaf {
             return group.runs.first().map(|run| Picked::Leaf(run.shift));
         }
-        return pick(&group.runs, depth + 1, point);
+        return with_deep_stack(|| pick(&group.runs, depth + 1, point));
     }
     let distance = |group: &CaretGroup<'_>| {
         if point < group.start {

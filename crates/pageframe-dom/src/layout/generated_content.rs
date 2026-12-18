@@ -1,3 +1,4 @@
+use pageframe_traits::deep_stack::with_deep_stack;
 use std::collections::HashMap;
 
 use markup5ever::local_name;
@@ -125,7 +126,7 @@ impl<'doc> Walker<'doc> {
             self.pseudo(node_id, BEFORE, &style, depth + 1, lang);
         }
         for child_id in &node.children {
-            self.visit(*child_id, depth + 1, lang);
+            with_deep_stack(|| self.visit(*child_id, depth + 1, lang));
         }
         if let Some(style) = after {
             self.pseudo(node_id, AFTER, &style, depth + 1, lang);

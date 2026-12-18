@@ -2,6 +2,7 @@
 //! viewport, and the scroll animations (smooth scrolls and flings) which drive them.
 
 use num_traits::ToPrimitive;
+use pageframe_traits::deep_stack::with_deep_stack;
 use pageframe_traits::events::{DomEvent, DomEventData, PageframeScrollEvent};
 use pageframe_traits::node_id::NodeId;
 use style::values::computed::Overflow;
@@ -210,7 +211,7 @@ impl BaseDocument {
                     amount: ScrollAmount::By(remainder),
                     ..request
                 };
-                return has_changed | self.scroll(request, dispatch_event);
+                return has_changed | with_deep_stack(|| self.scroll(request, dispatch_event));
             }
         }
 

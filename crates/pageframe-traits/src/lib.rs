@@ -1,6 +1,7 @@
 //! Types and traits to enable interoperability between the other Pageframe crates without
 //! circular or unnecessary dependencies.
 
+pub mod deep_stack;
 pub mod devtools;
 pub mod events;
 pub mod navigation;
