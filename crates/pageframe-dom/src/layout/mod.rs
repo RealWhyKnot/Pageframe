@@ -47,6 +47,7 @@ pub(crate) mod paint_tree;
 pub(crate) mod replaced;
 pub(crate) mod round;
 pub(crate) mod ruby;
+mod shared_floats;
 pub(crate) mod skipped_contents;
 mod speculative;
 pub(crate) mod table;
@@ -137,6 +138,7 @@ pub(crate) struct LayoutPassState<'doc> {
     size_probe_depth: u32,
     probe_released: HashSet<crate::NodeId>,
     settling: Option<crate::NodeId>,
+    block_margins_pull_up: bool,
 }
 
 const SCROLLBAR_WIDTH: f32 = 15.0;
@@ -237,6 +239,7 @@ impl<'doc> LayoutPassState<'doc> {
             size_probe_depth: 0,
             probe_released: HashSet::new(),
             settling: None,
+            block_margins_pull_up: false,
         }
     }
 }
@@ -1327,16 +1330,7 @@ impl taffy::LayoutBlockContainer for LayoutPassState<'_> {
         inputs: taffy::LayoutInput,
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::LayoutOutput {
-        let shares_block_context = block_ctx.is_some();
-        let output = compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
-            tree.compute_child_layout_internal(node_id, inputs, block_ctx)
-        });
-        if shares_block_context
-            && let Some(layout_data) = self.node_from_id_mut(node_id).try_layout_data_mut()
-        {
-            layout_data.cache.mark_unverifiable();
-        }
-        output
+        self.compute_child_sharing_floats(node_id, inputs, block_ctx)
     }
 }
 

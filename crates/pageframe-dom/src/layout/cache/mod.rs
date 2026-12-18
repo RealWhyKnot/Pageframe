@@ -187,8 +187,17 @@ pub struct CompactLayoutCache {
     next_measure_entry: u8,
     is_empty: bool,
     unverifiable: bool,
+    float_dependence: FloatDependence,
     mode: CacheMode,
     final_flags: u8,
+}
+
+bitflags::bitflags! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) struct FloatDependence: u8 {
+        const PLACES_FLOATS = 1;
+        const REACHES_ABOVE_ITS_TOP = 1 << 1;
+    }
 }
 
 impl Default for CompactLayoutCache {
@@ -214,9 +223,20 @@ impl CompactLayoutCache {
             next_measure_entry: 0,
             is_empty: true,
             unverifiable: false,
+            float_dependence: FloatDependence::empty(),
             mode: CacheMode::INITIAL,
             final_flags: 0,
         }
+    }
+
+    #[must_use]
+    #[inline]
+    pub(crate) fn float_dependence(&self) -> FloatDependence {
+        self.float_dependence
+    }
+
+    pub(crate) fn add_float_dependence(&mut self, dependence: FloatDependence) {
+        self.float_dependence = self.float_dependence.union(dependence);
     }
 
     #[must_use]
@@ -459,6 +479,7 @@ impl CompactLayoutCache {
     }
 
     pub fn clear(&mut self) -> ClearState {
+        self.float_dependence = FloatDependence::empty();
         if self.is_empty {
             return ClearState::AlreadyEmpty;
         }
