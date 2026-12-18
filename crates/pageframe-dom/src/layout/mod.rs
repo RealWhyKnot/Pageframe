@@ -338,6 +338,9 @@ impl LayoutPassState<'_> {
             output.margins_can_collapse_through = false;
         }
         if inputs.run_mode == RunMode::PerformLayout {
+            if let Some(layout_data) = self.node_from_id_mut(node_id).try_layout_data_mut() {
+                layout_data.rounded_at = crate::node::LayoutData::NOT_ROUNDED;
+            }
             compute_oof_layout(self, node_id, &mut output);
             let span_hoisted = self.nodes[dom_node_id(node_id)]
                 .element_data()

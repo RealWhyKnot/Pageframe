@@ -77,6 +77,13 @@ fn round_inner(
     parent_x: f32,
     parent_y: f32,
 ) {
+    let parent = Point {
+        x: parent_x,
+        y: parent_y,
+    };
+    if tree.rounding_is_current(node_id, parent) {
+        return;
+    }
     let unrounded = tree.get_unrounded_layout(node_id);
     let position = snap_layout(
         tree,
@@ -99,6 +106,38 @@ fn round_inner(
         with_deep_stack(|| round_inner(tree, child, snap, position.x, position.y));
     }
     tree.snap_table_parts(node_id, |layout| layout, position, snap);
+    tree.keep_rounding(node_id, parent);
+}
+
+impl crate::BaseDocument {
+    pub(crate) fn forget_rounding_at_another_scale(&mut self) {
+        let scale = self.viewport.scale();
+        if self.scratch.rounded_scale.to_bits() == scale.to_bits() {
+            return;
+        }
+        self.scratch.rounded_scale = scale;
+        for (_, node) in self.nodes.iter_mut() {
+            if let Some(layout_data) = node.try_layout_data_mut() {
+                layout_data.rounded_at = crate::node::LayoutData::NOT_ROUNDED;
+            }
+        }
+    }
+}
+
+impl LayoutPassState<'_> {
+    pub(crate) fn rounding_is_current(&self, node_id: NodeId, parent: Point<f32>) -> bool {
+        let node = self.node_from_id(node_id);
+        !node.is_anonymous()
+            && node.layout_data().rounded_at == parent
+            && node.damage().is_none_or(|damage| damage.is_empty())
+            && !node.has_damaged_descendants()
+    }
+
+    pub(crate) fn keep_rounding(&mut self, node_id: NodeId, parent: Point<f32>) {
+        if let Some(layout_data) = self.node_from_id_mut(node_id).try_layout_data_mut() {
+            layout_data.rounded_at = parent;
+        }
+    }
 }
 
 pub(crate) fn snap_layout(

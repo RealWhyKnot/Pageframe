@@ -514,6 +514,7 @@ pub(crate) struct DocumentScratch {
     /// `build_paint_tree_impl`.
     pub(crate) keyed_children: Vec<((i32, i32), NodeId)>,
     pub(crate) layout_changed_nodes: Vec<(NodeId, bool)>,
+    pub(crate) rounded_scale: f32,
 }
 
 static NEXT_DOCUMENT_ID: AtomicUsize = AtomicUsize::new(1);

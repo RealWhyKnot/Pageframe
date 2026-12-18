@@ -194,6 +194,7 @@ pub struct LayoutData {
     pub final_layout: Layout,
     pub scrollable_overflow: KurboRect,
     pub unsnapped: UnsnappedBox,
+    pub rounded_at: taffy::Point<f32>,
     pub cold: Option<Box<LayoutColdData>>,
     /// The writing mode this node's layout algorithm ran in (the root takes it from `<body>`),
     /// recorded by the layout pass for CSSOM geometry lookups.
@@ -202,6 +203,11 @@ pub struct LayoutData {
 }
 
 impl LayoutData {
+    pub const NOT_ROUNDED: taffy::Point<f32> = taffy::Point {
+        x: f32::NAN,
+        y: f32::NAN,
+    };
+
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -210,6 +216,7 @@ impl LayoutData {
             final_layout: Layout::new(),
             scrollable_overflow: KurboRect::ZERO,
             unsnapped: UnsnappedBox::ZERO,
+            rounded_at: Self::NOT_ROUNDED,
             cold: None,
             #[cfg(feature = "writing-mode")]
             writing_mode: stylo_taffy::WritingMode::empty(),

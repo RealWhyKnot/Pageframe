@@ -244,6 +244,10 @@ impl LayoutPassState<'_> {
         parent_pos: Point<f32>,
         snap: super::round::DeviceSnap,
     ) {
+        let keeps_rounding = !placer_wm.is_vertical();
+        if keeps_rounding && self.rounding_is_current(node_id, parent_pos) {
+            return;
+        }
         let node = &self.doc.nodes[dom_node_id(node_id)];
         let overflow = node.layout_style().overflow();
         let is_scroll_container =
@@ -273,6 +277,9 @@ impl LayoutPassState<'_> {
         }
         let physical = |layout| physical_layout(layout, wm, size, false);
         self.snap_table_parts(node_id, physical, pos, snap);
+        if keeps_rounding {
+            self.keep_rounding(node_id, parent_pos);
+        }
     }
 }
 

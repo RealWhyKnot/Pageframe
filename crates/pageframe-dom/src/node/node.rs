@@ -288,7 +288,9 @@ impl Node {
 
     #[inline]
     pub fn unrounded_layout_mut(&mut self) -> &mut Layout {
-        &mut self.layout_data_mut().unrounded_layout
+        let layout_data = self.layout_data_mut();
+        layout_data.rounded_at = LayoutData::NOT_ROUNDED;
+        &mut layout_data.unrounded_layout
     }
 
     #[inline]

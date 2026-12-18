@@ -664,6 +664,7 @@ impl BaseDocument {
         // println!("\n\nRESOLVE LAYOUT\n===========\n");
 
         let snap = crate::layout::round::DeviceSnap::new(self.viewport.scale());
+        self.forget_rounding_at_another_scale();
         {
             let mut state = LayoutPassState::new(self);
             #[cfg(feature = "writing-mode")]
