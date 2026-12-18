@@ -1260,10 +1260,12 @@ impl taffy::CacheTree for LayoutPassState<'_> {
         node_id: NodeId,
         inputs: &taffy::LayoutInput,
     ) -> Option<taffy::LayoutOutput> {
-        self.node_from_id_mut(node_id)
+        let exact = self
+            .node_from_id_mut(node_id)
             .try_layout_data_mut()?
             .cache
-            .get(inputs)
+            .get(inputs);
+        exact.or_else(|| self.final_layout_at_another_parent_height(node_id, inputs))
     }
 
     #[inline]

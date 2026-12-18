@@ -1,3 +1,5 @@
+mod parent_height;
+
 use taffy::tree::ClearState;
 use taffy::{
     AvailableSpace, Baselines, CollapsibleMarginSet, LayoutInput, LayoutOutput, OofCandidates,
@@ -15,6 +17,7 @@ const SIGN_BIT_2: u64 = 1_u64 << 31;
 const BOTH_SIGN_BITS_MASK: u64 = SIGN_BIT_1 | SIGN_BIT_2;
 const NON_SIGN_BITS_MASK: u64 = !BOTH_SIGN_BITS_MASK;
 const X_AXIS_VALUE_MASK: u64 = 0xFFFF_FFFF_0000_0000_u64;
+const PARENT_WIDTH_AND_AXIS_MASK: u64 = X_AXIS_VALUE_MASK | BOTH_SIGN_BITS_MASK;
 
 const FINAL_FLAG_PRESENT: u8 = 1 << 0;
 const FINAL_FLAG_KD_WIDTH_DEFINITE: u8 = 1 << 1;
@@ -307,6 +310,26 @@ impl CompactLayoutCache {
             }
             RunMode::PerformHiddenLayout => None,
         }
+    }
+
+    #[must_use]
+    pub(crate) fn final_layout_at_any_parent_height(
+        &self,
+        input: &LayoutInput,
+    ) -> Option<LayoutOutput> {
+        if input.run_mode != RunMode::PerformLayout
+            || !self.has_final_entry()
+            || self.mode != CacheMode::from(input)
+        {
+            return None;
+        }
+        let key = CacheKey::from(input);
+        let cached = self.final_key();
+        let matches = cached.kd_available_space == key.kd_available_space
+            && cached.known_dimensions_are_definite == key.known_dimensions_are_definite
+            && cached.parent_size & PARENT_WIDTH_AND_AXIS_MASK
+                == key.parent_size & PARENT_WIDTH_AND_AXIS_MASK;
+        matches.then(|| self.reconstruct_final_output())
     }
 
     pub fn store(&mut self, input: &LayoutInput, layout_output: LayoutOutput) {
