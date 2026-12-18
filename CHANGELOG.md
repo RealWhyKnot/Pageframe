@@ -13,6 +13,7 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - Let apps thread style calculation (9de53ab)
 - **script:** Fill in navigator and overlay (055b5c7)
 - **script:** Add import.meta url and resolve (6888ba4)
+- **script:** Add a switch to mute audio (1eadc2f)
 
 ### Changed
 
@@ -24,6 +25,7 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **dom:** Skip counter recount on text edits (5855a24)
 - **dom:** Keep cached sizes across sizing modes (c4b7718)
 - **dom:** Skip rounding for settled boxes (4ac4c19)
+- **dom:** Relayout only the box that changed (80659fd)
 
 ### Fixed
 
