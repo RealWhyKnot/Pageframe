@@ -19,6 +19,7 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **shell:** Retry busy frames sooner (bc54457)
 - **render:** Speed up rounded corners (a7402db)
 - **dom:** Reuse parsed icons and id lookups (8897cf0)
+- **dom:** Keep row layouts on reflow (e7742f0)
 
 ### Fixed
 
