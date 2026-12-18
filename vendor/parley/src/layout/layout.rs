@@ -229,6 +229,11 @@ impl<B: Brush> Layout<B> {
         self.data.indent_options = options;
     }
 
+    /// Returns the text indent set by [`Layout::set_text_indent`].
+    pub fn text_indent(&self) -> (f32, IndentOptions) {
+        (self.data.indent_amount, self.data.indent_options)
+    }
+
     /// Sets whether an in-flow inline box with no size still gives its line the strut height,
     /// as CSS does outside quirks mode. Off by default.
     ///

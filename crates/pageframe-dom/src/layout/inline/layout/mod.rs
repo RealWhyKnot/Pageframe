@@ -422,7 +422,7 @@ impl LayoutPassState<'_> {
         let pbw = params.pbw;
         params.inputs.known_dimensions.width.map_or_else(
             || {
-                let content_sizes = inline_layout.layout.calculate_content_widths();
+                let content_sizes = inline_layout.content_widths();
                 let min_content_width = content_sizes.min;
                 let max_content_width = content_sizes.max;
 
@@ -538,7 +538,7 @@ fn resolve_inline_available_space(
 }
 
 fn compute_max_advance(inline_layout: &mut TextLayout, width: f32, pbw: f32) -> f32 {
-    let max_content_width = inline_layout.layout.calculate_content_widths().max;
+    let max_content_width = inline_layout.content_widths().max;
     let fit_width = width.max(max_content_width);
     let rounding_error = (fit_width + pbw).abs() * 8.0 * f32::EPSILON;
     if (max_content_width - width).abs() <= rounding_error {

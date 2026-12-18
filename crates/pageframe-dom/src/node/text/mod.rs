@@ -148,9 +148,14 @@ impl TextLayout {
     }
 
     pub fn content_widths(&mut self) -> ContentWidths {
-        *self
-            .content_widths
-            .get_or_insert_with(|| self.layout.calculate_content_widths())
+        let (indent, _) = self.layout.text_indent();
+        let keeps = indent == 0.0 && self.layout.inline_boxes().len() == 0;
+        if keeps && let Some(widths) = self.content_widths {
+            return widths;
+        }
+        let widths = self.layout.calculate_content_widths();
+        self.content_widths = keeps.then_some(widths);
+        widths
     }
 }
 
