@@ -27,6 +27,9 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **dom:** Skip rounding for settled boxes (4ac4c19)
 - **dom:** Relayout only the box that changed (80659fd)
 - **dom:** Keep text edits in their box (6787aa8)
+- **dom:** Keep text widths between passes (1a1a67e)
+- **dom:** Skip snapping zero lengths (caeb9eb)
+- **dom:** Snap each box edge once (5e62bc7)
 
 ### Fixed
 
