@@ -4,9 +4,15 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 
 ## Unreleased
 
+### Breaking
+
+- **deps:** Move to usvg 0.51 and winit beta 5 (107d49b)
+
 ### Added
 
 - Let apps thread style calculation (9de53ab)
+- **script:** Fill in navigator and overlay (055b5c7)
+- **script:** Add import.meta url and resolve (6888ba4)
 
 ### Changed
 
