@@ -24,6 +24,8 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 
 - **dom:** Recheck :has() after inserts (5d7e988)
 - **render:** Clip every layer on busy pages (ab5f085)
+- **deps:** Restore the Linux build (297d047)
+- **dom:** Draw checkbox and radio pseudos (12a0200)
 
 ---
 
