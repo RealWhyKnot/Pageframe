@@ -507,6 +507,9 @@ impl LayoutPassState<'_> {
             return output;
         }
         if *tag == *"input" {
+            if let Some(output) = self.layout_toggle_with_pseudos(node_id, inputs) {
+                return output;
+            }
             let form_control = self.form_control_metrics(dom_id);
             let (font_size, line_height) = resolved_font_metrics(&self.nodes[dom_id]);
             if let Some(output) = layout_input_element(
@@ -579,6 +582,35 @@ impl LayoutPassState<'_> {
             },
         );
         self.layout_editor(node_id, inputs, output)
+    }
+
+    fn layout_toggle_with_pseudos(
+        &mut self,
+        node_id: NodeId,
+        mut inputs: taffy::tree::LayoutInput,
+    ) -> Option<taffy::tree::LayoutOutput> {
+        let node = &mut self.nodes[dom_node_id(node_id)];
+        let input_type = node.element_data()?.input_type();
+        if !matches!(input_type.as_deref(), Some("checkbox" | "radio"))
+            || !construct::has_only_pseudo_children(node)
+        {
+            return None;
+        }
+        let is_native = is_native_toggle(node);
+        if is_native {
+            let native = layout_input_element(node, inputs, None, None, None)?;
+            if inputs.run_mode == RunMode::ComputeSize {
+                return Some(native);
+            }
+            inputs.known_dimensions = native.size.map(Some);
+        }
+        let mut output = self.layout_container_element(node_id, inputs, None, false);
+        if is_native {
+            let border_edge = Some(output.size.height);
+            output.baselines.first = output.baselines.first.or(border_edge);
+            output.baselines.last = output.baselines.last.or(border_edge);
+        }
+        Some(output)
     }
 
     fn layout_editor(
@@ -817,6 +849,15 @@ fn resolved_font_metrics(node: &Node) -> (Option<f32>, Option<f32>) {
     })
 }
 
+pub(crate) fn is_native_toggle(node: &Node) -> bool {
+    node.element_data().is_some_and(|element| {
+        element.name.local == local_name!("input")
+            && matches!(element.input_type().as_deref(), Some("checkbox" | "radio"))
+    }) && node
+        .primary_styles()
+        .is_some_and(|style| style.get_box().appearance != Appearance::None)
+}
+
 fn layout_input_element(
     node: &mut Node,
     inputs: taffy::tree::LayoutInput,
@@ -828,6 +869,7 @@ fn layout_input_element(
     match input_type.as_deref() {
         Some("hidden") => Some(taffy::LayoutOutput::HIDDEN),
         Some("checkbox" | "radio") => {
+            let is_native = is_native_toggle(node);
             let mut output = compute_leaf_layout(
                 inputs,
                 &node.layout_style(),
@@ -835,7 +877,7 @@ fn layout_input_element(
                 |_known_size, _available_space| {
                     let side = node
                         .primary_styles()
-                        .filter(|style| style.get_box().appearance != Appearance::None)
+                        .filter(|_| is_native)
                         .map_or(0.0, |style| {
                             NATIVE_TOGGLE_SIDE * style.effective_zoom.value()
                         });
@@ -845,8 +887,10 @@ fn layout_input_element(
                     }
                 },
             );
-            output.baselines.first = Some(output.size.height);
-            output.baselines.last = Some(output.size.height);
+            if is_native {
+                output.baselines.first = Some(output.size.height);
+                output.baselines.last = Some(output.size.height);
+            }
             Some(output)
         }
         Some("date" | "time" | "datetime-local" | "month" | "week") => {

@@ -477,6 +477,10 @@ pub(crate) fn collect_layout_children(
     collect_layout_children_with_wrap(doc, container_node_id, out, None);
 }
 
+pub(super) fn has_only_pseudo_children(node: &Node) -> bool {
+    node.children.is_empty() && (node.before().is_some() || node.after().is_some())
+}
+
 fn try_construct_special_element(doc: &mut BaseDocument, container_node_id: NodeId) -> bool {
     if matches!(
         doc.nodes[container_node_id]
@@ -510,7 +514,7 @@ fn try_construct_special_element(doc: &mut BaseDocument, container_node_id: Node
             return true;
         } else if matches!(type_attr, Some("checkbox" | "radio")) {
             create_checkbox_input(doc, container_node_id);
-            return true;
+            return !has_only_pseudo_children(&doc.nodes[container_node_id]);
         } else if matches!(
             type_attr,
             Some("date" | "time" | "datetime-local" | "month" | "week")
@@ -628,6 +632,15 @@ fn collect_flow_layout_children(
     collect_complex_layout_children(doc, container_node_id, out, false, block_item_needs_wrap);
 }
 
+fn unhoist(doc: &mut BaseDocument, node_id: NodeId) {
+    if let Some(cb_id) = doc.nodes[node_id].take_oof_containing_block()
+        && let Some(cb) = doc.nodes.get_mut(cb_id)
+        && let Some(tree) = cb.try_box_tree_mut()
+    {
+        tree.hoisted_children.retain(|&child| child != node_id);
+    }
+}
+
 pub(super) fn evict_display_none_subtree(doc: &mut BaseDocument, root_id: NodeId) {
     let mut stack = vec![root_id];
     while let Some(node_id) = stack.pop() {
@@ -655,12 +668,7 @@ pub(super) fn evict_display_none_subtree(doc: &mut BaseDocument, root_id: NodeId
                 child.set_oof_containing_block(None);
             }
         }
-        if let Some(cb_id) = doc.nodes[node_id].take_oof_containing_block()
-            && let Some(cb) = doc.nodes.get_mut(cb_id)
-            && let Some(tree) = cb.try_box_tree_mut()
-        {
-            tree.hoisted_children.retain(|&child| child != node_id);
-        }
+        unhoist(doc, node_id);
 
         let node = &mut doc.nodes[node_id];
         node.flags.reset_construction_flags();
@@ -875,6 +883,7 @@ fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
     ] {
         // Delete psuedo element if it exists but shouldn't
         if let (Some(pe_node_id), None) = (pe_node_id, &pe_style) {
+            unhoist(doc, pe_node_id);
             doc.remove_and_drop_pe(pe_node_id);
             let node = &mut doc.nodes[node_id];
             node.set_pe_by_index(idx, None);

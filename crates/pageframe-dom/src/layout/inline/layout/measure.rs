@@ -1,5 +1,5 @@
 use super::LayoutPassState;
-use crate::layout::resolve_calc_value;
+use crate::layout::{is_native_toggle, resolve_calc_value};
 use crate::node::TextLayout;
 use pageframe_traits::node_id::NodeId;
 use style::values::computed::{BaselineSource, Contain};
@@ -278,6 +278,7 @@ impl LayoutPassState<'_> {
             && matches!(props.baseline_policy, BaselinePolicy::Last)
             && !self.nodes[box_id].flags.is_inline_root()
             && !self.nodes[box_id].is_ruby_box()
+            && !is_native_toggle(&self.nodes[box_id])
             && self.nodes[box_id]
                 .layout_children()
                 .is_some_and(|children| !children.is_empty());
