@@ -213,10 +213,11 @@ impl BaseDocument {
             if !self.update_container_sizes() {
                 break;
             }
-            let cq_traversed = self.resolve_stylist_inner(current_time_for_animations);
+            self.resolve_stylist(current_time_for_animations);
             refresh_placeholder_styles(self);
-            if cq_traversed {
+            if self.generated_content_dirty {
                 self.resolve_generated_content();
+                self.generated_content_dirty = false;
             }
             let _ = self.propagate_root_damage(root_node_id);
             self.resolve_layout_children();
@@ -285,16 +286,16 @@ impl BaseDocument {
         }
         self.flush_pending_device_changes();
 
-        let mut style_traversed = self.resolve_stylist_inner(current_time_for_animations);
+        self.resolve_stylist(current_time_for_animations);
         if self
             .focus_node_id
             .is_some_and(|id| !self.can_retain_focus(id))
         {
             self.clear_focus();
-            style_traversed |= self.resolve_stylist_inner(current_time_for_animations);
+            self.resolve_stylist(current_time_for_animations);
         }
         refresh_placeholder_styles(self);
-        if style_traversed || self.generated_content_dirty || !self.incremental_layout {
+        if self.generated_content_dirty || !self.incremental_layout {
             self.resolve_generated_content();
             self.generated_content_dirty = false;
         }

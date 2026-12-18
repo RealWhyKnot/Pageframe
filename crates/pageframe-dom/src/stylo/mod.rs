@@ -7,11 +7,11 @@ use num_traits::ToPrimitive as _;
 use pageframe_traits::node_id::NodeId;
 use std::num::NonZeroUsize;
 use std::ptr::NonNull;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use crate::StyleThreading;
-use crate::layout::damage::compute_layout_damage;
+use crate::layout::damage::{GENERATED_TEXT, compute_layout_damage};
 use crate::node::{ElementData, Node, NodeData};
 use markup5ever::{LocalName, LocalNameStaticSet, Namespace, NamespaceStaticSet, local_name, ns};
 use selectors::bloom::BLOOM_HASH_MASK;
@@ -180,20 +180,25 @@ impl crate::document::BaseDocument {
     }
 
     pub fn resolve_stylist(&mut self, now: f64) {
-        let _ = self.resolve_stylist_inner(now);
-    }
-
-    pub(crate) fn resolve_stylist_inner(&mut self, now: f64) -> bool {
         self.tick_web_animations();
-        let traversed = self.restyle_pass(now);
+        self.restyle_pass(now);
         self.queue_stale_web_animation_effects();
         if self.web_animations.is_awaiting_style() && self.retry_web_animations_awaiting_style() {
-            return self.restyle_pass(now) || traversed;
+            self.restyle_pass(now);
         }
-        traversed
     }
 
-    fn restyle_pass(&mut self, now: f64) -> bool {
+    fn clear_snapshots(&mut self) {
+        for opaque in self.snapshots.keys() {
+            let id = opaque_node_id(*opaque);
+            if let Some(node) = self.nodes.get_mut(id) {
+                node.set_has_snapshot(false);
+            }
+        }
+        self.snapshots.clear();
+    }
+
+    fn restyle_pass(&mut self, now: f64) {
         style::thread_state::enter(ThreadState::LAYOUT);
 
         let Some(root_id) = TDocument::as_node(&&self.nodes[self.root_node_id])
@@ -202,7 +207,7 @@ impl crate::document::BaseDocument {
             .map(|el| el.id)
         else {
             style::thread_state::exit(ThreadState::LAYOUT);
-            return false;
+            return;
         };
 
         // Mark actively animating nodes as dirty
@@ -210,7 +215,12 @@ impl crate::document::BaseDocument {
 
         let inserted_subtrees = std::mem::take(&mut self.inserted_subtrees);
 
-        let (traversed, nodes_needing_style_image_flush, placeholder_hosts, container_nodes) = {
+        let (
+            nodes_needing_style_image_flush,
+            placeholder_hosts,
+            container_nodes,
+            generated_text_changed,
+        ) = {
             let guard = self.guard.read();
             let guards = StylesheetGuards {
                 author: &guard,
@@ -241,11 +251,11 @@ impl crate::document::BaseDocument {
             let root = self.root_element();
             let token = RecalcStyle::pre_traverse(root, &context);
 
-            let traversed = token.should_traverse();
             let mut nodes_needing_style_image_flush = Vec::new();
             let mut placeholder_hosts = Vec::new();
             let mut container_nodes = Vec::new();
-            if traversed {
+            let mut generated_text_changed = false;
+            if token.should_traverse() {
                 // Style the elements, resolving their data
                 let mut style_traverser = RecalcStyle::new(context);
                 // `Sequential` bypasses Stylo's global pool. See `StyleThreading`.
@@ -281,26 +291,22 @@ impl crate::document::BaseDocument {
                         .get_mut()
                         .unwrap_or_else(PoisonError::into_inner),
                 );
+                generated_text_changed = style_traverser.generated_text_changed.into_inner();
             }
             (
-                traversed,
                 nodes_needing_style_image_flush,
                 placeholder_hosts,
                 container_nodes,
+                generated_text_changed,
             )
         };
+        self.generated_content_dirty |= generated_text_changed;
         self.pending_placeholder_hosts.extend(placeholder_hosts);
         self.pending_style_image_nodes
             .extend(nodes_needing_style_image_flush);
         self.container_nodes.extend(container_nodes);
 
-        for opaque in self.snapshots.keys() {
-            let id = opaque_node_id(*opaque);
-            if let Some(node) = self.nodes.get_mut(id) {
-                node.set_has_snapshot(false);
-            }
-        }
-        self.snapshots.clear();
+        self.clear_snapshots();
 
         self.cleanup_animations_after_restyle();
 
@@ -308,7 +314,6 @@ impl crate::document::BaseDocument {
         self.stylist.rule_tree().maybe_gc();
 
         style::thread_state::exit(ThreadState::LAYOUT);
-        traversed
     }
 
     /// Compute the style of an element which the regular style traversal
@@ -1651,6 +1656,7 @@ pub(crate) struct RecalcStyle<'a> {
     nodes_needing_style_image_flush: Mutex<Vec<NodeId>>,
     placeholder_hosts: Mutex<Vec<NodeId>>,
     container_nodes: Mutex<Vec<NodeId>>,
+    generated_text_changed: AtomicBool,
 }
 
 impl<'a> RecalcStyle<'a> {
@@ -1660,6 +1666,7 @@ impl<'a> RecalcStyle<'a> {
             nodes_needing_style_image_flush: Mutex::new(Vec::new()),
             placeholder_hosts: Mutex::new(Vec::new()),
             container_nodes: Mutex::new(Vec::new()),
+            generated_text_changed: AtomicBool::new(false),
         }
     }
 }
@@ -1705,6 +1712,9 @@ impl<'dom> DomTraversal<PageframeNode<'dom>> for RecalcStyle<'_> {
                 // Mark the ancestor chain so that the damage propagation pass
                 // visits this element.
                 el.mark_damaged();
+                if data.damage.contains(GENERATED_TEXT) {
+                    self.generated_text_changed.store(true, Ordering::Relaxed);
+                }
 
                 if data
                     .styles

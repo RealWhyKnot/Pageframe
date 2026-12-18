@@ -44,6 +44,9 @@ pub(crate) const CONSTRUCT_DESCENDENT: RestyleDamage =
 pub(crate) const ALL_DAMAGE: RestyleDamage =
     RestyleDamage::from_bits_retain(0b_0000_0000_1110_1111);
 
+pub(crate) const GENERATED_TEXT: RestyleDamage =
+    RestyleDamage::from_bits_retain(0b_0000_0001_0000_0000);
+
 impl BaseDocument {
     fn relayout_viewport_body(&mut self, root_id: NodeId) {
         let root = &self.nodes[root_id];
@@ -392,6 +395,19 @@ fn is_construction_boundary(node: &Node) -> bool {
 }
 
 pub(crate) fn compute_layout_damage(old: &ComputedValues, new: &ComputedValues) -> RestyleDamage {
+    let old_counters = old.get_counters();
+    let new_counters = new.get_counters();
+    let generated_text_changed = old.get_box().display != new.get_box().display
+        || (!std::ptr::eq(old_counters, new_counters) && old_counters != new_counters)
+        || old.get_list().quotes != new.get_list().quotes;
+    if generated_text_changed {
+        box_and_layout_damage(old, new) | GENERATED_TEXT
+    } else {
+        box_and_layout_damage(old, new)
+    }
+}
+
+fn box_and_layout_damage(old: &ComputedValues, new: &ComputedValues) -> RestyleDamage {
     let box_tree_needs_rebuild = || {
         let old_box = old.get_box();
         let new_box = new.get_box();
