@@ -1098,7 +1098,7 @@ impl DocumentMutator<'_> {
             node.sibling_index.store(u32::MAX, Ordering::Relaxed);
             self.queue_disabled_refresh(node_id, parent_id);
             self.mutations_occurred |= node_is_in_document;
-            if node_is_in_document {
+            if node_is_in_document && self.doc.nodes[node_id].is_element() {
                 self.doc.generated_content_dirty = true;
             }
             let parent = &mut self.doc.nodes[parent_id];
@@ -1195,7 +1195,7 @@ impl DocumentMutator<'_> {
                 self.restyle_for_child_list_change(parent_id, index..index);
             }
             if parent_is_in_doc {
-                self.doc.generated_content_dirty = true;
+                self.doc.generated_content_dirty |= node.as_ref().is_some_and(Node::is_element);
                 devtools!(
                     self,
                     MutationRecord::NodeRemoved(NodeRemoved { parent_id, node_id })
@@ -1232,7 +1232,7 @@ impl DocumentMutator<'_> {
         } else if parent_is_in_doc {
             self.restyle_for_child_list_change(node_id, 0..0);
         }
-        if parent_is_in_doc && !children.is_empty() {
+        if parent_is_in_doc && children.iter().any(|id| self.doc.nodes[*id].is_element()) {
             self.doc.generated_content_dirty = true;
         }
 
@@ -1543,7 +1543,8 @@ impl DocumentMutator<'_> {
         let bulk = self.is_bulk_parse();
         let new_parent_is_in_document = self.doc.nodes[parent_id].flags.is_in_document();
         self.mutations_occurred |= new_parent_is_in_document && !child_ids.is_empty();
-        if new_parent_is_in_document && !child_ids.is_empty() {
+        if new_parent_is_in_document && child_ids.iter().any(|id| self.doc.nodes[*id].is_element())
+        {
             self.doc.generated_content_dirty = true;
         }
 
