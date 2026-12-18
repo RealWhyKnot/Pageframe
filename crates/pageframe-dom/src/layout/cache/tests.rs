@@ -231,21 +231,19 @@ fn retrieving_with_a_different_mode_misses_and_keeps_entries() {
 }
 
 #[test]
-fn storing_with_a_different_mode_drops_existing_entries() {
-    for other in other_modes(measure_input(3.0)) {
+fn entries_stored_with_different_modes_live_side_by_side() {
+    for other in other_modes(measure_input(1.0)) {
         let mut cache = CompactLayoutCache::new();
         cache.store(&perform_layout_input(100.0, 50.0), output(1.0));
         cache.store(&measure_input(1.0), output(2.0));
 
         cache.store(&other, output(3.0));
         assert_eq!(cache.get(&other), Some(output(3.0)));
-        assert!(!cache.has_final_entry());
-
-        cache.store(&measure_input(4.0), output(4.0));
-        assert_eq!(cache.get(&perform_layout_input(100.0, 50.0)), None);
-        assert_eq!(cache.get(&measure_input(1.0)), None);
-        assert_eq!(cache.get(&other), None);
-        assert_eq!(cache.get(&measure_input(4.0)), Some(output(4.0)));
+        assert_eq!(cache.get(&measure_input(1.0)), Some(output(2.0)));
+        assert_eq!(
+            cache.get(&perform_layout_input(100.0, 50.0)),
+            Some(output(1.0))
+        );
     }
 
     for other in other_modes(perform_layout_input(100.0, 50.0)) {
@@ -255,8 +253,8 @@ fn storing_with_a_different_mode_drops_existing_entries() {
 
         cache.store(&other, output(3.0));
         assert_eq!(cache.get(&other), Some(output(3.0)));
-        assert!(cache.extra.is_none());
         assert_eq!(cache.get(&perform_layout_input(100.0, 50.0)), None);
+        assert_eq!(cache.get(&measure_input(1.0)), Some(output(2.0)));
     }
 }
 

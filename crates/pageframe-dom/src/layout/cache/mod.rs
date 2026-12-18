@@ -69,6 +69,7 @@ struct CacheKey {
     kd_available_space: u64,
     parent_size: u64,
     known_dimensions_are_definite: Size<bool>,
+    mode: CacheMode,
 }
 
 impl CacheKey {
@@ -106,6 +107,7 @@ impl From<&LayoutInput> for CacheKey {
                 .zip_map(input.known_dimensions, |is_definite, known| {
                     is_definite || known.is_none()
                 }),
+            mode: CacheMode::from(input),
         }
     }
 }
@@ -227,6 +229,7 @@ impl CompactLayoutCache {
                 width: (self.final_flags & FINAL_FLAG_KD_WIDTH_DEFINITE) != 0,
                 height: (self.final_flags & FINAL_FLAG_KD_HEIGHT_DEFINITE) != 0,
             },
+            mode: self.mode,
         }
     }
 
@@ -280,9 +283,6 @@ impl CompactLayoutCache {
 
     #[inline]
     pub fn get(&mut self, input: &LayoutInput) -> Option<LayoutOutput> {
-        if self.mode != CacheMode::from(input) {
-            return None;
-        }
         let key = CacheKey::from(input);
         match input.run_mode {
             RunMode::PerformLayout => {
@@ -297,6 +297,7 @@ impl CompactLayoutCache {
                 for (index, entry) in entries.iter().enumerate() {
                     let Some(entry) = entry else { continue };
                     if entry.key.kd_available_space == key.kd_available_space
+                        && entry.key.mode == key.mode
                         && entry.key.known_dimensions_are_definite
                             == key.known_dimensions_are_definite
                         && entry.key.x_axis_parent_size() == key.x_axis_parent_size()
@@ -336,14 +337,12 @@ impl CompactLayoutCache {
         if input.run_mode == RunMode::PerformHiddenLayout {
             return;
         }
-        let mode = CacheMode::from(input);
-        if self.mode != mode {
-            self.clear();
-            self.mode = mode;
-        }
         let key = CacheKey::from(input);
         match input.run_mode {
-            RunMode::PerformLayout => self.store_final_layout(key, layout_output),
+            RunMode::PerformLayout => {
+                self.mode = key.mode;
+                self.store_final_layout(key, layout_output);
+            }
             RunMode::ComputeSize => self.store_measure_entry(key, &layout_output),
             RunMode::PerformHiddenLayout => {}
         }

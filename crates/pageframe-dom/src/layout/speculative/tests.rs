@@ -585,7 +585,6 @@ fn size_probe_clears_ancestor_regained_mid_probe() {
     state.guard_size_probe(crate::taffy_node_id(field), RunMode::ComputeSize, |state| {
         state.release_final_layouts(text_box);
         state.cache_store(crate::taffy_node_id(field), &perform, out.clone());
-        state.cache_store(crate::taffy_node_id(text_box), &perform, out.clone());
         state.cache_store(crate::taffy_node_id(text_box), &content, out.clone());
         assert!(!state.nodes[text_box].layout_data().cache.has_final_entry());
         assert!(state.nodes[field].layout_data().cache.has_final_entry());
