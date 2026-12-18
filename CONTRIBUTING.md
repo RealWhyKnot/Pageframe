@@ -28,7 +28,7 @@ Run these checks before you open a PR. They work on Windows, macOS and Linux.
 
 - `cargo fmt --check`
 - `cargo clippy --workspace --all-targets --locked -- -D warnings`
-- `cargo test --workspace --all-targets --locked`
+- `cargo test --workspace --all-targets --locked` (set `PAGEFRAME_MUTE_AUDIO=1` to keep media tests silent)
 
 ## If we agree on a PR
 

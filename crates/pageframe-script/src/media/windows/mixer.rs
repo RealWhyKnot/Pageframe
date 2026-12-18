@@ -194,6 +194,7 @@ struct Output {
     client: IAudioClient,
     render: IAudioRenderClient,
     size: u32,
+    muted: bool,
 }
 
 impl Output {
@@ -228,6 +229,8 @@ impl Output {
                 client,
                 render,
                 size,
+                muted: std::env::var_os("PAGEFRAME_MUTE_AUDIO")
+                    .is_some_and(|value| !value.is_empty() && value != "0"),
             })
         }
     }
@@ -252,8 +255,9 @@ impl Output {
         unsafe {
             let data = self.render.GetBuffer(count)?;
             let out = std::slice::from_raw_parts_mut(data, written * 4);
+            let gain = if self.muted { 0.0 } else { 1.0 };
             for (target, sample) in out.as_chunks_mut::<4>().0.iter_mut().zip(scratch.iter()) {
-                *target = sample.clamp(-1.0, 1.0).to_ne_bytes();
+                *target = (sample.clamp(-1.0, 1.0) * gain).to_ne_bytes();
             }
             self.render.ReleaseBuffer(count, 0)
         }
