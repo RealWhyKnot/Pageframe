@@ -26,6 +26,7 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **dom:** Keep cached sizes across sizing modes (c4b7718)
 - **dom:** Skip rounding for settled boxes (4ac4c19)
 - **dom:** Relayout only the box that changed (80659fd)
+- **dom:** Keep text edits in their box (6787aa8)
 
 ### Fixed
 
@@ -34,6 +35,8 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **deps:** Restore the Linux build (297d047)
 - **dom:** Draw checkbox and radio pseudos (12a0200)
 - Survive deeply nested pages (ac0bf02)
+- **dom:** Rewrap text when floats change (9be68da)
+- **dom:** Match :empty like Chrome (4996efd)
 
 ---
 
