@@ -17,6 +17,7 @@ const JS_FILES: &[&str] = &[
     "runtime/bootstrap/location.js",
     "runtime/bootstrap/media.js",
     "runtime/bootstrap/mutation_observer.js",
+    "runtime/bootstrap/navigator.js",
     "runtime/bootstrap/observers.js",
     "runtime/bootstrap/range.js",
     "runtime/bootstrap/style.js",

@@ -317,13 +317,15 @@ pub(super) fn install_proto_traps(
     if let Ok(navigator) = global.get(js_string!("navigator"), context)
         && let Some(navigator_obj) = navigator.as_object()
     {
-        define_lazy_proto_accessor(
-            ctx,
-            &navigator_obj,
-            "clipboard",
-            MOD_WEB_APIS,
-            ProtoAccess::ReadOnly,
-            context,
-        );
+        for prop in ["clipboard", "windowControlsOverlay"] {
+            define_lazy_proto_accessor(
+                ctx,
+                &navigator_obj,
+                prop,
+                MOD_WEB_APIS,
+                ProtoAccess::ReadOnly,
+                context,
+            );
+        }
     }
 }

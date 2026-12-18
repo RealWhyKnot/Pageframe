@@ -1,4 +1,5 @@
-use boa_engine::object::ObjectInitializer;
+use boa_engine::object::builtins::JsArray;
+use boa_engine::object::{IntegrityLevel, ObjectInitializer};
 use boa_engine::property::Attribute;
 use boa_engine::{Context, JsResult, JsString, JsValue, NativeFunction, Source, js_string};
 
@@ -40,7 +41,7 @@ const STYLESHEETS_JS: &str = lazy_iife!("stylesheets.js", "stylesheets_rules.js"
 const CANVAS_JS: &str = lazy_iife!("canvas.js");
 const NETWORK_JS: &str = lazy_iife!("url_search_params.js", "fetch.js", "event_source.js");
 const OBSERVERS_JS: &str = lazy_iife!("observers.js", "mutation_observer.js");
-const WEB_APIS_JS: &str = lazy_iife!("web_apis.js");
+const WEB_APIS_JS: &str = lazy_iife!("web_apis.js", "navigator.js");
 const LOCATION_JS: &str = lazy_iife!("location.js");
 const STYLE_JS: &str = lazy_iife!("style.js");
 const EVENTS_EXT_JS: &str = lazy_iife!("events_ext.js");
@@ -165,14 +166,68 @@ fn register_window_globals(ctx: &DomCtx, context: &mut Context) {
     register_global(context, "top", global);
     register_global(context, "opener", JsValue::null());
 
-    // `navigator`
-    let navigator = ObjectInitializer::new(context)
+    register_navigator(context);
+}
+
+const NAVIGATOR_TEXT: [(&str, &str); 8] = [
+    ("userAgent", "Mozilla/5.0 (compatible; Pageframe)"),
+    ("appCodeName", "Mozilla"),
+    ("appName", "Netscape"),
+    ("appVersion", "5.0 (compatible; Pageframe)"),
+    ("product", "Gecko"),
+    ("productSub", "20030107"),
+    ("vendor", ""),
+    ("language", "en-US"),
+];
+
+const fn navigator_platform() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "Win32"
+    } else if cfg!(target_os = "macos") {
+        "MacIntel"
+    } else {
+        "Linux x86_64"
+    }
+}
+
+fn register_navigator(context: &mut Context) {
+    let languages = JsArray::from_iter(
+        [js_string!("en-US").into(), js_string!("en").into()],
+        context,
+    );
+    languages
+        .set_integrity_level(IntegrityLevel::Frozen, context)
+        .expect("a fresh array can be frozen");
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let cores = u32::try_from(cores).unwrap_or(u32::MAX);
+    let mut navigator = ObjectInitializer::new(context);
+    for (name, value) in NAVIGATOR_TEXT {
+        navigator.property(
+            JsString::from(name),
+            JsString::from(value),
+            Attribute::all(),
+        );
+    }
+    navigator
         .property(
-            js_string!("userAgent"),
-            js_string!("Mozilla/5.0 (compatible; Pageframe)"),
+            js_string!("platform"),
+            JsString::from(navigator_platform()),
             Attribute::all(),
         )
-        .build();
+        .property(js_string!("languages"), languages, Attribute::all())
+        .property(js_string!("onLine"), true, Attribute::all())
+        .property(js_string!("cookieEnabled"), true, Attribute::all())
+        .property(js_string!("webdriver"), false, Attribute::all())
+        .property(js_string!("pdfViewerEnabled"), false, Attribute::all())
+        .property(js_string!("maxTouchPoints"), 0, Attribute::all())
+        .property(js_string!("hardwareConcurrency"), cores, Attribute::all())
+        .property(js_string!("doNotTrack"), JsValue::null(), Attribute::all())
+        .function(
+            NativeFunction::from_fn_ptr(|_, _, _| Ok(JsValue::from(false))),
+            js_string!("javaEnabled"),
+            0,
+        );
+    let navigator = navigator.build();
     register_global(context, "navigator", navigator.into());
 }
 
