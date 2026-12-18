@@ -31,9 +31,12 @@ impl LayoutPassState<'_> {
     }
 
     fn release_ancestor_final_layouts(&mut self, node_id: crate::NodeId) {
+        if self.settling == Some(node_id) {
+            return;
+        }
         let mut current = self.layout_ancestor(node_id);
         while let Some(ancestor) = current {
-            if !self.release_final_layout(ancestor) {
+            if !self.release_final_layout(ancestor) || self.settling == Some(ancestor) {
                 break;
             }
             current = self.layout_ancestor(ancestor);

@@ -169,6 +169,13 @@ impl BaseDocument {
                 damage_for_parent.insert(CONSTRUCT_FC);
             }
         }
+        if damage.intersects(ONLY_RELAYOUT | CONSTRUCT_BOX | CONSTRUCT_FC)
+            && !own_damage.contains(ONLY_RELAYOUT)
+            && !damage_for_parent.intersects(CONSTRUCT_BOX | CONSTRUCT_FC)
+            && self.keep_relayout_boundary(node_id)
+        {
+            damage_for_parent.remove(ONLY_RELAYOUT);
+        }
 
         let node = &mut self.nodes[node_id];
 

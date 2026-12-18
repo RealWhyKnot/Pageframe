@@ -1,4 +1,7 @@
 mod parent_height;
+mod replay;
+
+pub(crate) use replay::RecordedLayouts;
 
 use taffy::tree::ClearState;
 use taffy::{
@@ -183,6 +186,7 @@ pub struct CompactLayoutCache {
     recently_used_entries: u16,
     next_measure_entry: u8,
     is_empty: bool,
+    unverifiable: bool,
     mode: CacheMode,
     final_flags: u8,
 }
@@ -209,6 +213,7 @@ impl CompactLayoutCache {
             recently_used_entries: 0,
             next_measure_entry: 0,
             is_empty: true,
+            unverifiable: false,
             mode: CacheMode::INITIAL,
             final_flags: 0,
         }
@@ -415,6 +420,7 @@ impl CompactLayoutCache {
             || layout_output.top_margin != CollapsibleMarginSet::ZERO
             || layout_output.bottom_margin != CollapsibleMarginSet::ZERO
         {
+            self.unverifiable = true;
             return;
         }
         self.is_empty = false;
@@ -440,6 +446,7 @@ impl CompactLayoutCache {
             }
         }
         let entry_index = usize::from(self.next_measure_entry);
+        self.unverifiable |= entries[entry_index].is_some();
         entries[entry_index] = Some(MeasureEntry {
             key,
             content: layout_output.size,
@@ -456,6 +463,7 @@ impl CompactLayoutCache {
             return ClearState::AlreadyEmpty;
         }
         self.is_empty = true;
+        self.unverifiable = false;
         self.kd_available_space = 0;
         self.parent_size = 0;
         self.size = Size::ZERO;

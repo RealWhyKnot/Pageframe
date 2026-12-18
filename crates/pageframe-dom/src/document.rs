@@ -515,6 +515,7 @@ pub(crate) struct DocumentScratch {
     pub(crate) keyed_children: Vec<((i32, i32), NodeId)>,
     pub(crate) layout_changed_nodes: Vec<(NodeId, bool)>,
     pub(crate) rounded_scale: f32,
+    pub(crate) relayout_boundaries: Vec<crate::layout::boundary::RelayoutBoundary>,
 }
 
 static NEXT_DOCUMENT_ID: AtomicUsize = AtomicUsize::new(1);

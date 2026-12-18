@@ -335,6 +335,7 @@ impl BaseDocument {
             || !self.incremental_layout
             || had_deferred
             || device_changed
+            || !self.scratch.relayout_boundaries.is_empty()
             || total_damage
                 .intersects(ONLY_RELAYOUT | CONSTRUCT_BOX | CONSTRUCT_FC | CONSTRUCT_DESCENDENT);
         if needs_layout {
@@ -667,6 +668,7 @@ impl BaseDocument {
         self.forget_rounding_at_another_scale();
         {
             let mut state = LayoutPassState::new(self);
+            state.settle_relayout_boundaries();
             #[cfg(feature = "writing-mode")]
             let available_space = {
                 state.layout_wm = state.layout_wm_of(crate::dom_node_id(root_element_id));
