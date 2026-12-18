@@ -7,7 +7,10 @@ use std::rc::Rc;
 
 use boa_engine::builtins::promise::PromiseState;
 use boa_engine::module::{Module, ModuleLoader, ModuleRequest, Referrer};
-use boa_engine::{Context, JsError, JsNativeError, JsResult, Source};
+use boa_engine::object::{FunctionObjectBuilder, JsObject};
+use boa_engine::{
+    Context, JsError, JsNativeError, JsResult, JsString, JsValue, NativeFunction, Source, js_string,
+};
 use url::Url;
 
 use super::{ScriptRuntime, events::report_js_error};
@@ -88,6 +91,48 @@ impl PageframeModuleLoader {
     }
 }
 
+fn resolve_from_module(module_url: &Url, specifier: &str) -> Option<Url> {
+    if let Ok(url) = Url::parse(specifier) {
+        return Some(url);
+    }
+    let is_relative = ["/", "./", "../"]
+        .iter()
+        .any(|prefix| specifier.starts_with(prefix));
+    if is_relative {
+        module_url.join(specifier).ok()
+    } else {
+        None
+    }
+}
+
+fn import_meta_resolve(
+    _this: &JsValue,
+    args: &[JsValue],
+    module_url: &JsString,
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let specifier = args
+        .first()
+        .cloned()
+        .unwrap_or_default()
+        .to_string(context)?
+        .to_std_string_escaped();
+    let resolved = Url::parse(&module_url.to_std_string_escaped())
+        .ok()
+        .and_then(|base| resolve_from_module(&base, &specifier));
+    resolved.map_or_else(
+        || {
+            Err(JsNativeError::typ()
+                .with_message(format!(
+                    "Failed to resolve module specifier {specifier:?}: relative references \
+                     must start with \"/\", \"./\" or \"../\""
+                ))
+                .into())
+        },
+        |url| Ok(JsValue::from(JsString::from(url.as_str()))),
+    )
+}
+
 impl ModuleLoader for PageframeModuleLoader {
     fn load_imported_module(
         self: Rc<Self>,
@@ -96,6 +141,33 @@ impl ModuleLoader for PageframeModuleLoader {
         context: &RefCell<&mut Context>,
     ) -> impl std::future::Future<Output = JsResult<Module>> {
         std::future::ready(self.load_imported_module_sync(&referrer, &request, context))
+    }
+
+    fn init_import_meta(
+        self: Rc<Self>,
+        import_meta: &JsObject,
+        module: &Module,
+        context: &mut Context,
+    ) {
+        let Some(url) = module.path().and_then(Path::to_str) else {
+            return;
+        };
+        let url = JsString::from(url);
+        let resolve = FunctionObjectBuilder::new(
+            context.realm(),
+            NativeFunction::from_copy_closure_with_captures(import_meta_resolve, url.clone()),
+        )
+        .name(js_string!("resolve"))
+        .length(1)
+        .build();
+        let defined = import_meta
+            .create_data_property_or_throw(js_string!("url"), url, context)
+            .and_then(|_| {
+                import_meta.create_data_property_or_throw(js_string!("resolve"), resolve, context)
+            });
+        if let Err(error) = defined {
+            tracing::warn!(%error, "import.meta could not be initialized");
+        }
     }
 }
 
