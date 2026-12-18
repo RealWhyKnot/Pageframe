@@ -194,7 +194,7 @@ impl BaseDocument {
         );
     }
 
-    fn invalidate_relative_selectors_for_emptiness(&self, parent_id: NodeId) {
+    pub(crate) fn invalidate_relative_selectors_for_emptiness(&self, parent_id: NodeId) {
         let Some(parent) = self.nodes.get(parent_id) else {
             return;
         };

@@ -438,6 +438,7 @@ impl DocumentMutator<'_> {
 
         let changed = text.content != value;
         if changed {
+            let emptiness_changed = text.content.is_empty() != value.is_empty();
             self.mutations_occurred |= node_is_in_document;
             text.content.clear();
             text.content.push_str(value);
@@ -462,6 +463,9 @@ impl DocumentMutator<'_> {
             self.invalidate_inline_svg(parent_id);
             if node_is_in_document && !self.is_bulk_parse() {
                 self.restyle_auto_direction_ancestors(parent_id);
+                if emptiness_changed {
+                    self.restyle_for_emptiness_change(parent_id);
+                }
             }
         }
     }
@@ -481,6 +485,7 @@ impl DocumentMutator<'_> {
         let parent_id = node.parent;
         match node.text_data_mut() {
             Some(data) => {
+                let emptiness_changed = data.content.is_empty() && !text.is_empty();
                 data.content += text;
                 self.mutations_occurred |= node_is_in_document;
                 if node_is_in_document {
@@ -498,6 +503,9 @@ impl DocumentMutator<'_> {
                     if node_is_in_document {
                         self.restyle_auto_direction_ancestors(parent_id);
                         self.invalidate_inline_svg(parent_id);
+                        if emptiness_changed {
+                            self.restyle_for_emptiness_change(parent_id);
+                        }
                     }
                 }
                 Ok(())
@@ -1405,6 +1413,22 @@ impl DocumentMutator<'_> {
         parent.set_dirty_descendants();
         parent.mark_ancestors_dirty();
         self.restyle_auto_direction_ancestors(Some(parent_id));
+    }
+
+    fn restyle_for_emptiness_change(&mut self, parent_id: Option<NodeId>) {
+        let Some(parent_id) = parent_id else {
+            return;
+        };
+        self.doc
+            .invalidate_relative_selectors_for_emptiness(parent_id);
+        let parent = &mut self.doc.nodes[parent_id];
+        if parent
+            .selector_flags()
+            .get()
+            .contains(ElementSelectorFlags::HAS_EMPTY_SELECTOR)
+        {
+            parent.set_restyle_hint(RestyleHint::RESTYLE_SELF);
+        }
     }
 
     fn restyle_auto_direction_ancestors(&mut self, start_id: Option<NodeId>) {

@@ -736,7 +736,11 @@ impl selectors::Element for PageframeNode<'_> {
     }
 
     fn is_empty(&self) -> bool {
-        self.dom_children().next().is_none()
+        self.children.iter().all(|id| match &self.with(*id).data {
+            NodeData::Text(text) => text.content.is_empty(),
+            NodeData::Comment { .. } => true,
+            _ => false,
+        })
     }
 
     fn is_root(&self) -> bool {
