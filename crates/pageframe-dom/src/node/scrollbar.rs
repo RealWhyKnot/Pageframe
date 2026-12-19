@@ -8,7 +8,7 @@ use stylo_taffy::CopyStyleGetters;
 use taffy::AbsoluteAxis;
 use web_time::Duration;
 
-use super::Node;
+use super::{Node, ScrollbarPart};
 
 /// How long overlay scrollbars stay fully opaque after their last activity
 /// (a scroll, or the pointer leaving the thumb), and how long the fade-out
@@ -31,6 +31,7 @@ pub(crate) fn opacity_at(elapsed: Duration) -> f32 {
 pub struct ScrollbarRef {
     pub node_id: NodeId,
     pub axis: AbsoluteAxis,
+    pub part: ScrollbarPart,
 }
 
 /// The computed value of `scrollbar-width` (css-scrollbars-1).
@@ -105,7 +106,7 @@ impl Node {
     /// The scrollport (padding box) in (unscaled) CSS px relative to the
     /// node's border-box origin. Taffy has content-box helpers but none for
     /// the padding box.
-    fn scrollport(&self) -> KurboRect {
+    pub(super) fn scrollport(&self) -> KurboRect {
         let layout = self.final_layout();
         KurboRect::new(
             f64::from(layout.border.left),
@@ -125,6 +126,9 @@ impl Node {
         const THUMB_MARGIN: f64 = 2.0;
         const MIN_THUMB_LENGTH: f64 = 32.0;
 
+        if let Some(classic) = self.classic_scrollbar(axis) {
+            return classic.thumb;
+        }
         let (min, max) = self.scroll_range();
         let (scroll_extent, scroll_min) = match axis {
             AbsoluteAxis::Horizontal => (max.x - min.x, min.x),
@@ -173,6 +177,9 @@ impl Node {
 
     /// Content px scrolled per thumb px dragged, for the given axis.
     pub fn scrollbar_drag_ratio(&self, axis: AbsoluteAxis) -> f64 {
+        if let Some(classic) = self.classic_scrollbar(axis) {
+            return self.classic_drag_ratio(&classic);
+        }
         let Some(thumb) = self.scrollbar_thumb(axis) else {
             return 0.0;
         };
@@ -196,24 +203,46 @@ impl Node {
         scroll_extent / track_play
     }
 
-    /// The scrollbar thumb containing the given point (in this node's
-    /// border-box coordinates), if any. The `scrollbars` feature's single
-    /// behavioral gate: returning `None` keeps unpainted thumbs from ever
-    /// claiming pointer events.
-    pub(crate) fn scrollbar_at_local(&self, x_pos: f64, y_pos: f64) -> Option<ScrollbarRef> {
-        if !cfg!(feature = "scrollbars") {
-            return None;
+    fn classic_drag_ratio(&self, classic: &super::ClassicScrollbar) -> f64 {
+        let Some(thumb) = classic.thumb else {
+            return 0.0;
+        };
+        let (min, max) = self.scroll_range();
+        let (scroll_extent, thumb_len) = match classic.axis {
+            AbsoluteAxis::Horizontal => (max.x - min.x, thumb.width()),
+            AbsoluteAxis::Vertical => (max.y - min.y, thumb.height()),
+        };
+        let track_play = classic.track_length() - thumb_len;
+        if track_play <= 0.0 {
+            return 0.0;
         }
+        scroll_extent / track_play
+    }
+
+    pub(crate) fn scrollbar_at_local(&self, x_pos: f64, y_pos: f64) -> Option<ScrollbarRef> {
+        let point = kurbo::Point::new(x_pos, y_pos);
+        let in_port = self.scrollport().contains(point);
         for axis in [AbsoluteAxis::Vertical, AbsoluteAxis::Horizontal] {
-            if !self.wants_scrollbar(axis) {
+            if let Some(classic) = self.classic_scrollbar(axis) {
+                if in_port && let Some(part) = classic.part_at(point) {
+                    return Some(ScrollbarRef {
+                        node_id: self.id,
+                        axis,
+                        part,
+                    });
+                }
+                continue;
+            }
+            if !cfg!(feature = "scrollbars") || !self.wants_scrollbar(axis) {
                 continue;
             }
             if let Some(thumb) = self.scrollbar_thumb(axis)
-                && thumb.contains(kurbo::Point::new(x_pos, y_pos))
+                && thumb.contains(point)
             {
                 return Some(ScrollbarRef {
                     node_id: self.id,
                     axis,
+                    part: ScrollbarPart::Thumb,
                 });
             }
         }

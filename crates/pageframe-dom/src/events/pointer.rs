@@ -21,9 +21,14 @@ use taffy::AbsoluteAxis;
 
 use crate::{
     BaseDocument,
-    node::{ScrollbarRef, SpecialElementData},
+    node::{
+        SCROLLBAR_ARROW_STEP, SCROLLBAR_PAGE_RATIO, ScrollbarPart, ScrollbarRef, SpecialElementData,
+    },
     range_input::RangeDragState,
-    scrolling::{FlingState, ScrollAnimationState},
+    scrolling::{
+        FlingState, ScrollAmount, ScrollAnimationState, ScrollBehavior, ScrollOverflow,
+        ScrollRequest, ScrollSource, ScrollTarget,
+    },
 };
 
 use super::focus::{generate_focus_events, pointer_focus_target};
@@ -357,7 +362,7 @@ pub(crate) fn handle_pointermove<F: FnMut(DomEvent)>(
         return doc.drag_range(state, page_x, &mut dispatch_event) || changed;
     }
     if let DragMode::ScrollbarDrag(state) = &mut doc.drag_mode {
-        let ScrollbarRef { node_id, axis } = state.scrollbar;
+        let ScrollbarRef { node_id, axis, .. } = state.scrollbar;
         let pos = match axis {
             AbsoluteAxis::Horizontal => page_x,
             AbsoluteAxis::Vertical => page_y,
@@ -488,6 +493,44 @@ fn classify_click_target(doc: &BaseDocument, actual_target: NodeId) -> ClickTarg
     }
 }
 
+fn press_scrollbar(
+    doc: &mut BaseDocument,
+    scrollbar: ScrollbarRef,
+    dispatch_event: &mut dyn FnMut(DomEvent),
+) {
+    let Some(node) = doc.get_node(scrollbar.node_id) else {
+        return;
+    };
+    let viewport = f64::from(match scrollbar.axis {
+        AbsoluteAxis::Horizontal => node.client_width(),
+        AbsoluteAxis::Vertical => node.client_height(),
+    });
+    let page = (viewport * SCROLLBAR_PAGE_RATIO).max(1.0);
+    let amount = match scrollbar.part {
+        ScrollbarPart::Thumb => return,
+        ScrollbarPart::StartButton => -SCROLLBAR_ARROW_STEP,
+        ScrollbarPart::EndButton => SCROLLBAR_ARROW_STEP,
+        ScrollbarPart::TrackBeforeThumb => -page,
+        ScrollbarPart::TrackAfterThumb => page,
+    };
+    let by = match scrollbar.axis {
+        AbsoluteAxis::Horizontal => crate::Point { x: amount, y: 0.0 },
+        AbsoluteAxis::Vertical => crate::Point { x: 0.0, y: amount },
+    };
+    doc.scroll(
+        ScrollRequest {
+            target: ScrollTarget::Node(scrollbar.node_id),
+            amount: ScrollAmount::By(by),
+            overflow: ScrollOverflow::Clamp,
+            source: ScrollSource::User,
+            behavior: ScrollBehavior::Instant,
+            interrupt_animation: true,
+        },
+        dispatch_event,
+    );
+    doc.shell_provider.request_redraw();
+}
+
 pub(crate) fn handle_pointerdown(
     doc: &mut BaseDocument,
     _target: NodeId,
@@ -537,8 +580,12 @@ pub(crate) fn handle_pointerdown(
             return;
         }
         if let Some(scrollbar) = control.and_then(crate::node::OverflowControl::scrollbar)
-            && doc.scrollbar_opacity(scrollbar.node_id) > 0.0
+            && doc.scrollbar_is_live(scrollbar)
         {
+            if scrollbar.part != ScrollbarPart::Thumb {
+                press_scrollbar(doc, scrollbar, dispatch_event);
+                return;
+            }
             doc.drag_mode = DragMode::ScrollbarDrag(ScrollbarDragState {
                 scrollbar,
                 last_pos: match scrollbar.axis {

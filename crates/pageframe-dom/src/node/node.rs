@@ -120,6 +120,9 @@ const STICKY: u8 = 1 << 0;
 const LIMIT_KEYWORDS: u8 = 1 << 1;
 const HELD_LIMITS: u8 = 1 << 2;
 const BLOCK_SHAPING: u8 = 1 << 3;
+const MAY_SHOW_SCROLLBAR: u8 = 1 << 4;
+const SHOWS_BLOCK_SCROLLBAR: u8 = 1 << 5;
+const SHOWS_INLINE_SCROLLBAR: u8 = 1 << 6;
 
 pub struct Node {
     // The actual tree we belong to. This is unsafe!!
@@ -1520,8 +1523,15 @@ impl Node {
         if self.overflow_goes_to_viewport() {
             flags |= stylo_taffy::StyleFlags::OVERFLOW_TO_VIEWPORT;
         }
-        if self.style_facts.load(Ordering::Relaxed) & HELD_LIMITS != 0 {
+        let facts = self.style_facts.load(Ordering::Relaxed);
+        if facts & HELD_LIMITS != 0 {
             flags |= stylo_taffy::StyleFlags::HOLDS_SIZE_LIMITS;
+        }
+        if facts & SHOWS_BLOCK_SCROLLBAR != 0 {
+            flags |= stylo_taffy::StyleFlags::SHOWS_BLOCK_SCROLLBAR;
+        }
+        if facts & SHOWS_INLINE_SCROLLBAR != 0 {
+            flags |= stylo_taffy::StyleFlags::SHOWS_INLINE_SCROLLBAR;
         }
 
         let collapsed_border = self.element_data().and_then(ElementData::collapsed_border);
@@ -1641,12 +1651,58 @@ impl Node {
         if crate::layout::may_shape_block_box(self, style) {
             facts |= BLOCK_SHAPING;
         }
+        let auto = crate::layout::auto_scrollbars(self, style);
+        if auto.block || auto.inline {
+            let shown = self.style_facts.load(Ordering::Relaxed);
+            facts |= MAY_SHOW_SCROLLBAR;
+            if auto.block {
+                facts |= shown & SHOWS_BLOCK_SCROLLBAR;
+            }
+            if auto.inline {
+                facts |= shown & SHOWS_INLINE_SCROLLBAR;
+            }
+        }
         self.style_facts.store(facts, Ordering::Relaxed);
     }
 
     #[inline]
     pub(crate) fn may_shape_its_block_box(&self) -> bool {
         self.style_facts.load(Ordering::Relaxed) & BLOCK_SHAPING != 0
+    }
+
+    #[inline]
+    pub(crate) fn may_show_scrollbar(&self) -> bool {
+        self.style_facts.load(Ordering::Relaxed) & MAY_SHOW_SCROLLBAR != 0
+    }
+
+    #[inline]
+    pub(crate) fn shows_block_scrollbar(&self) -> bool {
+        self.style_facts.load(Ordering::Relaxed) & SHOWS_BLOCK_SCROLLBAR != 0
+    }
+
+    #[inline]
+    pub(crate) fn shows_inline_scrollbar(&self) -> bool {
+        self.style_facts.load(Ordering::Relaxed) & SHOWS_INLINE_SCROLLBAR != 0
+    }
+
+    pub(crate) fn shown_scrollbars(&self) -> stylo_taffy::gutter::ShownScrollbars {
+        stylo_taffy::gutter::ShownScrollbars {
+            block: self.shows_block_scrollbar(),
+            inline: self.shows_inline_scrollbar(),
+        }
+    }
+
+    pub(crate) fn set_shown_scrollbars(&self, shown: stylo_taffy::gutter::ShownScrollbars) {
+        let mut bits = 0;
+        if shown.block {
+            bits |= SHOWS_BLOCK_SCROLLBAR;
+        }
+        if shown.inline {
+            bits |= SHOWS_INLINE_SCROLLBAR;
+        }
+        let kept = self.style_facts.load(Ordering::Relaxed)
+            & !(SHOWS_BLOCK_SCROLLBAR | SHOWS_INLINE_SCROLLBAR);
+        self.style_facts.store(kept | bits, Ordering::Relaxed);
     }
 
     #[inline]
@@ -3056,14 +3112,19 @@ impl Node {
     /// borders and scrollbar)
     pub fn client_width(&self) -> f32 {
         let layout = self.final_layout();
-        layout.size.width - layout.border.left - layout.border.right - layout.scrollbar_size.width
+        (layout.size.width - layout.border.left - layout.border.right - layout.scrollbar_size.width)
+            .max(0.0)
     }
 
     /// CSSOM View's `clientHeight`: the height of the padding box (border box minus
     /// borders and scrollbar)
     pub fn client_height(&self) -> f32 {
         let layout = self.final_layout();
-        layout.size.height - layout.border.top - layout.border.bottom - layout.scrollbar_size.height
+        (layout.size.height
+            - layout.border.top
+            - layout.border.bottom
+            - layout.scrollbar_size.height)
+            .max(0.0)
     }
 
     /// CSSOM View's `scrollWidth`: the width of the node's content, including

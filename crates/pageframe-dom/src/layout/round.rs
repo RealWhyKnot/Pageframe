@@ -217,9 +217,16 @@ pub(crate) fn snap_layout(
     layout.location.y = snap.gap(snap.anchor(parent.y), down.start);
     layout.size.width = snap.gap(across.start, across.end);
     layout.size.height = snap.gap(down.start, down.end);
-    layout.scrollbar_size = unrounded.scrollbar_size.map(|length| snap.round(length));
     layout.border = snap.edges(across, down, unrounded.border);
     layout.padding = snap.edges(across, down, unrounded.padding);
+    let inner_width = (layout.size.width - layout.border.left - layout.border.right).max(0.0);
+    let inner_height = (layout.size.height - layout.border.top - layout.border.bottom).max(0.0);
+    layout.scrollbar_size = taffy::Size {
+        width: snap.round(unrounded.scrollbar_size.width).min(inner_width),
+        height: snap
+            .round(unrounded.scrollbar_size.height)
+            .min(inner_height),
+    };
 
     let overflow = unrounded.scrollable_overflow_rect.rect();
     let overflow_edge = |span: Span, edge: f32| {
@@ -266,16 +273,21 @@ fn with_scrollbar_gutter(node: &crate::Node, mut layout: Layout) -> Layout {
     let Some(style) = node.primary_styles() else {
         return layout;
     };
-    let gutter = stylo_taffy::gutter::total(&style);
-    if gutter <= 0.0 {
+    let shown = node.shown_scrollbars();
+    let gutter = stylo_taffy::gutter::total(&style, shown);
+    let bar = stylo_taffy::gutter::inline_bar(&style, shown);
+    if gutter <= 0.0 && bar <= 0.0 {
+        layout.scrollbar_size = taffy::Size::ZERO;
         return layout;
     }
     let layout_style = node.layout_style();
     let overflow = layout_style.overflow();
     if !overflow.x.is_scroll_container() && !overflow.y.is_scroll_container() {
+        layout.scrollbar_size = taffy::Size::ZERO;
         return layout;
     }
     let gutter = stylo_taffy::layout_unit_px(gutter, layout_style.device_scale);
+    let bar = stylo_taffy::layout_unit_px(bar, layout_style.device_scale);
     layout.scrollbar_size = if style.writing_mode.is_vertical() {
         taffy::Size {
             width: 0.0,
@@ -284,7 +296,7 @@ fn with_scrollbar_gutter(node: &crate::Node, mut layout: Layout) -> Layout {
     } else {
         taffy::Size {
             width: gutter,
-            height: 0.0,
+            height: bar,
         }
     };
     layout

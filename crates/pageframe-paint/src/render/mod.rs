@@ -18,6 +18,7 @@ pub(crate) use pixels::device_round;
 mod projection;
 mod resizer;
 mod ring;
+mod scrollbar;
 mod select_popup;
 #[cfg(feature = "svg")]
 mod svg;
@@ -109,9 +110,7 @@ pub(crate) struct PageframeDomPainter<'dom, 'a> {
     pub(crate) root_element_id: Option<NodeId>,
     canvas_source: Option<NodeId>,
     /// Scrollbar hover/drag state, resolved once per scene like the root element
-    #[cfg(feature = "scrollbars")]
     pub(crate) hovered_scrollbar: Option<pageframe_dom::node::ScrollbarRef>,
-    #[cfg(feature = "scrollbars")]
     pub(crate) scrollbar_drag_target: Option<pageframe_dom::node::ScrollbarRef>,
     pub(crate) layer_manager: LayerManager,
     /// Reusable scratch allocations shared by all text layouts painted for this document.
@@ -166,9 +165,7 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
             initial_y,
             root_element_id,
             canvas_source,
-            #[cfg(feature = "scrollbars")]
             hovered_scrollbar: dom.hovered_scrollbar(),
-            #[cfg(feature = "scrollbars")]
             scrollbar_drag_target: dom.scrollbar_drag_target(),
             layer_manager,
             draw_text_context: RefCell::new(DrawTextContext::take()),
@@ -1582,8 +1579,9 @@ impl<'dom, 'a> PageframeDomPainter<'dom, 'a> {
         if should_clip {
             cx.paint_table_borders(scene);
         }
-        #[cfg(feature = "scrollbars")]
         if !hidden {
+            cx.draw_classic_scrollbars(scene);
+            #[cfg(feature = "scrollbars")]
             cx.draw_scrollbars(scene);
         }
     }
@@ -2109,7 +2107,7 @@ impl ElementCx<'_, '_> {
         };
 
         for axis in [AbsoluteAxis::Vertical, AbsoluteAxis::Horizontal] {
-            if !self.node.wants_scrollbar(axis) {
+            if !self.node.wants_scrollbar(axis) || self.node.classic_scrollbar(axis).is_some() {
                 continue;
             }
             let Some(thumb) = self.node.scrollbar_thumb(axis) else {
@@ -2138,7 +2136,11 @@ impl ElementCx<'_, '_> {
                 );
             }
 
-            let this = ScrollbarRef { node_id, axis };
+            let this = ScrollbarRef {
+                node_id,
+                axis,
+                part: pageframe_dom::node::ScrollbarPart::Thumb,
+            };
             let is_active = drag_target == Some(this);
             let is_hovered = hovered_thumb == Some(this);
             let color = match custom_thumb {

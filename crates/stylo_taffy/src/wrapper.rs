@@ -22,7 +22,7 @@ bitflags! {
     /// Flags for style information that Taffy needs but which is not part of the
     /// stylo [`ComputedValues`]
     #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
-    pub struct StyleFlags: u16 {
+    pub struct StyleFlags: u32 {
         /// Whether the node is a replaced element (e.g. an image or form control)
         const IS_REPLACED = 1 << 0;
         /// Whether an inline span laid out by the node (an inline root) is a containing block
@@ -45,6 +45,8 @@ bitflags! {
         const MARGINS_ADDED_BY_ROW = 1 << 12;
         const FITS_ITS_CONTENT = 1 << 13;
         const HOLDS_SIZE_LIMITS = 1 << 14;
+        const SHOWS_BLOCK_SCROLLBAR = 1 << 15;
+        const SHOWS_INLINE_SCROLLBAR = 1 << 16;
     }
 }
 
@@ -196,6 +198,14 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
         self.layout_wm().logical_rect(physical)
     }
 
+    #[inline]
+    fn shown_scrollbars(&self) -> crate::gutter::ShownScrollbars {
+        crate::gutter::ShownScrollbars {
+            block: self.flags.contains(StyleFlags::SHOWS_BLOCK_SCROLLBAR),
+            inline: self.flags.contains(StyleFlags::SHOWS_INLINE_SCROLLBAR),
+        }
+    }
+
     fn gutter_padding(
         &self,
         padding: taffy::Rect<taffy::LengthPercentage>,
@@ -203,7 +213,12 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
         if self.flags.contains(StyleFlags::OVERFLOW_TO_VIEWPORT) {
             return padding;
         }
-        crate::gutter::pad(padding, &self.style, self.device_scale)
+        crate::gutter::pad(
+            padding,
+            &self.style,
+            self.device_scale,
+            self.shown_scrollbars(),
+        )
     }
 
     #[inline]
@@ -214,7 +229,12 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
         {
             return self.gutter_size_apart(size);
         }
-        crate::gutter::shrink_size(size, &self.style, self.device_scale)
+        crate::gutter::shrink_size(
+            size,
+            &self.style,
+            self.device_scale,
+            self.shown_scrollbars(),
+        )
     }
 
     #[cold]
@@ -226,7 +246,12 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
         let mut size = if self.flags.contains(StyleFlags::OVERFLOW_TO_VIEWPORT) {
             size
         } else {
-            crate::gutter::shrink_size(size, &self.style, self.device_scale)
+            crate::gutter::shrink_size(
+                size,
+                &self.style,
+                self.device_scale,
+                self.shown_scrollbars(),
+            )
         };
         if self.flags.contains(StyleFlags::FITS_ITS_CONTENT) {
             let inline_is_width = self
@@ -254,7 +279,12 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
         if self.flags.contains(StyleFlags::OVERFLOW_TO_VIEWPORT) {
             return size;
         }
-        crate::gutter::shrink_bounds(size, &self.style, self.device_scale)
+        crate::gutter::shrink_bounds(
+            size,
+            &self.style,
+            self.device_scale,
+            self.shown_scrollbars(),
+        )
     }
 
     /// Map a physical size into the layout writing mode's axes
@@ -487,8 +517,10 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
                 y: taffy::Overflow::Visible,
             };
         }
-        self.layout_wm()
-            .logical_point(crate::gutter::overflow(&self.style))
+        self.layout_wm().logical_point(crate::gutter::overflow(
+            &self.style,
+            self.shown_scrollbars(),
+        ))
     }
 
     #[inline]
@@ -496,7 +528,10 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
         if self.flags.contains(StyleFlags::OVERFLOW_TO_VIEWPORT) {
             return 0.0;
         }
-        convert::layout_unit_px(crate::gutter::taffy_width(&self.style), self.device_scale)
+        convert::layout_unit_px(
+            crate::gutter::taffy_width(&self.style, self.shown_scrollbars()),
+            self.device_scale,
+        )
     }
 
     #[inline]

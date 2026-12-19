@@ -8,13 +8,30 @@ use style::values::specified::box_::{Overflow, ScrollbarGutter};
 use style::values::specified::ui::ScrollbarWidth;
 use taffy::CompactLength;
 
-fn reserved(style: &ComputedValues) -> f32 {
-    if !style
-        .clone_scrollbar_gutter()
-        .contains(ScrollbarGutter::STABLE)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShownScrollbars {
+    pub block: bool,
+    pub inline: bool,
+}
+
+#[must_use]
+pub fn auto_scrollbars(style: &ComputedValues) -> ShownScrollbars {
+    let none = ShownScrollbars::default();
+    if style.writing_mode.is_vertical()
+        || style.clone_scrollbar_width() == ScrollbarWidth::None
+        || style
+            .flags
+            .contains(ComputedValueFlags::IS_ROOT_ELEMENT_STYLE)
     {
-        return 0.0;
+        return none;
     }
+    ShownScrollbars {
+        block: style.clone_overflow_y() == Overflow::Auto,
+        inline: style.clone_overflow_x() == Overflow::Auto,
+    }
+}
+
+fn thickness(style: &ComputedValues) -> f32 {
     match style.clone_scrollbar_width() {
         ScrollbarWidth::Auto => 15.0,
         ScrollbarWidth::Thin => 10.0,
@@ -23,7 +40,39 @@ fn reserved(style: &ComputedValues) -> f32 {
 }
 
 #[must_use]
-pub fn width(style: &ComputedValues) -> f32 {
+pub fn inline_bar(style: &ComputedValues, shown: ShownScrollbars) -> f32 {
+    if style.writing_mode.is_vertical()
+        || style
+            .flags
+            .contains(ComputedValueFlags::IS_ROOT_ELEMENT_STYLE)
+    {
+        return 0.0;
+    }
+    match style.clone_overflow_x() {
+        Overflow::Scroll => thickness(style),
+        Overflow::Auto if shown.inline => thickness(style),
+        _ => 0.0,
+    }
+}
+
+fn reserved(style: &ComputedValues, shown: ShownScrollbars) -> f32 {
+    let is_stable = style
+        .clone_scrollbar_gutter()
+        .contains(ScrollbarGutter::STABLE);
+    let has_scrollbar = !style.writing_mode.is_vertical()
+        && match style.clone_overflow_y() {
+            Overflow::Scroll => true,
+            Overflow::Auto => shown.block,
+            _ => false,
+        };
+    if !is_stable && !has_scrollbar {
+        return 0.0;
+    }
+    thickness(style)
+}
+
+#[must_use]
+pub fn width(style: &ComputedValues, shown: ShownScrollbars) -> f32 {
     if style
         .flags
         .contains(ComputedValueFlags::IS_ROOT_ELEMENT_STYLE)
@@ -39,12 +88,12 @@ pub fn width(style: &ComputedValues) -> f32 {
     if !scrolls(style.clone_overflow_x()) && !scrolls(style.clone_overflow_y()) {
         return 0.0;
     }
-    reserved(style)
+    reserved(style, shown)
 }
 
 #[must_use]
 pub fn viewport(style: &ComputedValues) -> taffy::Rect<f32> {
-    let gutter = reserved(style);
+    let gutter = reserved(style, ShownScrollbars::default());
     let start = if both_edges(style) { gutter } else { 0.0 };
     if style.writing_mode.is_vertical() {
         taffy::Rect {
@@ -77,18 +126,22 @@ fn taffy_reserves_end(style: &ComputedValues) -> bool {
     )
 }
 
-#[must_use]
-pub fn taffy_width(style: &ComputedValues) -> f32 {
+fn taffy_block_gutter(style: &ComputedValues, shown: ShownScrollbars) -> f32 {
     if taffy_reserves_end(style) {
-        width(style)
+        width(style, shown)
     } else {
         0.0
     }
 }
 
 #[must_use]
-pub fn total(style: &ComputedValues) -> f32 {
-    let gutter = width(style);
+pub fn taffy_width(style: &ComputedValues, shown: ShownScrollbars) -> f32 {
+    taffy_block_gutter(style, shown).max(inline_bar(style, shown))
+}
+
+#[must_use]
+pub fn total(style: &ComputedValues, shown: ShownScrollbars) -> f32 {
+    let gutter = width(style, shown);
     if both_edges(style) {
         gutter * 2.0
     } else {
@@ -96,14 +149,14 @@ pub fn total(style: &ComputedValues) -> f32 {
     }
 }
 
-fn padding_px(style: &ComputedValues) -> taffy::Rect<f32> {
+fn padding_px(style: &ComputedValues, shown: ShownScrollbars) -> taffy::Rect<f32> {
     let mut extra = taffy::Rect {
         left: 0.0,
         right: 0.0,
         top: 0.0,
         bottom: 0.0,
     };
-    let gutter = width(style);
+    let gutter = width(style, shown);
     if gutter <= 0.0 {
         return extra;
     }
@@ -132,7 +185,7 @@ fn padding_px(style: &ComputedValues) -> taffy::Rect<f32> {
 }
 
 #[must_use]
-pub fn overflow(style: &ComputedValues) -> taffy::Point<taffy::Overflow> {
+pub fn overflow(style: &ComputedValues, shown: ShownScrollbars) -> taffy::Point<taffy::Overflow> {
     let settle = |overflow: Overflow| match crate::convert::overflow(overflow) {
         taffy::Overflow::Scroll => taffy::Overflow::Hidden,
         other => other,
@@ -141,12 +194,15 @@ pub fn overflow(style: &ComputedValues) -> taffy::Point<taffy::Overflow> {
         x: settle(style.clone_overflow_x()),
         y: settle(style.clone_overflow_y()),
     };
-    if taffy_width(style) > 0.0 {
+    if taffy_block_gutter(style, shown) > 0.0 {
         if style.writing_mode.is_vertical() {
             overflow.x = taffy::Overflow::Scroll;
         } else {
             overflow.y = taffy::Overflow::Scroll;
         }
+    }
+    if inline_bar(style, shown) > 0.0 {
+        overflow.x = taffy::Overflow::Scroll;
     }
     overflow
 }
@@ -156,8 +212,9 @@ pub fn pad(
     padding: taffy::Rect<taffy::LengthPercentage>,
     style: &ComputedValues,
     scale: f32,
+    shown: ShownScrollbars,
 ) -> taffy::Rect<taffy::LengthPercentage> {
-    let extra = padding_px(style);
+    let extra = padding_px(style, shown);
     let add = |value: taffy::LengthPercentage, px: f32| {
         let raw = value.into_raw();
         if px <= 0.0 || raw.tag() != CompactLength::LENGTH_TAG {
@@ -173,14 +230,18 @@ pub fn pad(
     }
 }
 
-fn content_box_shrink(style: &ComputedValues, scale: f32) -> taffy::Size<f32> {
+fn content_box_shrink(
+    style: &ComputedValues,
+    scale: f32,
+    shown: ShownScrollbars,
+) -> taffy::Size<f32> {
     if style.get_position().box_sizing != BoxSizing::ContentBox {
         return taffy::Size {
             width: 0.0,
             height: 0.0,
         };
     }
-    let extra = padding_px(style);
+    let extra = padding_px(style, shown);
     taffy::Size {
         width: layout_unit_px(extra.left + extra.right, scale),
         height: layout_unit_px(extra.top + extra.bottom, scale),
@@ -202,11 +263,12 @@ pub fn shrink_size(
     size: taffy::Size<taffy::Dimension>,
     style: &ComputedValues,
     scale: f32,
+    shown: ShownScrollbars,
 ) -> taffy::Size<taffy::Dimension> {
     if !is_length(size.width.into_raw()) && !is_length(size.height.into_raw()) {
         return size;
     }
-    let by = content_box_shrink(style, scale);
+    let by = content_box_shrink(style, scale, shown);
     taffy::Size {
         width: shrink(
             size.width,
@@ -227,11 +289,12 @@ pub fn shrink_bounds(
     size: taffy::Size<taffy::LengthPercentageAuto>,
     style: &ComputedValues,
     scale: f32,
+    shown: ShownScrollbars,
 ) -> taffy::Size<taffy::LengthPercentageAuto> {
     if !is_length(size.width.into_raw()) && !is_length(size.height.into_raw()) {
         return size;
     }
-    let by = content_box_shrink(style, scale);
+    let by = content_box_shrink(style, scale, shown);
     taffy::Size {
         width: shrink(
             size.width,

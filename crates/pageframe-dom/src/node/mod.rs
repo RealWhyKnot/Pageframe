@@ -1,5 +1,6 @@
 mod attributes;
 mod caret;
+mod classic_scrollbar;
 #[cfg(feature = "custom-widget")]
 mod custom_widget;
 mod element;
@@ -24,6 +25,9 @@ mod text;
 
 pub(crate) use attributes::is_inline_handler_attr;
 pub use attributes::{Attribute, Attributes};
+pub use classic_scrollbar::{
+    ClassicScrollbar, SCROLLBAR_ARROW_STEP, SCROLLBAR_PAGE_RATIO, ScrollbarArrow, ScrollbarPart,
+};
 #[cfg(feature = "custom-widget")]
 pub use custom_widget::{
     ComputedStyles, CustomWidgetData, CustomWidgetStatus, ProxyRenderContext, Widget,

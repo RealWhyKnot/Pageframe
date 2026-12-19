@@ -72,7 +72,6 @@ pub(crate) fn contrast_ratio(first: Color, second: Color) -> f32 {
 /// just far enough to reach `target` contrast with the original, so the
 /// result is visibly distinct for any input. Transparent colours pass
 /// through unchanged; alpha is preserved.
-#[cfg(feature = "scrollbars")]
 pub(crate) fn blend_for_contrast(color: Color, target: f32) -> Color {
     let alpha = color.components[3];
     if alpha == 0.0 {

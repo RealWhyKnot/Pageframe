@@ -1147,6 +1147,7 @@ fn style_size(style: &stylo::ComputedValues, scale: f32) -> taffy::Size<taffy::D
         .map(|value| value.in_layout_units(scale)),
         style,
         scale,
+        crate::gutter::ShownScrollbars::default(),
     )
 }
 
@@ -1163,6 +1164,7 @@ fn style_min_size(
         .map(|value| value.in_layout_units(scale)),
         style,
         scale,
+        crate::gutter::ShownScrollbars::default(),
     )
 }
 
@@ -1179,6 +1181,7 @@ fn style_max_size(
         .map(|value| value.in_layout_units(scale)),
         style,
         scale,
+        crate::gutter::ShownScrollbars::default(),
     )
 }
 
@@ -1211,6 +1214,7 @@ fn style_padding(
         .map(|value| value.in_layout_units(scale)),
         style,
         scale,
+        crate::gutter::ShownScrollbars::default(),
     )
 }
 
@@ -1310,9 +1314,12 @@ pub fn to_taffy_style(style: &stylo::ComputedValues, scale: f32) -> taffy::Style
         item_is_replaced: false,
         item_is_compressible_replaced: false,
         position: self::position(style.clone_position()),
-        overflow: crate::gutter::overflow(style),
+        overflow: crate::gutter::overflow(style, crate::gutter::ShownScrollbars::default()),
         direction: self::direction(direction),
-        scrollbar_width: layout_unit_px(crate::gutter::taffy_width(style), scale),
+        scrollbar_width: layout_unit_px(
+            crate::gutter::taffy_width(style, crate::gutter::ShownScrollbars::default()),
+            scale,
+        ),
         contain: self::contain(style.clone_contain(), display),
 
         #[cfg(feature = "floats")]

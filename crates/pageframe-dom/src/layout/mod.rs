@@ -29,6 +29,7 @@ use taffy::{
 };
 
 mod aspect_ratio;
+mod auto_scrollbar;
 pub(crate) mod boundary;
 pub(crate) mod cache;
 pub(crate) mod construct;
@@ -43,6 +44,7 @@ pub(crate) mod generated_content;
 pub(crate) mod image_fallback;
 pub(crate) mod inline;
 mod intrinsic_bounds;
+pub(crate) use auto_scrollbar::auto_scrollbars;
 pub(crate) use control_fit::may_shape_block_box;
 pub(crate) use intrinsic_bounds::has_limit_keywords;
 mod keyword_limits;
@@ -315,6 +317,19 @@ impl LayoutPassState<'_> {
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::tree::LayoutOutput {
         let inputs = self.with_natural_height_of_row_item(node_id, inputs);
+        if block_ctx.is_some() {
+            return self.lay_out_child(node_id, inputs, block_ctx);
+        }
+        let output = self.lay_out_child(node_id, inputs, None);
+        self.with_settled_scrollbars(node_id, inputs, output)
+    }
+
+    fn lay_out_child(
+        &mut self,
+        node_id: NodeId,
+        inputs: taffy::tree::LayoutInput,
+        block_ctx: Option<&mut BlockContext<'_>>,
+    ) -> taffy::tree::LayoutOutput {
         with_deep_stack(|| {
             #[cfg(feature = "writing-mode")]
             {

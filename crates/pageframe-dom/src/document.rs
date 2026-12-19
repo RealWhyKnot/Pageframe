@@ -2361,8 +2361,14 @@ impl BaseDocument {
     pub(crate) fn show_scrollbars(&mut self, node_id: NodeId) {
         if cfg!(feature = "scrollbars") {
             self.scrollbar_activity.insert(node_id, Instant::now());
-            self.invalidate_paint_epochs_for_node(node_id);
         }
+        self.invalidate_paint_epochs_for_node(node_id);
+    }
+
+    pub(crate) fn scrollbar_is_live(&self, scrollbar: crate::node::ScrollbarRef) -> bool {
+        self.get_node(scrollbar.node_id)
+            .is_some_and(|node| node.classic_scrollbar(scrollbar.axis).is_some())
+            || self.scrollbar_opacity(scrollbar.node_id) > 0.0
     }
 
     /// Whether any overlay scrollbars are awaiting or animating their
@@ -2420,7 +2426,7 @@ impl BaseDocument {
         // A faded-out thumb is not interactive: pointer moves never fade
         // overlay scrollbars back in (only scrolling shows them).
         let hovered_scrollbar =
-            hovered_scrollbar.filter(|scrollbar| self.scrollbar_opacity(scrollbar.node_id) > 0.0);
+            hovered_scrollbar.filter(|scrollbar| self.scrollbar_is_live(*scrollbar));
         // Scrollbar-thumb hover is part of hover state: track it here so a
         // pointer crossing a thumb restyles it even when the hit node (the
         // content under the overlay thumb) is unchanged.
