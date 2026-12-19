@@ -78,6 +78,7 @@ impl LayoutPassState<'_> {
     ) {
         let frame = self.build_placement_frame(inline_layout.block_offset, placement);
         if frame.mirrors_lines {
+            inline_layout.forget_lines();
             inline_layout.layout.mirror_lines_in_block_axis(
                 (frame.content_block_size - 2.0 * frame.block_offset) * frame.scale,
             );

@@ -268,6 +268,7 @@ impl Node {
             .and_then(|el| el.inline_layout_data.as_mut())
         {
             inline_layout.content_widths = None;
+            inline_layout.forget_lines();
         }
     }
 

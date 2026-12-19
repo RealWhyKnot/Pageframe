@@ -1,9 +1,10 @@
 use super::LayoutPassState;
 use super::balance::{balanced_line_advances, balanced_line_box};
+use super::clone_edges::{CloneEdge, clone_line_edges, reserve_clone_edges};
+use super::kept::{LineAlignment, kept_or_broken_lines};
 use crate::layout::resolve_calc_value;
-use crate::node::TextLayout;
+use crate::node::{BrokenLines, LineBreakInputs, LineBreakRequest, TextLayout};
 use crate::stylo_to_parley;
-use crate::util::inline_clone_insets;
 use pageframe_traits::node_id::NodeId;
 use parley::{BreakReason, BreakerState, LineBreakData, YieldData};
 use style::values::computed::TextWrapStyle;
@@ -20,7 +21,13 @@ pub(super) struct LineLayoutOptions {
     pub(super) container_pb: taffy::Rect<f32>,
     pub(super) max_advance: f32,
     pub(super) slack: f32,
-    pub(super) alignment: parley::layout::Alignment,
+    pub(super) line_alignment: LineAlignment,
+}
+
+struct LineStart {
+    wraps: bool,
+    balances: bool,
+    slot: ContentSlot,
 }
 
 struct PendingFloat {
@@ -35,10 +42,6 @@ const FIT_TOLERANCE: f32 = 0.001;
 
 const LINE_FIT_EPSILON: f32 = 1.0 / 64.0;
 
-const CLONE_EDGE_PASSES: usize = 16;
-
-const CLONE_FIT_SLACK: f32 = 0.01;
-
 #[expect(
     clippy::as_conversions,
     clippy::cast_possible_truncation,
@@ -48,173 +51,20 @@ fn f64_to_f32(value: f64) -> f32 {
     value as f32
 }
 
-#[derive(Clone, Copy, Default)]
-struct CloneEdge {
-    start: f32,
-    end: f32,
-    width: f32,
-    opening: f32,
-    is_rtl: bool,
-}
-
-impl CloneEdge {
-    fn add_closing(&mut self, inset: f32, span_is_rtl: bool) {
-        if span_is_rtl == self.is_rtl {
-            self.end += inset;
-        } else {
-            self.start += inset;
-        }
-    }
-
-    fn add_opening(&mut self, inset: f32, span_is_rtl: bool) {
-        self.opening += inset;
-        if span_is_rtl == self.is_rtl {
-            self.start += inset;
-        } else {
-            self.end += inset;
-        }
-    }
-}
-
-fn reserve_clone_edges(state: &mut BreakerState, edges: &[CloneEdge], line: usize) {
-    let Some(edge) = edges.get(line) else {
-        return;
-    };
-    let room = state.line_max_advance() - edge.start;
-    let kept = (edge.width + CLONE_FIT_SLACK).min(state.line_max_advance() - edge.opening);
-    let advance = (room - edge.end).max(kept).max(0.0);
-    let shift = if edge.is_rtl {
-        room - advance
-    } else {
-        edge.start
-    };
-    state.set_line_x(state.line_x() + shift);
-    state.set_line_max_advance(advance);
-}
-
-fn indent_clone_line(state: &mut BreakerState, edges: &[CloneEdge], line: usize, max_advance: f32) {
-    let opening = edges.get(line).map_or(0.0, |edge| edge.opening);
-    state.set_line_x(opening);
-    state.set_line_max_advance((max_advance - opening).max(0.0));
-}
-
-fn clone_line_edges(
-    nodes: &crate::NodeTree,
-    inline_layout: &mut crate::node::TextLayout,
-    root: NodeId,
-    max_advance: f32,
-    scale: f32,
-) -> Vec<CloneEdge> {
-    let mut edges: Vec<CloneEdge> = Vec::new();
-    if !inline_layout.has_clone_spans {
-        return edges;
-    }
-    let basis = inline_layout.percent_basis;
-    let layout = &mut inline_layout.layout;
-    for _ in 0..CLONE_EDGE_PASSES {
-        let mut breaker = layout.break_lines();
-        let state = breaker.state_mut();
-        state.set_layout_max_advance(max_advance);
-        indent_clone_line(state, &edges, 0, max_advance);
-        let mut line = 0;
-        while let Some(yield_data) = breaker.break_next() {
-            if let YieldData::LineBreak(_) = yield_data {
-                line += 1;
-                indent_clone_line(breaker.state_mut(), &edges, line, max_advance);
-            }
-        }
-        breaker.finish();
-        let next = continued_clone_edges(nodes, layout, root, basis, scale);
-        let is_settled = next.iter().enumerate().all(|(line, edge)| {
-            (edge.opening - edges.get(line).map_or(0.0, |old| old.opening)).abs() < f32::EPSILON
-        });
-        edges = next;
-        if is_settled {
-            break;
-        }
-    }
-    edges
-}
-
-fn continued_clone_edges(
-    nodes: &crate::NodeTree,
-    layout: &parley::layout::Layout<crate::node::TextBrush>,
-    root: NodeId,
-    basis: f32,
-    scale: f32,
-) -> Vec<CloneEdge> {
-    let ends: Vec<(Option<NodeId>, Option<NodeId>)> = layout
-        .lines()
-        .map(|line| {
-            let mut first = None;
-            let mut last = None;
-            for item in line.items() {
-                let (start, end, is_box, node) = match item {
-                    parley::PositionedLayoutItem::GlyphRun(run) => {
-                        let range = run.text_range();
-                        (range.start, range.end, false, Some(run.style().brush.id))
-                    }
-                    parley::PositionedLayoutItem::InlineBox(inline_box) => {
-                        let node = nodes[NodeId::from_u64(inline_box.id)].parent;
-                        (inline_box.index, inline_box.index, true, node)
-                    }
-                };
-                let first_key = (start, !is_box);
-                let last_key = (end, is_box);
-                if first.is_none_or(|(key, _)| first_key < key) {
-                    first = Some((first_key, node));
-                }
-                if last.is_none_or(|(key, _)| last_key >= key) {
-                    last = Some((last_key, node));
-                }
-            }
-            (
-                first.and_then(|(_, node)| node),
-                last.and_then(|(_, node)| node),
-            )
-        })
-        .collect();
-    let mut edges: Vec<CloneEdge> = layout
-        .lines()
-        .map(|line| {
-            let metrics = line.metrics();
-            CloneEdge {
-                width: metrics.advance - metrics.hanging_advance + metrics.indent,
-                is_rtl: line.is_rtl(),
-                ..CloneEdge::default()
-            }
-        })
-        .collect();
-    for line in 1..ends.len() {
-        let (Some(before), Some(after)) = (ends[line - 1].1, ends[line].0) else {
-            continue;
-        };
-        let mut current = Some(before);
-        while let Some(id) = current.filter(|id| *id != root) {
-            let node = &nodes[id];
-            current = node.parent;
-            let Some(insets) = inline_clone_insets(node, basis) else {
-                continue;
-            };
-            let mut inner = Some(after);
-            while let Some(inner_id) = inner.filter(|inner_id| *inner_id != root) {
-                if inner_id == id {
-                    edges[line - 1].add_closing(insets.outer_end() * scale, insets.is_rtl);
-                    edges[line].add_opening(insets.outer_start() * scale, insets.is_rtl);
-                    break;
-                }
-                inner = nodes[inner_id].parent;
-            }
-        }
-    }
-    edges
+fn slot_line_box(slot: &ContentSlot, scale: f32, slack: f32, layout_max_advance: f32) -> [f32; 3] {
+    [
+        (slot.width * scale + slack).min(layout_max_advance),
+        slot.x * scale,
+        slot.y * scale,
+    ]
 }
 
 fn set_line_slot(state: &mut BreakerState, slot: &ContentSlot, scale: f32, slack: f32) {
-    let max_advance = (slot.width * scale + slack).min(state.layout_max_advance());
+    let [max_advance, line_x, line_y] =
+        slot_line_box(slot, scale, slack, state.layout_max_advance());
     state.set_line_max_advance(max_advance);
-    state.set_line_x(slot.x * scale);
-    state.set_line_y(f64::from(slot.y * scale));
+    state.set_line_x(line_x);
+    state.set_line_y(f64::from(line_y));
 }
 
 fn retry_line_slot(
@@ -304,20 +154,93 @@ impl LayoutPassState<'_> {
         }
     }
 
-    pub(super) fn break_inline_lines(
+    pub(super) fn kept_or_broken_inline_lines(
         &mut self,
         inline_layout: &mut TextLayout,
         block_ctx: &mut BlockContext<'_>,
         oof_candidates: &mut OofCandidates,
         options: &LineLayoutOptions,
-    ) -> ([f64; 2], usize) {
+    ) -> BrokenLines {
+        let start = self.line_start(inline_layout, block_ctx, options.node_id);
+        let inputs = self.line_break_inputs(inline_layout, &start, options);
+        kept_or_broken_lines(
+            inline_layout,
+            inputs,
+            options.line_alignment,
+            |inline_layout| {
+                self.break_inline_lines(inline_layout, block_ctx, oof_candidates, options, &start)
+            },
+        )
+    }
+
+    fn line_start(
+        &self,
+        inline_layout: &TextLayout,
+        block_ctx: &BlockContext<'_>,
+        node_id: NodeId,
+    ) -> LineStart {
+        let wraps = self.nodes[node_id].primary_styles().is_none_or(|style| {
+            style.clone_text_wrap_mode() == stylo_to_parley::stylo::TextWrapMode::Wrap
+        });
+        let slot = block_ctx.find_content_slot(0.0, 0.0, Clear::None, None);
+        let balances = wraps
+            && !inline_layout.has_clone_spans
+            && self.nodes[node_id]
+                .primary_styles()
+                .is_some_and(|style| style.slow_clone_text_wrap_style() == TextWrapStyle::Balance)
+            && !inline_layout
+                .layout
+                .inline_boxes()
+                .any(|item| item.kind == parley::InlineBoxKind::CustomOutOfFlow)
+            && slot.segment_id.is_none();
+        LineStart {
+            wraps,
+            balances,
+            slot,
+        }
+    }
+
+    fn line_break_inputs(
+        &self,
+        inline_layout: &TextLayout,
+        start: &LineStart,
+        options: &LineLayoutOptions,
+    ) -> Option<LineBreakInputs> {
+        if start.slot.segment_id.is_some() {
+            return None;
+        }
+        inline_layout.line_break_inputs(&LineBreakRequest {
+            max_advance: options.max_advance,
+            first_line: slot_line_box(
+                &start.slot,
+                self.viewport.scale(),
+                options.slack,
+                options.max_advance,
+            ),
+            alignment: options.line_alignment.alignment,
+            last_line_alignment: options.line_alignment.last_line,
+            balances: start.balances,
+            in_quirks_mode: self.in_quirks_mode,
+        })
+    }
+
+    fn break_inline_lines(
+        &mut self,
+        inline_layout: &mut TextLayout,
+        block_ctx: &mut BlockContext<'_>,
+        oof_candidates: &mut OofCandidates,
+        options: &LineLayoutOptions,
+        start: &LineStart,
+    ) -> BrokenLines {
         let scale = self.viewport.scale();
-        let wraps = self.nodes[options.node_id]
-            .primary_styles()
-            .is_none_or(|style| {
-                style.clone_text_wrap_mode() == stylo_to_parley::stylo::TextWrapMode::Wrap
-            });
-        let balance = self.compute_line_balance(inline_layout, block_ctx, options, wraps);
+        let &LineStart {
+            wraps,
+            balances,
+            slot: line_slot,
+        } = start;
+        let balance = balances
+            .then(|| balanced_line_advances(&mut inline_layout.layout, options.max_advance))
+            .flatten();
         let balanced_advances = balance.as_ref().map(|(advances, _)| advances.as_slice());
         let clone_edges = clone_line_edges(
             &self.nodes,
@@ -327,9 +250,8 @@ impl LayoutPassState<'_> {
             scale,
         );
         let is_rtl = balance.as_ref().is_some_and(|(_, is_rtl)| *is_rtl);
-        let end_share = alignment_end_share(options.alignment, is_rtl);
+        let end_share = alignment_end_share(options.line_alignment.alignment, is_rtl);
         let mut breaker = inline_layout.layout.break_lines();
-        let line_slot = block_ctx.find_content_slot(0.0, 0.0, Clear::None, None);
         let has_active_floats = line_slot.segment_id.is_some();
         let state = breaker.state_mut();
         state.set_layout_max_advance(options.max_advance);
@@ -381,7 +303,10 @@ impl LayoutPassState<'_> {
             }
         }
         breaker.finish();
-        (loop_state.line_bottoms, loop_state.line_count_so_far)
+        BrokenLines {
+            line_bottoms: loop_state.line_bottoms,
+            line_count: loop_state.line_count_so_far,
+        }
     }
 
     fn handle_line_break(
@@ -459,31 +384,6 @@ impl LayoutPassState<'_> {
         loop_state.line_start_state = loop_state
             .has_active_floats
             .then(|| breaker.state().clone());
-    }
-
-    fn compute_line_balance(
-        &self,
-        inline_layout: &mut TextLayout,
-        block_ctx: &BlockContext<'_>,
-        options: &LineLayoutOptions,
-        wraps: bool,
-    ) -> Option<(Vec<f32>, bool)> {
-        let balances = wraps
-            && !inline_layout.has_clone_spans
-            && self.nodes[options.node_id]
-                .primary_styles()
-                .is_some_and(|style| style.slow_clone_text_wrap_style() == TextWrapStyle::Balance)
-            && !inline_layout
-                .layout
-                .inline_boxes()
-                .any(|item| item.kind == parley::InlineBoxKind::CustomOutOfFlow)
-            && block_ctx
-                .find_content_slot(0.0, 0.0, Clear::None, None)
-                .segment_id
-                .is_none();
-        balances
-            .then(|| balanced_line_advances(&mut inline_layout.layout, options.max_advance))
-            .flatten()
     }
 
     fn handle_inline_box_break(

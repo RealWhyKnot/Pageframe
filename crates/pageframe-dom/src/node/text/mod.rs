@@ -1,4 +1,6 @@
 mod edit;
+mod kept_lines;
+pub(crate) use kept_lines::{BrokenLines, LineBreakInputs, LineBreakRequest};
 use num_traits::ToPrimitive;
 use pageframe_traits::node_id::NodeId;
 use parley::{ContentWidths, FontContext, LayoutContext};
@@ -46,6 +48,7 @@ pub struct TextLayout {
     pub has_percent_edges: bool,
     pub has_clone_spans: bool,
     pub has_committed_lines: bool,
+    kept_lines: Option<Box<kept_lines::KeptLines>>,
     rare: Option<Box<TextLayoutRare>>,
 }
 

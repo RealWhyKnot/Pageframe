@@ -1,16 +1,19 @@
 #[cfg(feature = "floats")]
 mod balance;
 mod checkpoint;
+#[cfg(feature = "floats")]
+mod clone_edges;
 mod container;
 mod containing_block;
 mod finalize;
+mod kept;
 #[cfg(feature = "floats")]
 mod lines;
 mod measure;
 mod placement;
 
 use pageframe_traits::node_id::NodeId;
-use parley::{AlignmentOptions, IndentOptions};
+use parley::IndentOptions;
 use style::values::{computed::CSSPixelLength, generics::text::GenericTextIndent};
 use taffy::{
     AvailableSpace, BlockContext, LayoutInput, LayoutOutput, MaybeMath as _, OofCandidates,
@@ -280,21 +283,18 @@ impl LayoutPassState<'_> {
             inputs.parent_size.width,
         );
 
-        #[cfg(not(feature = "floats"))]
-        inline_layout.layout.break_all_lines(Some(max_advance));
-
         #[cfg(feature = "floats")]
         let mut oof_candidates = OofCandidates::new();
         #[cfg(not(feature = "floats"))]
         let oof_candidates = OofCandidates::new();
-        let (alignment, last_line_alignment) = self.nodes[node_id].primary_styles().map_or(
-            (parley::layout::Alignment::Start, None),
-            |style| {
-                (
-                    stylo_to_parley::text_align(style.clone_text_align()),
-                    stylo_to_parley::text_align_last(style.clone_text_align_last()),
-                )
-            },
+        let line_alignment = self.line_alignment(node_id);
+
+        #[cfg(not(feature = "floats"))]
+        kept::kept_or_broken_plain_lines(
+            inline_layout,
+            max_advance,
+            line_alignment,
+            self.in_quirks_mode,
         );
 
         #[cfg(feature = "floats")]
@@ -303,7 +303,7 @@ impl LayoutPassState<'_> {
                 available_space: Size::MAX_CONTENT,
                 ..child_inputs
             };
-            let (line_bottoms, line_count_so_far) = self.break_inline_lines(
+            let broken = self.kept_or_broken_inline_lines(
                 inline_layout,
                 &mut sub_block_ctx,
                 &mut oof_candidates,
@@ -314,23 +314,19 @@ impl LayoutPassState<'_> {
                     container_pb: container_style.container_pb,
                     max_advance,
                     slack: max_advance - width,
-                    alignment,
+                    line_alignment,
                 },
             );
             let float_height_contribution = sub_block_ctx.floated_content_height_contribution();
             block_ctx.add_child_floated_content_height_contribution(
                 container_style.container_pb.top + float_height_contribution,
             );
-            (line_bottoms, line_count_so_far, float_height_contribution)
+            (
+                broken.line_bottoms,
+                broken.line_count,
+                float_height_contribution,
+            )
         };
-
-        inline_layout.layout.align(
-            alignment,
-            AlignmentOptions {
-                align_when_overflowing: false,
-                last_line_alignment,
-            },
-        );
 
         let has_inline_content =
             inline_layout.has_text() || inline_layout.layout.inline_boxes().len() > 0;
@@ -352,6 +348,15 @@ impl LayoutPassState<'_> {
             self.compute_inline_height(node_id, inline_layout, has_inline_content, scale);
 
         (oof_candidates, height_metrics, has_inline_content)
+    }
+
+    fn line_alignment(&self, node_id: NodeId) -> kept::LineAlignment {
+        self.nodes[node_id]
+            .primary_styles()
+            .map_or_else(kept::LineAlignment::default, |style| kept::LineAlignment {
+                alignment: stylo_to_parley::text_align(style.clone_text_align()),
+                last_line: stylo_to_parley::text_align_last(style.clone_text_align_last()),
+            })
     }
 
     fn rebuild_percent_edge_inline_layout(

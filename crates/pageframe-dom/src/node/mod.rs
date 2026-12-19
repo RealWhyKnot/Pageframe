@@ -41,6 +41,7 @@ pub(crate) use stylo_data::StyloData;
 pub use stylo_data::{ComputedStyleRef, StyleDataRef};
 #[cfg(feature = "svg")]
 pub use svg::{SvgImageData, SvgIntrinsicDimensions};
+pub(crate) use text::{BrokenLines, LineBreakInputs, LineBreakRequest};
 pub use text::{
     GeneratedTextInputEvent, LineBudget, Placeholder, TextBrush, TextInputData, TextLayout,
 };
