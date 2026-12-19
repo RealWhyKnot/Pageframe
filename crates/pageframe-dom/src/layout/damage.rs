@@ -491,6 +491,7 @@ fn box_and_layout_damage(old: &ComputedValues, new: &ComputedValues) -> RestyleD
         if old.clone_direction() != new.clone_direction()
             || old.clone_unicode_bidi() != new.clone_unicode_bidi()
             || old.writing_mode != new.writing_mode
+            || line_placement_changed(old, new)
         {
             return true;
         }
@@ -499,6 +500,7 @@ fn box_and_layout_damage(old: &ComputedValues, new: &ComputedValues) -> RestyleD
         let new_text = new.get_inherited_text();
         !std::ptr::eq(old_text, new_text)
             && (old_text.white_space_collapse != new_text.white_space_collapse
+                || old_text.text_wrap_mode != new_text.text_wrap_mode
                 || old_text.text_transform != new_text.text_transform
                 || old_text.word_break != new_text.word_break
                 || old_text.line_break != new_text.line_break
@@ -545,6 +547,57 @@ fn box_and_layout_damage(old: &ComputedValues, new: &ComputedValues) -> RestyleD
         // fragment as well.
         RestyleDamage::RELAYOUT
     }
+}
+
+pub(crate) fn compute_repaint_damage(old: &ComputedValues, new: &ComputedValues) -> RestyleDamage {
+    if is_inline_span(new)
+        && crate::util::inline_box_paints(old) != crate::util::inline_box_paints(new)
+    {
+        ALL_DAMAGE | STYLE_RELAYOUT
+    } else {
+        RestyleDamage::empty()
+    }
+}
+
+fn is_inline_span(style: &ComputedValues) -> bool {
+    let display = style.get_box().display;
+    display.outside() == DisplayOutside::Inline && display.inside() == DisplayInside::Flow
+}
+
+fn line_placement_changed(old: &ComputedValues, new: &ComputedValues) -> bool {
+    let old_box = old.get_box();
+    let new_box = new.get_box();
+    old_box.alignment_baseline != new_box.alignment_baseline
+        || old_box.baseline_shift != new_box.baseline_shift
+        || inline_span_edges_changed(old, new)
+}
+
+fn inline_span_edges_changed(old: &ComputedValues, new: &ComputedValues) -> bool {
+    if !is_inline_span(new) {
+        return false;
+    }
+    let border_edges = |style: &ComputedValues| {
+        let border = style.get_border();
+        (
+            [
+                border.border_top_style,
+                border.border_right_style,
+                border.border_bottom_style,
+                border.border_left_style,
+            ],
+            [
+                border.border_top_width.0.to_f32_px().to_bits(),
+                border.border_right_width.0.to_f32_px().to_bits(),
+                border.border_bottom_width.0.to_f32_px().to_bits(),
+                border.border_left_width.0.to_f32_px().to_bits(),
+            ],
+            border.box_decoration_break,
+        )
+    };
+    old.get_margin() != new.get_margin()
+        || old.get_padding() != new.get_padding()
+        || border_edges(old) != border_edges(new)
+        || crate::util::inline_box_paints(old) != crate::util::inline_box_paints(new)
 }
 
 /// Stable-sort a flex/grid container's freshly constructed `layout_children`

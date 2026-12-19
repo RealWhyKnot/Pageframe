@@ -957,6 +957,11 @@ pub trait TElement:
         Default::default()
     }
 
+    /// Compute extra damage for a change from `_old` to `_new` that only repaints by itself.
+    fn compute_repaint_damage(_old: &ComputedValues, _new: &ComputedValues) -> RestyleDamage {
+        Default::default()
+    }
+
     /// Return the value of the given custom attribute if it exists.
     fn get_attr(&self, attr: &LocalName, namespace: &Namespace) -> Option<String>;
 

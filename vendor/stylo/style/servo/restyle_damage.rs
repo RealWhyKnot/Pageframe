@@ -69,6 +69,8 @@ impl ServoRestyleDamage {
         let mut damage = compute_damage(old, new);
         if damage.contains(ServoRestyleDamage::RELAYOUT) {
             damage |= E::compute_layout_damage(old, new);
+        } else if damage.contains(ServoRestyleDamage::REPAINT) {
+            damage |= E::compute_repaint_damage(old, new);
         }
 
         let mut any_style_changed = !damage.is_empty();

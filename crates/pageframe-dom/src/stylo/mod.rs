@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use crate::StyleThreading;
-use crate::layout::damage::{GENERATED_TEXT, compute_layout_damage};
+use crate::layout::damage::{GENERATED_TEXT, compute_layout_damage, compute_repaint_damage};
 use crate::node::{ElementData, Node, NodeData};
 use markup5ever::{LocalName, LocalNameStaticSet, Namespace, NamespaceStaticSet, local_name, ns};
 use selectors::bloom::BLOOM_HASH_MASK;
@@ -1617,6 +1617,10 @@ impl<'a> TElement for PageframeNode<'a> {
 
     fn compute_layout_damage(old: &ComputedValues, new: &ComputedValues) -> RestyleDamage {
         compute_layout_damage(old, new)
+    }
+
+    fn compute_repaint_damage(old: &ComputedValues, new: &ComputedValues) -> RestyleDamage {
+        compute_repaint_damage(old, new)
     }
 }
 
