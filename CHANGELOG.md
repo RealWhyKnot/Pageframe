@@ -30,6 +30,7 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **dom:** Keep text widths between passes (1a1a67e)
 - **dom:** Skip snapping zero lengths (caeb9eb)
 - **dom:** Snap each box edge once (5e62bc7)
+- **dom:** Keep lines between passes (dc8a9e3)
 
 ### Fixed
 
@@ -40,6 +41,7 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - Survive deeply nested pages (ac0bf02)
 - **dom:** Rewrap text when floats change (9be68da)
 - **dom:** Match :empty like Chrome (4996efd)
+- **dom:** Rewrap text on span restyle (7ab9a27)
 
 ---
 
