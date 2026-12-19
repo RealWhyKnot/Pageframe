@@ -32,6 +32,7 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **dom:** Snap each box edge once (5e62bc7)
 - **dom:** Keep lines between passes (dc8a9e3)
 - **dom:** Walk sibling rules once (adce97b)
+- **dom:** Lay out abspos boxes once (46fcf13)
 
 ### Fixed
 
@@ -43,6 +44,7 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **dom:** Rewrap text when floats change (9be68da)
 - **dom:** Match :empty like Chrome (4996efd)
 - **dom:** Rewrap text on span restyle (7ab9a27)
+- **dom:** Percent heights in abspos (435acb1)
 
 ---
 
