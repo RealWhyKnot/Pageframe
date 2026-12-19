@@ -52,6 +52,13 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **dom:** Box stray table children (9e7f6f9)
 - **dom:** Honor col percent widths (4e4e6dc)
 - **dom:** Fit flex rows to their room (344f9a1)
+- **dom:** Grow ratio boxes with content (18fb866)
+- **dom:** Fit block buttons to content (920729a)
+- **dom:** Keep ratio limits to one axis (8237da5)
+- **dom:** Cap columns by cell max-width (c88079c)
+- **dom:** Map client rects by transform (61771b3)
+- **dom:** Stick inside scroller padding (48808b7)
+- **dom:** Keep nowrap boxes on one line (d05317e)
 
 ---
 
