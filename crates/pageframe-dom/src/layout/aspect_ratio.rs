@@ -1,12 +1,13 @@
 use style::values::specified::box_::{Display, DisplayInside, DisplayOutside};
 use taffy::{
-    AbsoluteAxis, BoxSizing, CoreStyle, LayoutInput, MaybeMath, MaybeResolve, NodeId,
-    RequestedAxis, ResolveOrZero, RunMode, Size,
+    AbsoluteAxis, BlockFormattingContext, BoxSizing, CoreStyle, FloatInsets, LayoutInput,
+    MaybeMath, MaybeResolve, NodeId, RequestedAxis, ResolveOrZero, RunMode, Size,
 };
 
 use super::round::LAYOUT_UNITS;
 use super::{LayoutPassState, resolve_calc_value};
 use crate::dom_node_id;
+use crate::node::Node;
 
 const UNIT_SLACK: f32 = 1.0 / 32.0;
 
@@ -36,11 +37,24 @@ fn is_ratio_box(display: Display) -> bool {
     boxed && !internal && !display.is_inline_flow()
 }
 
+pub(super) fn grows_with_its_content(node: &Node, style: &impl CoreStyle) -> bool {
+    style.aspect_ratio().is_some()
+        && !style.is_replaced()
+        && !style.is_compressible_replaced()
+        && style.size().height.is_auto()
+        && style.min_size().height.is_auto()
+        && style.max_size().height.is_auto()
+        && node.primary_styles().is_some_and(|primary| {
+            is_ratio_box(primary.get_box().display) && !primary.is_multicol()
+        })
+}
+
 impl LayoutPassState<'_> {
     pub(super) fn apply_aspect_ratio(
         &mut self,
         node_id: NodeId,
         inputs: LayoutInput,
+        shares_floats: bool,
     ) -> LayoutInput {
         if self.ratio_free == Some(dom_node_id(node_id)) {
             return inputs;
@@ -50,7 +64,7 @@ impl LayoutPassState<'_> {
         };
         let axis = transfer.axis;
         let size = if transfer.content_floor {
-            let content = self.measure_without_ratio(node_id, inputs, axis);
+            let content = self.measure_without_ratio(node_id, inputs, axis, shares_floats);
             transfer.size.max(content.maybe_min(transfer.max))
         } else {
             transfer.size
@@ -148,6 +162,7 @@ impl LayoutPassState<'_> {
         node_id: NodeId,
         inputs: LayoutInput,
         axis: AbsoluteAxis,
+        shares_floats: bool,
     ) -> f32 {
         let measure = LayoutInput {
             run_mode: RunMode::ComputeSize,
@@ -158,7 +173,16 @@ impl LayoutPassState<'_> {
             ..inputs
         };
         let previous = self.ratio_free.replace(dom_node_id(node_id));
-        let output = self.compute_child_layout_in_current_wm(node_id, measure, None);
+        let output = if shares_floats {
+            let mut floats = BlockFormattingContext::new();
+            let mut root = floats.root_block_context();
+            #[cfg(feature = "floats")]
+            root.set_width(inputs.known_dimensions.width.unwrap_or(0.0));
+            let mut block_ctx = root.sub_context(0.0, FloatInsets::ZERO);
+            self.compute_child_layout_in_current_wm(node_id, measure, Some(&mut block_ctx))
+        } else {
+            self.compute_child_layout_in_current_wm(node_id, measure, None)
+        };
         self.ratio_free = previous;
         output.size.get_abs(axis)
     }

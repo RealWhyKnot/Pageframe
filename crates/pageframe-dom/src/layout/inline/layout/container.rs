@@ -2,9 +2,67 @@ use super::LayoutPassState;
 use crate::layout::resolve_calc_value;
 use pageframe_traits::node_id::NodeId;
 use taffy::{
-    BoxSizing, CoreStyle as _, LayoutInput, MaybeMath as _, MaybeResolve as _, Overflow, Point,
-    Rect, ResolveOrZero as _, Size, SizingMode,
+    BoxSizing, CoreStyle, LayoutInput, MaybeMath as _, MaybeResolve as _, Overflow, Point, Rect,
+    ResolveOrZero as _, Size, SizingMode,
 };
+
+pub(super) struct StyledSizes {
+    pub(super) size: Size<Option<f32>>,
+    pub(super) min: Size<Option<f32>>,
+    pub(super) max: Size<Option<f32>>,
+    pub(super) aspect_ratio: Option<f32>,
+}
+
+pub(super) fn styled_sizes(
+    style: &impl CoreStyle,
+    inputs: &LayoutInput,
+    box_sizing_adjustment: Size<f32>,
+) -> StyledSizes {
+    if inputs.sizing_mode == SizingMode::ContentSize {
+        return StyledSizes {
+            size: inputs.known_dimensions,
+            min: Size::NONE,
+            max: Size::NONE,
+            aspect_ratio: None,
+        };
+    }
+    let parent_size = inputs.parent_size;
+    let aspect_ratio = style.aspect_ratio();
+    let own_size = style.size().maybe_resolve(parent_size, resolve_calc_value);
+    let mut size = own_size
+        .maybe_apply_aspect_ratio(aspect_ratio)
+        .maybe_add(box_sizing_adjustment);
+    let mut min = style
+        .min_size()
+        .maybe_resolve(parent_size, resolve_calc_value)
+        .maybe_apply_aspect_ratio(aspect_ratio)
+        .maybe_add(box_sizing_adjustment);
+    let max = style
+        .max_size()
+        .maybe_resolve(parent_size, resolve_calc_value)
+        .maybe_add(box_sizing_adjustment);
+    if aspect_ratio.is_some()
+        && own_size.height.is_none()
+        && grows_with_content(style)
+        && let Some(height) = size.height.take()
+    {
+        let floor = height.maybe_min(max.height);
+        min.height = Some(min.height.map_or(floor, |min| min.max(floor)));
+    }
+    StyledSizes {
+        size: inputs.known_dimensions.or(size.maybe_clamp(min, max)),
+        min,
+        max,
+        aspect_ratio,
+    }
+}
+
+fn grows_with_content(style: &impl CoreStyle) -> bool {
+    let overflow = style.overflow();
+    style.min_size().height.is_auto()
+        && !overflow.x.is_scroll_container()
+        && !overflow.y.is_scroll_container()
+}
 
 pub(super) struct ContainerStyle {
     pub(super) padding: Rect<f32>,
@@ -23,12 +81,7 @@ pub(super) struct ContainerStyle {
 
 impl LayoutPassState<'_> {
     pub(super) fn container_style(&self, node_id: NodeId, inputs: LayoutInput) -> ContainerStyle {
-        let LayoutInput {
-            known_dimensions,
-            parent_size,
-            sizing_mode,
-            ..
-        } = inputs;
+        let parent_size = inputs.parent_size;
         let mut style = self.nodes[node_id].layout_style();
         style.flags.set(
             stylo_taffy::StyleFlags::IGNORE_ASPECT_RATIO,
@@ -67,35 +120,12 @@ impl LayoutPassState<'_> {
             || border.top > 0.0
             || border.bottom > 0.0;
 
-        let (node_size, node_min_size, node_max_size, aspect_ratio) = match sizing_mode {
-            SizingMode::ContentSize => {
-                let node_size = known_dimensions;
-                let node_min_size = Size::NONE;
-                let node_max_size = Size::NONE;
-                (node_size, node_min_size, node_max_size, None)
-            }
-            SizingMode::InherentSize => {
-                let aspect_ratio = style.aspect_ratio();
-                let style_size = style
-                    .size()
-                    .maybe_resolve(parent_size, resolve_calc_value)
-                    .maybe_apply_aspect_ratio(aspect_ratio)
-                    .maybe_add(box_sizing_adjustment);
-                let style_min_size = style
-                    .min_size()
-                    .maybe_resolve(parent_size, resolve_calc_value)
-                    .maybe_apply_aspect_ratio(aspect_ratio)
-                    .maybe_add(box_sizing_adjustment);
-                let style_max_size = style
-                    .max_size()
-                    .maybe_resolve(parent_size, resolve_calc_value)
-                    .maybe_add(box_sizing_adjustment);
-
-                let node_size =
-                    known_dimensions.or(style_size.maybe_clamp(style_min_size, style_max_size));
-                (node_size, style_min_size, style_max_size, aspect_ratio)
-            }
-        };
+        let StyledSizes {
+            size: node_size,
+            min: node_min_size,
+            max: node_max_size,
+            aspect_ratio,
+        } = styled_sizes(&style, &inputs, box_sizing_adjustment);
 
         let suppresses_baseline = style.contain().suppresses_baseline();
         let overflow = style.overflow();

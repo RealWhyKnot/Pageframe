@@ -340,7 +340,7 @@ impl LayoutPassState<'_> {
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::tree::LayoutOutput {
         let inputs = self.apply_size_containment(node_id, inputs);
-        let inputs = self.apply_aspect_ratio(node_id, inputs);
+        let inputs = self.apply_aspect_ratio(node_id, inputs, block_ctx.is_some());
         let mut output = match self.intrinsic_keywords(node_id, &inputs) {
             Some(keywords) => {
                 self.dispatch_with_intrinsic_bounds(node_id, inputs, block_ctx, keywords)
@@ -1370,6 +1370,11 @@ impl taffy::LayoutBlockContainer for LayoutPassState<'_> {
                 stylo_taffy::StyleFlags::FITS_ITS_CONTENT,
                 control_fit::fits_its_content(node),
             );
+            if aspect_ratio::grows_with_its_content(node, &style) {
+                style
+                    .flags
+                    .insert(stylo_taffy::StyleFlags::IGNORE_ASPECT_RATIO);
+            }
         }
         style
     }

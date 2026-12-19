@@ -1638,7 +1638,7 @@ impl Node {
         if stylo_taffy::holds_size_limits(style) {
             facts |= HELD_LIMITS;
         }
-        if crate::layout::may_shape_block_box(self) {
+        if crate::layout::may_shape_block_box(self, style) {
             facts |= BLOCK_SHAPING;
         }
         self.style_facts.store(facts, Ordering::Relaxed);

@@ -1,4 +1,5 @@
 use markup5ever::local_name;
+use style::properties::ComputedValues;
 
 use crate::node::{Node, style_is_out_of_flow};
 
@@ -10,8 +11,9 @@ fn is_fitted_control(node: &Node) -> bool {
     })
 }
 
-pub(crate) fn may_shape_block_box(node: &Node) -> bool {
-    is_fitted_control(node)
+pub(crate) fn may_shape_block_box(node: &Node, style: &ComputedValues) -> bool {
+    stylo_taffy::convert::aspect_ratio(style.get_position().aspect_ratio).is_some()
+        || is_fitted_control(node)
 }
 
 pub(super) fn fits_its_content(node: &Node) -> bool {

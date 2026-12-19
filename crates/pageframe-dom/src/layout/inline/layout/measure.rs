@@ -1,4 +1,5 @@
 use super::LayoutPassState;
+use super::container::{StyledSizes, styled_sizes};
 use crate::layout::{is_native_toggle, resolve_calc_value};
 use crate::node::TextLayout;
 use pageframe_traits::node_id::NodeId;
@@ -7,8 +8,8 @@ use style::values::specified::box_::{DisplayInside, DisplayOutside};
 use stylo_taffy::StyleFlags;
 use taffy::{
     AvailableSpace, BlockContext, BlockFormattingContext, BoxSizing, CompactLength, CoreStyle as _,
-    LayoutInput, LayoutOutput, LayoutPartialTree as _, MaybeMath as _, MaybeResolve as _, Overflow,
-    RequestedAxis, ResolveOrZero as _, RunMode, Size, SizingMode,
+    LayoutInput, LayoutOutput, LayoutPartialTree as _, MaybeMath as _, Overflow, RequestedAxis,
+    ResolveOrZero as _, RunMode, Size,
 };
 #[cfg(feature = "floats")]
 use taffy::{BlockItemStyle as _, Clear, Float};
@@ -104,7 +105,11 @@ impl LayoutPassState<'_> {
             ..
         } = inputs;
         let (is_scroll_container, styled_based_known_dimensions) = {
-            let style = self.nodes[node_id].layout_style();
+            let mut style = self.nodes[node_id].layout_style();
+            style.flags.set(
+                StyleFlags::IGNORE_ASPECT_RATIO,
+                self.ratio_free == Some(node_id),
+            );
 
             let is_scroll_container = style.overflow().x.is_scroll_container()
                 || style.overflow().y.is_scroll_container();
@@ -121,35 +126,12 @@ impl LayoutPassState<'_> {
                 Size::ZERO
             };
 
-            let (clamped_style_size, min_size, max_size, _aspect_ratio) = match inputs.sizing_mode {
-                SizingMode::ContentSize => {
-                    let node_size = known_dimensions;
-                    let node_min_size = Size::NONE;
-                    let node_max_size = Size::NONE;
-                    (node_size, node_min_size, node_max_size, None)
-                }
-                SizingMode::InherentSize => {
-                    let aspect_ratio = style.aspect_ratio();
-                    let style_size = style
-                        .size()
-                        .maybe_resolve(parent_size, resolve_calc_value)
-                        .maybe_apply_aspect_ratio(aspect_ratio)
-                        .maybe_add(box_sizing_adjustment);
-                    let style_min_size = style
-                        .min_size()
-                        .maybe_resolve(parent_size, resolve_calc_value)
-                        .maybe_apply_aspect_ratio(aspect_ratio)
-                        .maybe_add(box_sizing_adjustment);
-                    let style_max_size = style
-                        .max_size()
-                        .maybe_resolve(parent_size, resolve_calc_value)
-                        .maybe_add(box_sizing_adjustment);
-
-                    let node_size =
-                        known_dimensions.or(style_size.maybe_clamp(style_min_size, style_max_size));
-                    (node_size, style_min_size, style_max_size, aspect_ratio)
-                }
-            };
+            let StyledSizes {
+                size: clamped_style_size,
+                min: min_size,
+                max: max_size,
+                ..
+            } = styled_sizes(&style, &inputs, box_sizing_adjustment);
 
             let min_max_definite_size = min_size.zip_map(max_size, |min, max| match (min, max) {
                 (Some(min), Some(max)) if max <= min => Some(min),
