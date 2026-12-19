@@ -3,10 +3,12 @@ use pageframe_traits::node_id::NodeId;
 use style::computed_values::float::T as Float;
 use stylo_taffy::CopyStyleGetters;
 use taffy::{
-    BoxSizing, CoreStyle, Display, LayoutInput, LayoutOutput, MaybeResolve, ResolveOrZero, RunMode,
+    BoxSizing, CoreStyle, Display, LayoutInput, LayoutOutput, MaybeResolve, RequestedAxis,
+    ResolveOrZero, RunMode,
 };
 
-use crate::{BaseDocument, layout::resolve_calc_value, node::LineBudget, util};
+use crate::layout::{LayoutPassState, resolve_calc_value};
+use crate::{BaseDocument, node::LineBudget, util};
 
 struct ClampWalk {
     container: NodeId,
@@ -25,7 +27,46 @@ struct ClampCut {
     bottom: f32,
 }
 
+pub(in crate::layout) fn laid_out_to_count_lines(inputs: LayoutInput) -> LayoutInput {
+    LayoutInput {
+        run_mode: RunMode::PerformLayout,
+        axis: RequestedAxis::Both,
+        ..inputs
+    }
+}
+
+impl LayoutPassState<'_> {
+    pub(in crate::layout) fn counts_lines_for_its_height(
+        &self,
+        node_id: NodeId,
+        inputs: &LayoutInput,
+    ) -> bool {
+        let node = &self.nodes[node_id];
+        inputs.run_mode == RunMode::ComputeSize
+            && inputs.axis != RequestedAxis::Horizontal
+            && inputs.known_dimensions.height.is_none()
+            && !node.flags.is_inline_root()
+            && matches!(node.taffy_display(), Display::Block | Display::FlowRoot)
+            && node.primary_styles().is_some_and(|styles| {
+                styles.get_position().height.is_auto() && util::max_clamped_lines(&styles).is_some()
+            })
+    }
+}
+
 impl BaseDocument {
+    fn forget_layouts_above(&mut self, box_id: NodeId, container: NodeId) {
+        let mut parent = self.nodes[box_id].layout_parent.get();
+        while let Some(node) = parent
+            .filter(|&parent_id| parent_id != container)
+            .and_then(|parent_id| self.nodes.get_mut(parent_id))
+        {
+            if let Some(layout_data) = node.try_layout_data_mut() {
+                layout_data.cache.clear_final_layout();
+            }
+            parent = node.layout_parent.get();
+        }
+    }
+
     pub(crate) fn clamp_child_lines(
         &mut self,
         node_id: NodeId,
@@ -89,10 +130,12 @@ impl BaseDocument {
             for (box_id, height) in walk.cut_boxes {
                 self.nodes[box_id].unrounded_layout_mut().size.height = height;
                 self.forget_rounding_up_to(box_id, node_id);
+                self.forget_layouts_above(box_id, node_id);
             }
             for (box_id, shift) in walk.shifted_boxes {
                 self.nodes[box_id].unrounded_layout_mut().location.y -= shift;
                 self.forget_rounding_up_to(box_id, node_id);
+                self.forget_layouts_above(box_id, node_id);
             }
         }
         if height_is_auto {

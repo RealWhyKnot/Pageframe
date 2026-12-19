@@ -790,6 +790,12 @@ impl LayoutPassState<'_> {
         legend_pass: bool,
     ) -> taffy::tree::LayoutOutput {
         let dom_id = dom_node_id(node_id);
+        if self.counts_lines_for_its_height(dom_id, &inputs) {
+            let laid_out = line_clamp::laid_out_to_count_lines(inputs);
+            let output = self.layout_container_element(node_id, laid_out, block_ctx, legend_pass);
+            self.release_final_layouts(dom_id);
+            return output;
+        }
         let node = &mut self.nodes[dom_id];
         let is_multicol = node
             .primary_styles()
