@@ -1546,6 +1546,12 @@ impl<'a, Impl: 'a + SelectorImpl> SelectorIter<'a, Impl> {
     pub fn selector_length(&self) -> usize {
         self.iter.len()
     }
+
+    /// Returns the simple selectors and combinators that have not been matched yet.
+    #[inline]
+    pub(crate) fn remaining_components(&self) -> &'a [Component<Impl>] {
+        self.iter.as_slice()
+    }
 }
 
 impl<'a, Impl: SelectorImpl> Iterator for SelectorIter<'a, Impl> {

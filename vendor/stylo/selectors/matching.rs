@@ -8,6 +8,7 @@ use crate::attr::{
 };
 use crate::bloom::{BLOOM_HASH_MASK, BloomFilter};
 use crate::kleene_value::KleeneValue;
+use crate::later_sibling_cache::LaterSiblingKey;
 use crate::parser::{
     AncestorHashes, Combinator, Component, LocalName, MatchesFeaturelessHost, NthSelectorData,
     RelativeSelectorMatchHint,
@@ -226,7 +227,7 @@ pub fn selector_may_match(hashes: &AncestorHashes, bf: &BloomFilter) -> bool {
 /// with coersion to not-matched would result in an invalid before/after comparison
 /// of not-matched/not-matched.
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum SelectorMatchingResult {
+pub(crate) enum SelectorMatchingResult {
     Matched,
     NotMatchedAndRestartFromClosestLaterSibling,
     NotMatchedAndRestartFromClosestDescendant,
@@ -918,6 +919,19 @@ where
         rightmost = SubjectOrPseudoElement::No;
     }
 
+    if combinator == Combinator::LaterSibling
+        && let Some(key) = LaterSiblingKey::new(&selector_iter, context)
+    {
+        let result = matches_earlier_siblings(&selector_iter, element, context, key);
+        return if result == SelectorMatchingResult::Matched
+            && !matches_compound_selector.to_bool(false)
+        {
+            SelectorMatchingResult::Unknown
+        } else {
+            result
+        };
+    }
+
     // Stop matching :visited as soon as we find a link, or a combinator for
     // something that isn't an ancestor.
     let mut visited_handling = if is_sibling_combinator {
@@ -1016,6 +1030,58 @@ where
             return candidate_not_found;
         }
     }
+}
+
+/// Matches the rest of a selector against the previous siblings of `element`, nearest first.
+///
+/// The walk ends the same way for `element` as for a previous sibling it reaches without a
+/// verdict, so it stops at the first sibling whose own walk is already in the cache.
+fn matches_earlier_siblings<E>(
+    selector_iter: &SelectorIter<E::Impl>,
+    element: E,
+    context: &mut MatchingContext<E::Impl>,
+    key: LaterSiblingKey,
+) -> SelectorMatchingResult
+where
+    E: Element,
+{
+    let start = element.opaque();
+    if let Some(result) = context.selector_caches.later_sibling.lookup(key, start) {
+        return result;
+    }
+    let mut current = element;
+    let result = loop {
+        let Some(sibling) = current.prev_sibling_element() else {
+            break SelectorMatchingResult::NotMatchedAndRestartFromClosestDescendant;
+        };
+        let result =
+            context.with_visited_handling_mode(VisitedHandlingMode::AllLinksUnvisited, |context| {
+                context.with_featureless(false, |context| {
+                    matches_complex_selector_internal(
+                        selector_iter.clone(),
+                        sibling,
+                        context,
+                        SubjectOrPseudoElement::No,
+                    )
+                })
+            });
+        if result != SelectorMatchingResult::NotMatchedAndRestartFromClosestLaterSibling {
+            break result;
+        }
+        if let Some(result) = context
+            .selector_caches
+            .later_sibling
+            .lookup(key, sibling.opaque())
+        {
+            break result;
+        }
+        current = sibling;
+    };
+    context
+        .selector_caches
+        .later_sibling
+        .insert(key, start, result);
+    result
 }
 
 #[inline]

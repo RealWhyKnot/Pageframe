@@ -4,6 +4,7 @@
 
 use crate::attr::CaseSensitivity;
 use crate::bloom::BloomFilter;
+use crate::later_sibling_cache::LaterSiblingCache;
 use crate::nth_index_cache::{NthIndexCache, NthIndexCacheInner};
 use crate::parser::{Selector, SelectorImpl};
 use crate::relative_selector::cache::RelativeSelectorCache;
@@ -125,6 +126,8 @@ pub struct SelectorCaches {
     pub relative_selector: RelativeSelectorCache,
     /// A map of bloom filters to fast-reject relative selector matches.
     pub relative_selector_filter_map: RelativeSelectorFilterMap,
+    /// A cache to speed up `~` combinators over long runs of siblings.
+    pub later_sibling: LaterSiblingCache,
 }
 
 /// Data associated with the matching process for a element.  This context is

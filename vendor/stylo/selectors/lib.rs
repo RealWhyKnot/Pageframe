@@ -10,6 +10,7 @@ pub mod bloom;
 mod builder;
 pub mod context;
 pub mod kleene_value;
+mod later_sibling_cache;
 pub mod matching;
 mod nth_index_cache;
 pub mod parser;
@@ -19,6 +20,7 @@ pub mod subtree_filter;
 mod tree;
 pub mod visitor;
 
+pub use crate::later_sibling_cache::LaterSiblingCache;
 pub use crate::nth_index_cache::NthIndexCache;
 pub use crate::parser::{Parser, SelectorImpl, SelectorList};
 pub use crate::tree::{Element, OpaqueElement};
