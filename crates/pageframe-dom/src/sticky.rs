@@ -99,13 +99,14 @@ impl StickyScroller<'_> {
             Self::Element(node) => {
                 let layout = node.final_layout();
                 let scroll = node.scroll_offset();
+                let padding = layout.padding;
                 let size = taffy::Size {
-                    width: node.client_width().max(0.0),
-                    height: node.client_height().max(0.0),
+                    width: (node.client_width() - padding.left - padding.right).max(0.0),
+                    height: (node.client_height() - padding.top - padding.bottom).max(0.0),
                 };
                 rect_at(
-                    layout.border.left + scroll.x.to_f32().unwrap_or(0.0),
-                    layout.border.top + scroll.y.to_f32().unwrap_or(0.0),
+                    layout.border.left + padding.left + scroll.x.to_f32().unwrap_or(0.0),
+                    layout.border.top + padding.top + scroll.y.to_f32().unwrap_or(0.0),
                     size,
                 )
             }
