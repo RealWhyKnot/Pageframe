@@ -47,12 +47,19 @@ bitflags! {
     }
 }
 
+const UNBOUNDED: f32 = 16_777_216.0;
+
 #[must_use]
 pub fn holds_size_limits(style: &ComputedValues) -> bool {
     let position_styles = style.get_position();
-    convert::is_table_cell(style)
-        && (!convert::max_size(&position_styles.max_width).is_auto()
-            || !convert::max_size(&position_styles.max_height).is_auto())
+    let is_capped = !convert::max_size(&position_styles.max_width).is_auto()
+        || !convert::max_size(&position_styles.max_height).is_auto();
+    if convert::is_table_cell(style) {
+        return is_capped;
+    }
+    let is_floored = !convert::min_size(&position_styles.min_width).is_auto()
+        || !convert::min_size(&position_styles.min_height).is_auto();
+    (is_capped || is_floored) && convert::aspect_ratio(position_styles.aspect_ratio).is_some()
 }
 
 #[cfg(feature = "flexbox")]
@@ -325,11 +332,47 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
         let held = if is_ceiling && convert::is_table_cell(&self.style) {
             taffy::Size::auto()
         } else {
-            style
+            self.kept_off_sized_axes(style, is_ceiling)
         };
         held.zip_map(limit, |style, limit| {
             limit.map_or(style, taffy::LengthPercentageAuto::length)
         })
+    }
+
+    fn sized_axes(&self) -> taffy::Size<bool> {
+        let position_styles = self.style.get_position();
+        if convert::aspect_ratio(position_styles.aspect_ratio).is_none() {
+            return taffy::Size {
+                width: false,
+                height: false,
+            };
+        }
+        self.size(taffy::Size {
+            width: !convert::dimension(&position_styles.width).is_auto(),
+            height: convert::dimension(&position_styles.height).tag()
+                == taffy::CompactLength::LENGTH_TAG,
+        })
+    }
+
+    fn kept_off_sized_axes(
+        &self,
+        limits: taffy::Size<taffy::LengthPercentageAuto>,
+        is_ceiling: bool,
+    ) -> taffy::Size<taffy::LengthPercentageAuto> {
+        let sized = self.sized_axes();
+        let inert = taffy::LengthPercentageAuto::length(if is_ceiling { UNBOUNDED } else { 0.0 });
+        taffy::Size {
+            width: if sized.width && limits.width.is_auto() && !limits.height.is_auto() {
+                inert
+            } else {
+                limits.width
+            },
+            height: if sized.height && limits.height.is_auto() && !limits.width.is_auto() {
+                inert
+            } else {
+                limits.height
+            },
+        }
     }
 }
 

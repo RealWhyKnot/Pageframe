@@ -162,13 +162,36 @@ pub(crate) fn compute_replaced_layout(
     // Floor size at zero
     let size = unclamped_size.map(|val| val.max(0.0));
 
-    let size = match aspect_ratio {
-        Some(ratio) => clamp_replaced_with_ratio(size, min_size, max_size, ratio),
-        // Without an intrinsic aspect ratio, each axis is clamped independently
-        None => size.maybe_clamp(min_size, max_size),
-    };
+    let size = clamp_replaced(size, style_size, min_size, max_size, aspect_ratio);
 
     LayoutOutput::from_sizes(size + pb_sum, overflow_rect_for(size))
+}
+
+fn clamp_replaced(
+    size: Size<f32>,
+    style_size: Size<Option<f32>>,
+    min_size: Size<Option<f32>>,
+    max_size: Size<Option<f32>>,
+    aspect_ratio: Option<f32>,
+) -> Size<f32> {
+    match (aspect_ratio, style_size.width, style_size.height) {
+        (Some(ratio), None, None) => clamp_replaced_with_ratio(size, min_size, max_size, ratio),
+        (Some(ratio), Some(_), None) => {
+            let width = size.width.maybe_clamp(min_size.width, max_size.width);
+            Size {
+                width,
+                height: (width / ratio).maybe_clamp(min_size.height, max_size.height),
+            }
+        }
+        (Some(ratio), None, Some(_)) => {
+            let height = size.height.maybe_clamp(min_size.height, max_size.height);
+            Size {
+                width: (height * ratio).maybe_clamp(min_size.width, max_size.width),
+                height,
+            }
+        }
+        _ => size.maybe_clamp(min_size, max_size),
+    }
 }
 
 fn replaced_box_metrics(
