@@ -1880,13 +1880,7 @@ impl TableTreeWrapper<'_, '_> {
         let mut mins = vec![0.0_f32; columns];
         let mut maxes = vec![0.0_f32; columns];
         let mut percents: Vec<Option<f32>> = vec![None; columns];
-        for (index, column) in ctx
-            .columns
-            .iter()
-            .enumerate()
-            .take(columns)
-            .filter(|_| ctx.has_collapsed_columns())
-        {
+        for (index, column) in ctx.columns.iter().enumerate().take(columns) {
             if let Some(style) = self.doc.nodes[column.node_id].primary_styles() {
                 let width = stylo_taffy::convert::dimension(style.get_width());
                 if width.tag() == taffy::CompactLength::PERCENT_TAG {
