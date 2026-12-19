@@ -724,6 +724,7 @@ impl DocumentMutator<'_> {
             if is_form_control && node_is_in_document {
                 self.doc.invalidate_paint_epochs_for_node(node_id);
             }
+            self.label_button_input(node_id);
             return;
         }
         if *attr == local_name!("style") {
@@ -974,6 +975,9 @@ impl DocumentMutator<'_> {
         }
 
         self.apply_clear_attribute_side_effects(node_id, attr, node_is_in_document);
+        if *attr == local_name!("value") {
+            self.label_button_input(node_id);
+        }
     }
 
     fn apply_clear_attribute_side_effects(
@@ -2361,7 +2365,6 @@ impl DocumentMutator<'_> {
         let tagname = data.name.local.as_ref();
         let type_attr = data.input_type().map(Cow::into_owned);
         let type_attr = type_attr.as_deref();
-        let value = data.attr(local_name!("value"));
 
         // Checkbox state must exist even if the input never gets a box (e.g. `display: none`
         // inside a `<label>`), so that it can be toggled and matched by `:checked`.
@@ -2377,14 +2380,8 @@ impl DocumentMutator<'_> {
             return;
         }
 
-        // Add content of "value" attribute as a text node child if:
-        //   - Tag name is
-        if let ("input", Some("button" | "submit" | "reset"), Some(value)) =
-            (tagname, type_attr, value)
-        {
-            let value = value.to_string();
-            let id = self.create_text_node(&value);
-            self.append_children(target_id, &[id]);
+        if let ("input", Some("button" | "submit" | "reset")) = (tagname, type_attr) {
+            self.label_button_input(target_id);
             #[cfg(feature = "file-input")]
             return;
         }

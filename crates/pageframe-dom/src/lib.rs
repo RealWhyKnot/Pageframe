@@ -36,6 +36,7 @@ mod document;
 /// The nodes themsleves, and their data.
 pub mod node;
 
+mod button_label;
 pub mod canvas;
 mod class_tokens;
 mod client_rect_transform;
