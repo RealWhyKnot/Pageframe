@@ -838,8 +838,13 @@ impl ContentWidthsMeasurer {
                 }
                 LayoutItemKind::InlineBox => {
                     let inline_boxes = layout_data.inline_boxes();
-                    let inline_box = &inline_boxes[item.index].inline_box;
+                    let layout_box = &inline_boxes[item.index];
+                    let inline_box = &layout_box.inline_box;
                     if inline_box.kind == InlineBoxKind::InFlow {
+                        let previous_mode = self.text_wrap_mode;
+                        self.text_wrap_mode = layout_data.styles
+                            [usize::from(layout_box.parent_style_index)]
+                        .text_wrap_mode;
                         let next = items.as_slice().iter().find(|next| {
                             next.kind == LayoutItemKind::TextRun
                                 || inline_boxes[next.index].inline_box.kind
@@ -855,7 +860,11 @@ impl ContentWidthsMeasurer {
                             Some(_) => true,
                             None => false,
                         };
-                        self.measure_inline_box(inline_box, followed_by_inline_content);
+                        self.measure_inline_box(
+                            inline_box,
+                            previous_mode,
+                            followed_by_inline_content,
+                        );
                     }
                 }
             }
@@ -1048,10 +1057,14 @@ impl ContentWidthsMeasurer {
         }
     }
 
-    fn measure_inline_box(&mut self, inline_box: &InlineBox, followed_by_inline_content: bool) {
-        // Inline boxes have soft wrap opportunities on both sides.
+    fn measure_inline_box(
+        &mut self,
+        inline_box: &InlineBox,
+        previous_mode: TextWrapMode,
+        followed_by_inline_content: bool,
+    ) {
         let wraps = self.text_wrap_mode == TextWrapMode::Wrap;
-        if wraps {
+        if wraps || previous_mode == TextWrapMode::Wrap {
             self.soft_break(self.line_has_content);
         }
         // Inline boxes don't hang.

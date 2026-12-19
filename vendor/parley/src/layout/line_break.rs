@@ -1244,7 +1244,11 @@ impl<'a, B: Brush> BreakLines<'a, B> {
 
             match item.kind {
                 LayoutItemKind::InlineBox => {
-                    let inline_box = &self.layout.data.inline_boxes()[item.index].inline_box;
+                    let layout_box = &self.layout.data.inline_boxes()[item.index];
+                    let inline_box = &layout_box.inline_box;
+                    let box_wrap_mode = self.layout.data.styles
+                        [usize::from(layout_box.parent_style_index)]
+                    .text_wrap_mode;
 
                     // In-flow boxes are aligned relative to their containing style's span box
                     // (see `append_aligned_inline_box_to_line`). Out-of-flow boxes are not in-flow
@@ -1278,24 +1282,36 @@ impl<'a, B: Brush> BreakLines<'a, B> {
 
                     // If the box fits on the current line (or we are at the start of the current line)
                     // then simply move on to the next item
-                    if next_x <= fit_advance || self.state.line.text_wrap_mode != TextWrapMode::Wrap
-                    {
-                        self.append_layout_inline_box(item.index, next_x);
-
-                        // There is a soft wrap opportunity after an inline box, unless wrapping
-                        // is disabled
-                        if self.state.line.text_wrap_mode == TextWrapMode::Wrap {
+                    let wraps = box_wrap_mode == TextWrapMode::Wrap;
+                    let breaks_before = self.state.line.x != 0.0
+                        && (wraps || self.state.line.text_wrap_mode == TextWrapMode::Wrap);
+                    if next_x <= fit_advance {
+                        if breaks_before {
                             self.state.mark_line_break_opportunity();
                         }
+                        self.state.line.text_wrap_mode = box_wrap_mode;
+                        self.append_layout_inline_box(item.index, next_x);
+                        if wraps {
+                            self.state.mark_line_break_opportunity();
+                        }
+                    } else if breaks_before {
+                        return self.start_new_line(BreakReason::Regular, max_advance, line_indent);
+                    } else if self.state.line.x == 0.0 {
+                        self.state.line.text_wrap_mode = box_wrap_mode;
+                        self.append_layout_inline_box(item.index, next_x);
+                        if wraps {
+                            return self.start_new_line(
+                                BreakReason::Emergency,
+                                max_advance,
+                                line_indent,
+                            );
+                        }
+                    } else if let Some(prev) = self.state.prev_boundary.take() {
+                        self.state.reset_to(prev);
+                        return self.start_new_line(BreakReason::Regular, max_advance, line_indent);
                     } else {
-                        // If we're at the start of the line, this box will never fit, so consume it and accept the overflow.
-                        let reason = if self.state.line.x == 0.0 {
-                            self.append_layout_inline_box(item.index, next_x);
-                            BreakReason::Emergency
-                        } else {
-                            BreakReason::Regular
-                        };
-                        return self.start_new_line(reason, max_advance, line_indent);
+                        self.state.line.text_wrap_mode = box_wrap_mode;
+                        self.append_layout_inline_box(item.index, next_x);
                     }
                 }
                 LayoutItemKind::TextRun => {
