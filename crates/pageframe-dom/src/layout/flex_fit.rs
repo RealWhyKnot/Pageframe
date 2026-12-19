@@ -6,7 +6,7 @@ use taffy::tree::{LayoutInput, LayoutOutput};
 use taffy::{
     AvailableSpace, BoxGenerationMode, CompactLength, CoreStyle as _, FlexDirection, FlexWrap,
     FlexboxContainerStyle as _, FlexboxItemStyle as _, LayoutPartialTree as _, NodeId,
-    RequestedAxis, ResolveOrZero as _, RunMode, SizingMode, compute_flexbox_layout,
+    RequestedAxis, ResolveOrZero as _, RunMode, SizingMode,
 };
 
 use super::{LayoutPassState, resolve_calc_value};
@@ -47,7 +47,7 @@ impl LayoutPassState<'_> {
         let limits_heights = self.limit_flex_item_widths(node_id, &inputs);
         let fitted = if self.sizes_its_row_by_content(node_id, &inputs) {
             if !limits_heights && !self.has_items_shaping_their_share(node_id) {
-                let output = compute_flexbox_layout(self, node_id, inputs);
+                let output = self.run_flex(node_id, inputs);
                 let fits = match inputs.available_space.width {
                     AvailableSpace::Definite(available) => output.size.width <= available,
                     AvailableSpace::MinContent | AvailableSpace::MaxContent => true,
@@ -63,7 +63,7 @@ impl LayoutPassState<'_> {
         if limits_heights {
             self.limit_flex_item_heights(node_id, &fitted);
         }
-        compute_flexbox_layout(self, node_id, fitted)
+        self.run_flex(node_id, fitted)
     }
 
     fn fit_flex_row(&mut self, node_id: NodeId, inputs: LayoutInput) -> LayoutInput {
@@ -177,7 +177,7 @@ impl LayoutPassState<'_> {
         let breaks_between_items = space == AvailableSpace::MinContent
             && self.nodes[row].layout_style().flex_wrap() != FlexWrap::NoWrap;
         if breaks_between_items {
-            return compute_flexbox_layout(self, node_id, measure).size.width;
+            return self.run_flex(node_id, measure).size.width;
         }
         let adds_margins = self.row_has_its_items_width(node_id, &inputs);
         let margins = if adds_margins {
@@ -186,7 +186,7 @@ impl LayoutPassState<'_> {
             0.0
         };
         let previous = self.measured_row.replace(MeasuredRow { row, adds_margins });
-        let width = compute_flexbox_layout(self, node_id, measure).size.width;
+        let width = self.run_flex(node_id, measure).size.width;
         self.measured_row = previous;
         width + margins
     }

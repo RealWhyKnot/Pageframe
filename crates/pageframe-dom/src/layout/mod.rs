@@ -38,6 +38,7 @@ pub(crate) mod damage;
 pub(crate) mod date_field;
 pub(crate) mod fieldset;
 mod flex_fit;
+mod flex_row_items;
 pub(crate) mod generated_content;
 pub(crate) mod image_fallback;
 pub(crate) mod inline;
@@ -150,6 +151,8 @@ pub(crate) struct LayoutPassState<'doc> {
     keyword_limits: keyword_limits::KeywordLimits,
     size_limits_free: Option<crate::NodeId>,
     measured_row: Option<flex_fit::MeasuredRow>,
+    running_flex: Option<flex_row_items::RunningFlex>,
+    unkept_row_items: Vec<crate::NodeId>,
 }
 
 const SCROLLBAR_WIDTH: f32 = 15.0;
@@ -255,6 +258,8 @@ impl<'doc> LayoutPassState<'doc> {
             keyword_limits: keyword_limits::KeywordLimits::default(),
             size_limits_free: None,
             measured_row: None,
+            running_flex: None,
+            unkept_row_items: Vec::new(),
         }
     }
 }
@@ -309,6 +314,7 @@ impl LayoutPassState<'_> {
         inputs: taffy::tree::LayoutInput,
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::tree::LayoutOutput {
+        let inputs = self.with_natural_height_of_row_item(node_id, inputs);
         with_deep_stack(|| {
             #[cfg(feature = "writing-mode")]
             {
@@ -556,10 +562,12 @@ impl LayoutPassState<'_> {
             let orthogonal_percent_basis = self.orthogonal_percent_basis_of(dom_id);
             #[cfg(not(feature = "writing-mode"))]
             let orthogonal_percent_basis = None;
+            let row_item_minimum = self.row_item_minimum(dom_id, &inputs);
             return layout_replaced_element(
                 &mut self.nodes[dom_id],
                 inputs,
                 orthogonal_percent_basis,
+                row_item_minimum.is_some_and(|minimum| minimum.row_has_width),
             );
         }
         if self.nodes[dom_id].flags.is_table_root() {
@@ -1118,6 +1126,7 @@ fn layout_replaced_element(
     node: &mut Node,
     inputs: taffy::tree::LayoutInput,
     orthogonal_percent_basis: Option<f32>,
+    is_row_item_minimum: bool,
 ) -> taffy::tree::LayoutOutput {
     if node
         .element_data()
@@ -1164,6 +1173,7 @@ fn layout_replaced_element(
     let replaced_context = ReplacedContext {
         intrinsic_sizes,
         default_object_size,
+        is_row_item_minimum,
     };
 
     let mut style = node.layout_style();

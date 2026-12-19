@@ -35,6 +35,7 @@ pub(crate) struct ReplacedContext {
     /// used to fill in dimensions the intrinsic sizes leave unresolved. 300x150
     /// for most replaced elements; zero for an image with no loaded resource.
     pub default_object_size: taffy::Size<f32>,
+    pub is_row_item_minimum: bool,
 }
 
 /// Whether a height/width value is violating it's min- and max- constraints
@@ -110,7 +111,9 @@ pub(crate) fn compute_replaced_layout(
     // Percentages are only resolved against zero in the inline axis.
     // See https://www.w3.org/TR/css-sizing-3/#replaced-percentage-min-contribution
     let basis_for_max_and_preferred = Size {
-        width: if available_space.width == AvailableSpace::MinContent {
+        width: if context.is_row_item_minimum {
+            None
+        } else if available_space.width == AvailableSpace::MinContent {
             Some(0.0)
         } else {
             parent_size.width

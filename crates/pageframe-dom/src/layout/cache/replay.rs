@@ -116,4 +116,14 @@ impl CompactLayoutCache {
     pub(crate) fn mark_unverifiable(&mut self) {
         self.unverifiable = true;
     }
+
+    pub(crate) fn forget_measures(&mut self) {
+        if let Some(extra) = self.extra.as_deref_mut() {
+            extra.measure_entries = None;
+        }
+        self.prune_extra_if_empty();
+        self.recently_used_entries = 0;
+        self.next_measure_entry = 0;
+        self.unverifiable = true;
+    }
 }

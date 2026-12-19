@@ -7,8 +7,8 @@ use stylo_taffy::{StyleFlags, TaffyStyloStyle};
 use taffy::tree::{LayoutInput, LayoutOutput};
 use taffy::{
     AvailableSpace, BoxSizing, CoreStyle as _, Line, MaybeResolve as _, NodeId, OofCandidate,
-    RequestedAxis, ResolveOrZero as _, RunMode, Size, SizingMode, compute_flexbox_layout,
-    compute_grid_layout, compute_oof_layout,
+    RequestedAxis, ResolveOrZero as _, RunMode, Size, SizingMode, compute_grid_layout,
+    compute_oof_layout,
 };
 
 use super::intrinsic_bounds::{AxisKeywords, IntrinsicKeywords, Keyword};
@@ -151,7 +151,7 @@ impl LayoutPassState<'_> {
 
     pub(super) fn limit_flex_item_heights(&mut self, node_id: NodeId, inputs: &LayoutInput) {
         self.limit_item_heights(node_id, inputs, |state, node_id, inputs| {
-            compute_flexbox_layout(state, node_id, inputs)
+            state.run_flex(node_id, inputs)
         });
     }
 
