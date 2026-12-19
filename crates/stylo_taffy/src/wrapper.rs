@@ -43,7 +43,16 @@ bitflags! {
         const IGNORE_SIZE_LIMITS = 1 << 10;
         const SIZES_PARENT_ROW = 1 << 11;
         const MARGINS_ADDED_BY_ROW = 1 << 12;
+        const HOLDS_SIZE_LIMITS = 1 << 14;
     }
+}
+
+#[must_use]
+pub fn holds_size_limits(style: &ComputedValues) -> bool {
+    let position_styles = style.get_position();
+    convert::is_table_cell(style)
+        && (!convert::max_size(&position_styles.max_width).is_auto()
+            || !convert::max_size(&position_styles.max_height).is_auto())
 }
 
 #[cfg(feature = "flexbox")]
@@ -233,7 +242,7 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
                 .map(|value| value.in_layout_units(self.device_scale)),
             ),
         );
-        self.limited(size, self.min_limit)
+        self.limited(size, self.min_limit, false)
     }
 
     #[inline]
@@ -248,7 +257,7 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
                 .map(|value| value.in_layout_units(self.device_scale)),
             ),
         );
-        self.limited(size, self.max_limit)
+        self.limited(size, self.max_limit, true)
     }
 
     #[cfg(feature = "flexbox")]
@@ -289,11 +298,36 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
         &self,
         style: taffy::Size<taffy::LengthPercentageAuto>,
         limit: taffy::Size<Option<f32>>,
+        is_ceiling: bool,
+    ) -> taffy::Size<taffy::LengthPercentageAuto> {
+        if self
+            .flags
+            .intersects(StyleFlags::IGNORE_SIZE_LIMITS | StyleFlags::HOLDS_SIZE_LIMITS)
+        {
+            return self.limited_apart(style, limit, is_ceiling);
+        }
+        style.zip_map(limit, |style, limit| {
+            limit.map_or(style, taffy::LengthPercentageAuto::length)
+        })
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn limited_apart(
+        &self,
+        style: taffy::Size<taffy::LengthPercentageAuto>,
+        limit: taffy::Size<Option<f32>>,
+        is_ceiling: bool,
     ) -> taffy::Size<taffy::LengthPercentageAuto> {
         if self.flags.contains(StyleFlags::IGNORE_SIZE_LIMITS) {
             return taffy::Size::auto();
         }
-        style.zip_map(limit, |style, limit| {
+        let held = if is_ceiling && convert::is_table_cell(&self.style) {
+            taffy::Size::auto()
+        } else {
+            style
+        };
+        held.zip_map(limit, |style, limit| {
             limit.map_or(style, taffy::LengthPercentageAuto::length)
         })
     }

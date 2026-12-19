@@ -118,6 +118,7 @@ impl NodeFlags {
 
 const STICKY: u8 = 1 << 0;
 const LIMIT_KEYWORDS: u8 = 1 << 1;
+const HELD_LIMITS: u8 = 1 << 2;
 
 pub struct Node {
     // The actual tree we belong to. This is unsafe!!
@@ -1518,6 +1519,9 @@ impl Node {
         if self.overflow_goes_to_viewport() {
             flags |= stylo_taffy::StyleFlags::OVERFLOW_TO_VIEWPORT;
         }
+        if self.style_facts.load(Ordering::Relaxed) & HELD_LIMITS != 0 {
+            flags |= stylo_taffy::StyleFlags::HOLDS_SIZE_LIMITS;
+        }
 
         let collapsed_border = self.element_data().and_then(ElementData::collapsed_border);
         #[cfg(feature = "writing-mode")]
@@ -1629,6 +1633,9 @@ impl Node {
         if limited {
             facts |= LIMIT_KEYWORDS;
             self.tree().note_limit_keywords();
+        }
+        if stylo_taffy::holds_size_limits(style) {
+            facts |= HELD_LIMITS;
         }
         self.style_facts.store(facts, Ordering::Relaxed);
     }

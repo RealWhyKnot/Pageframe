@@ -25,7 +25,7 @@ use style::{
 };
 use style_traits::values::specified::AllowedNumericType;
 use taffy::{
-    AvailableSpace, DetailedGridInfo, LayoutPartialTree as _, MaybeResolve, ResolveOrZero,
+    AvailableSpace, DetailedGridInfo, LayoutPartialTree as _, Line, MaybeResolve, ResolveOrZero,
     TrackSizingFunction, style_helpers,
 };
 
@@ -99,10 +99,16 @@ pub struct TableCell {
     row_span: u16,
     column_width_border: Option<f32>,
     percent_width: Option<f32>,
+    width_cap: Option<Line<f32>>,
     style: taffy::Style<Atom>,
 }
 
 impl TableCell {
+    fn within_width_cap(&self, width: f32) -> f32 {
+        self.width_cap
+            .map_or(width, |cap| width.min(cap.end).max(cap.start))
+    }
+
     pub fn columns(&self) -> Range<usize> {
         self.column..self.column + self.column_span
     }
@@ -1381,14 +1387,16 @@ fn record_first_row_cell_width(
             let len = style.size.width.value();
             let padding = style.padding.resolve_or_zero(None, resolve_calc_value);
             let border = style.border.resolve_or_zero(None, resolve_calc_value);
+            let cap = cell_width_cap(style);
+            let capped = |width: f32| cap.map_or(width, |cap| width.min(cap.end).max(cap.start));
             match style.box_sizing {
                 taffy::BoxSizing::ContentBox => {
                     column_width_border = Some(border.left + border.right);
-                    style_helpers::length(
+                    style_helpers::length(capped(
                         len + padding.left + padding.right + border.left + border.right,
-                    )
+                    ))
                 }
-                taffy::BoxSizing::BorderBox => style_helpers::length(len),
+                taffy::BoxSizing::BorderBox => style_helpers::length(capped(len)),
             }
         }
         taffy::CompactLength::PERCENT_TAG => {
@@ -1503,6 +1511,12 @@ fn collect_single_table_cell(
     let percent_width = (style.size.width.tag() == taffy::CompactLength::PERCENT_TAG)
         .then(|| style.size.width.value());
     style.size.width = style_helpers::auto();
+    let width_cap = if collector.is_fixed {
+        None
+    } else {
+        cell_width_cap(&style)
+    };
+    style.max_size = taffy::Size::auto();
     collector.cells.push(TableCell {
         node_id,
         row: collector.row.saturating_sub(1),
@@ -1511,10 +1525,30 @@ fn collect_single_table_cell(
         row_span: rowspan,
         column_width_border,
         percent_width,
+        width_cap,
         style,
     });
 
     collector.cursor.place(usize::from(colspan), rowspan);
+}
+
+fn cell_width_cap(style: &taffy::Style<Atom>) -> Option<Line<f32>> {
+    let length = |limit: taffy::LengthPercentageAuto| {
+        let raw = limit.into_raw();
+        (raw.tag() == taffy::CompactLength::LENGTH_TAG).then(|| raw.value())
+    };
+    let max = length(style.max_size.width)?;
+    let padding = style.padding.resolve_or_zero(None, resolve_calc_value);
+    let border = style.border.resolve_or_zero(None, resolve_calc_value);
+    let frame = padding.left + padding.right + border.left + border.right;
+    let outer = |width: f32| match style.box_sizing {
+        taffy::BoxSizing::BorderBox => width.max(frame),
+        taffy::BoxSizing::ContentBox => width + frame,
+    };
+    Some(Line {
+        start: length(style.min_size.width).map_or(0.0, outer),
+        end: outer(max),
+    })
 }
 
 fn track_length(track: &TrackSizingFunction) -> Option<f32> {
@@ -1895,12 +1929,20 @@ impl TableTreeWrapper<'_, '_> {
             if start == end {
                 continue;
             }
-            let min = self.intrinsic_width(cell.node_id, inputs, AvailableSpace::MinContent);
+            let min = cell.within_width_cap(self.intrinsic_width(
+                cell.node_id,
+                inputs,
+                AvailableSpace::MinContent,
+            ));
             let max = if end - start == 1 && fixed[start].is_some() {
                 min
             } else {
-                self.intrinsic_width(cell.node_id, inputs, AvailableSpace::MaxContent)
-                    .max(min)
+                cell.within_width_cap(self.intrinsic_width(
+                    cell.node_id,
+                    inputs,
+                    AvailableSpace::MaxContent,
+                ))
+                .max(min)
             };
             if end - start > 1 {
                 spanning.push((start..end, min, max));
@@ -1997,6 +2039,7 @@ impl TableTreeWrapper<'_, '_> {
                         width.value() + padding.left + padding.right + border.left + border.right
                     }
                 };
+                let width = cell.within_width_cap(width);
                 let preferred = &mut preferred[cell.column];
                 *preferred = Some(preferred.map_or(width, |seen| seen.max(width)));
             }
