@@ -46,6 +46,7 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **dom:** Match :empty like Chrome (4996efd)
 - **dom:** Rewrap text on span restyle (7ab9a27)
 - **dom:** Percent heights in abspos (435acb1)
+- **dom:** Size and re-cut clamped boxes (28aeb0c)
 
 ---
 
