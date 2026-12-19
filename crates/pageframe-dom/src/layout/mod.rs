@@ -44,6 +44,7 @@ pub(crate) mod line_clamp;
 pub(crate) mod list;
 pub(crate) mod multicol;
 pub(crate) mod paint_tree;
+mod positioned_height;
 pub(crate) mod replaced;
 pub(crate) mod round;
 pub(crate) mod ruby;
@@ -1213,6 +1214,7 @@ impl LayoutPartialTree for LayoutPassState<'_> {
         node_id: NodeId,
         inputs: taffy::LayoutInput,
     ) -> taffy::LayoutOutput {
+        let inputs = self.with_content_height_left_indefinite(node_id, inputs);
         compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
             tree.compute_child_layout_internal(node_id, inputs, None)
         })
