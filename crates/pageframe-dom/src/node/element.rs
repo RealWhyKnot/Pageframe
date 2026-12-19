@@ -195,6 +195,7 @@ pub struct LayoutData {
     pub scrollable_overflow: KurboRect,
     pub unsnapped: UnsnappedBox,
     pub rounded_at: taffy::Point<f32>,
+    pub snap_keep: super::SnapKeep,
     pub cold: Option<Box<LayoutColdData>>,
     /// The writing mode this node's layout algorithm ran in (the root takes it from `<body>`),
     /// recorded by the layout pass for CSSOM geometry lookups.
@@ -217,6 +218,7 @@ impl LayoutData {
             scrollable_overflow: KurboRect::ZERO,
             unsnapped: UnsnappedBox::ZERO,
             rounded_at: Self::NOT_ROUNDED,
+            snap_keep: super::SnapKeep::UNKNOWN,
             cold: None,
             #[cfg(feature = "writing-mode")]
             writing_mode: stylo_taffy::WritingMode::empty(),

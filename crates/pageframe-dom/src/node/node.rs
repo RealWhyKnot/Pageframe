@@ -290,8 +290,20 @@ impl Node {
     #[inline]
     pub fn unrounded_layout_mut(&mut self) -> &mut Layout {
         let layout_data = self.layout_data_mut();
-        layout_data.rounded_at = LayoutData::NOT_ROUNDED;
+        layout_data
+            .snap_keep
+            .place(taffy::Point { x: true, y: true });
         &mut layout_data.unrounded_layout
+    }
+
+    pub(crate) fn place(&mut self, layout: &Layout) {
+        let layout_data = self.layout_data_mut();
+        if let Some(moved) =
+            crate::layout::whole_shift::moved_between(&layout_data.unrounded_layout, layout)
+        {
+            layout_data.snap_keep.place(moved);
+            layout_data.unrounded_layout = *layout;
+        }
     }
 
     #[inline]

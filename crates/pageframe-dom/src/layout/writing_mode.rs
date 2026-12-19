@@ -20,6 +20,7 @@
 //! [`compute_child_layout_in_own_wm`]: LayoutPassState::compute_child_layout_in_own_wm
 //! [`physicalise_and_round_layout`]: LayoutPassState::physicalise_and_round_layout
 
+use super::whole_shift::Reach;
 use super::{BlockContext, LayoutPassState, resolve_calc_value};
 use crate::document::{BaseDocument, FragmentSpan, ScrollOffsets, ScrollerBox};
 use crate::dom_node_id;
@@ -233,7 +234,7 @@ impl LayoutPassState<'_> {
             height: viewport.height.to_f32_px(),
         };
         let root_wm = self.layout_wm_of(dom_node_id(root));
-        self.physicalise_and_round_inner(root, root_wm, viewport, Point::ZERO, snap);
+        self.physicalise_and_round_inner(root, root_wm, viewport, Point::ZERO, snap, false);
     }
 
     fn physicalise_and_round_inner(
@@ -243,11 +244,15 @@ impl LayoutPassState<'_> {
         placer_size: Size<f32>,
         parent_pos: Point<f32>,
         snap: super::round::DeviceSnap,
-    ) {
+        settled_above: bool,
+    ) -> Reach {
         let keeps_rounding = !placer_wm.is_vertical();
-        if keeps_rounding && self.rounding_is_current(node_id, parent_pos) {
-            return;
+        if keeps_rounding && let Some(reach) = self.kept_rounding(node_id, parent_pos, snap) {
+            return reach;
         }
+        let placed = keeps_rounding
+            .then(|| self.placed_from(node_id, snap))
+            .flatten();
         let node = &self.doc.nodes[dom_node_id(node_id)];
         let overflow = node.layout_style().overflow();
         let is_scroll_container =
@@ -265,21 +270,42 @@ impl LayoutPassState<'_> {
         self.node_from_id_mut(node_id)
             .layout_data_mut()
             .writing_mode = wm;
-        for index in 0..self.child_count(node_id) {
-            let child = self.get_child_id(node_id, index);
-            if !self.is_out_of_flow(child) {
-                with_deep_stack(|| self.physicalise_and_round_inner(child, wm, size, pos, snap));
+        let settled = self.is_settled_under(node_id, settled_above);
+        let mut reach = if settled && !wm.is_vertical() {
+            Reach::of_box(snap, parent_pos, pos, &unrounded)
+        } else {
+            Reach::UNKNOWN
+        };
+        let kept_inside =
+            placed.filter(|placed| !wm.is_vertical() && placed.keeps_inside(snap, parent_pos, pos));
+        if let Some(placed) = kept_inside {
+            reach = reach.with(placed.inside());
+        } else {
+            for index in 0..self.child_count(node_id) {
+                let child = self.get_child_id(node_id, index);
+                if !self.is_out_of_flow(child) {
+                    reach = reach.with(with_deep_stack(|| {
+                        self.physicalise_and_round_inner(child, wm, size, pos, snap, settled)
+                    }));
+                }
+            }
+            for index in 0..self.hoisted_child_count(node_id) {
+                let child = self.get_hoisted_child_id(node_id, index);
+                reach = reach.with(with_deep_stack(|| {
+                    self.physicalise_and_round_inner(child, wm, size, pos, snap, settled)
+                }));
+            }
+            let physical = |layout| physical_layout(layout, wm, size, false);
+            if self.snap_table_parts(node_id, physical, pos, snap) {
+                reach = Reach::UNKNOWN;
             }
         }
-        for index in 0..self.hoisted_child_count(node_id) {
-            let child = self.get_hoisted_child_id(node_id, index);
-            with_deep_stack(|| self.physicalise_and_round_inner(child, wm, size, pos, snap));
-        }
-        let physical = |layout| physical_layout(layout, wm, size, false);
-        self.snap_table_parts(node_id, physical, pos, snap);
         if keeps_rounding {
-            self.keep_rounding(node_id, parent_pos);
+            self.keep_rounding(node_id, parent_pos, reach);
+        } else {
+            self.forget_rounding(node_id);
         }
+        reach.seen_from_parent(snap, unrounded.location)
     }
 }
 

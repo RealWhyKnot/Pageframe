@@ -88,9 +88,11 @@ impl BaseDocument {
             }
             for (box_id, height) in walk.cut_boxes {
                 self.nodes[box_id].unrounded_layout_mut().size.height = height;
+                self.forget_rounding_up_to(box_id, node_id);
             }
             for (box_id, shift) in walk.shifted_boxes {
                 self.nodes[box_id].unrounded_layout_mut().location.y -= shift;
+                self.forget_rounding_up_to(box_id, node_id);
             }
         }
         if height_is_auto {

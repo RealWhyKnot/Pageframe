@@ -54,6 +54,7 @@ mod speculative;
 pub(crate) mod table;
 mod table_parts;
 pub(crate) mod text_transform;
+pub(crate) mod whole_shift;
 #[cfg(feature = "writing-mode")]
 pub(crate) mod writing_mode;
 
@@ -344,10 +345,10 @@ impl LayoutPassState<'_> {
             output.size.height += line_height;
             output.margins_can_collapse_through = false;
         }
+        if let Some(layout_data) = self.node_from_id_mut(node_id).try_layout_data_mut() {
+            layout_data.rounded_at = crate::node::LayoutData::NOT_ROUNDED;
+        }
         if inputs.run_mode == RunMode::PerformLayout {
-            if let Some(layout_data) = self.node_from_id_mut(node_id).try_layout_data_mut() {
-                layout_data.rounded_at = crate::node::LayoutData::NOT_ROUNDED;
-            }
             compute_oof_layout(self, node_id, &mut output);
             let span_hoisted = self.nodes[dom_node_id(node_id)]
                 .element_data()
@@ -1201,7 +1202,7 @@ impl LayoutPartialTree for LayoutPassState<'_> {
         if node.display_constructed_as().is_none() && node.try_layout_data_mut().is_none() {
             return;
         }
-        *node.unrounded_layout_mut() = *layout;
+        node.place(layout);
     }
 
     fn resolve_calc_value(&self, calc_ptr: *const (), parent_size: f32) -> f32 {

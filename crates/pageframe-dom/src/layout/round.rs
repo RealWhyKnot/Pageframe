@@ -1,5 +1,7 @@
 use super::LayoutPassState;
 #[cfg(not(feature = "writing-mode"))]
+use super::whole_shift::Reach;
+#[cfg(not(feature = "writing-mode"))]
 use pageframe_traits::deep_stack::with_deep_stack;
 use style::values::computed::CSSPixelLength;
 use style::values::specified::box_::WillChangeBits;
@@ -10,17 +12,29 @@ use taffy::{CoreStyle, Layout, NodeId, Point, Rect, RoundTree, ScrollableOverflo
 pub(crate) const LAYOUT_UNITS: f32 = 64.0;
 const UNIT_SLACK: f32 = 1.0 / 32.0;
 const NOISE_ULPS: f32 = 4.0;
+const MANTISSA: u32 = (1 << 23) - 1;
+const SMALLEST_WHOLE_SCALE: f32 = 0.125;
+const LARGEST_WHOLE_SCALE: f32 = 8.0;
 
 #[derive(Clone, Copy)]
 pub(crate) struct DeviceSnap {
     scale: f32,
+    whole_unit: Option<f32>,
 }
 
 impl DeviceSnap {
     pub(crate) fn new(scale: f32) -> Self {
+        let scale = if scale > 0.0 { scale } else { 1.0 };
+        let is_a_power_of_two = scale.to_bits() & MANTISSA == 0
+            && (SMALLEST_WHOLE_SCALE..=LARGEST_WHOLE_SCALE).contains(&scale);
         Self {
-            scale: if scale > 0.0 { scale } else { 1.0 },
+            scale,
+            whole_unit: is_a_power_of_two.then_some(scale * LAYOUT_UNITS),
         }
+    }
+
+    pub(crate) fn whole_unit(self) -> Option<f32> {
+        self.whole_unit
     }
 
     pub(crate) fn round(self, value: f32) -> f32 {
@@ -113,7 +127,7 @@ impl DeviceSnap {
 
 #[cfg(not(feature = "writing-mode"))]
 pub(crate) fn round_layout(tree: &mut LayoutPassState<'_>, root: NodeId, snap: DeviceSnap) {
-    round_inner(tree, root, snap, 0.0, 0.0);
+    round_inner(tree, root, snap, Point::ZERO, false);
 }
 
 #[cfg(not(feature = "writing-mode"))]
@@ -121,39 +135,44 @@ fn round_inner(
     tree: &mut LayoutPassState<'_>,
     node_id: NodeId,
     snap: DeviceSnap,
-    parent_x: f32,
-    parent_y: f32,
-) {
-    let parent = Point {
-        x: parent_x,
-        y: parent_y,
-    };
-    if tree.rounding_is_current(node_id, parent) {
-        return;
+    parent: Point<f32>,
+    settled_above: bool,
+) -> Reach {
+    if let Some(reach) = tree.kept_rounding(node_id, parent, snap) {
+        return reach;
     }
+    let placed = tree.placed_from(node_id, snap);
     let unrounded = tree.get_unrounded_layout(node_id);
-    let position = snap_layout(
-        tree,
-        node_id,
-        unrounded,
-        Point {
-            x: parent_x,
-            y: parent_y,
-        },
-        snap,
-    );
-    for index in 0..tree.child_count(node_id) {
-        let child = tree.get_child_id(node_id, index);
-        if !tree.is_out_of_flow(child) {
-            with_deep_stack(|| round_inner(tree, child, snap, position.x, position.y));
+    let position = snap_layout(tree, node_id, unrounded, parent, snap);
+    let settled = tree.is_settled_under(node_id, settled_above);
+    let mut reach = if settled {
+        Reach::of_box(snap, parent, position, &unrounded)
+    } else {
+        Reach::UNKNOWN
+    };
+    if let Some(placed) = placed.filter(|placed| placed.keeps_inside(snap, parent, position)) {
+        reach = reach.with(placed.inside());
+    } else {
+        for index in 0..tree.child_count(node_id) {
+            let child = tree.get_child_id(node_id, index);
+            if !tree.is_out_of_flow(child) {
+                reach = reach.with(with_deep_stack(|| {
+                    round_inner(tree, child, snap, position, settled)
+                }));
+            }
+        }
+        for index in 0..tree.hoisted_child_count(node_id) {
+            let child = tree.get_hoisted_child_id(node_id, index);
+            reach = reach.with(with_deep_stack(|| {
+                round_inner(tree, child, snap, position, settled)
+            }));
+        }
+        if tree.snap_table_parts(node_id, |layout| layout, position, snap) {
+            reach = Reach::UNKNOWN;
         }
     }
-    for index in 0..tree.hoisted_child_count(node_id) {
-        let child = tree.get_hoisted_child_id(node_id, index);
-        with_deep_stack(|| round_inner(tree, child, snap, position.x, position.y));
-    }
-    tree.snap_table_parts(node_id, |layout| layout, position, snap);
-    tree.keep_rounding(node_id, parent);
+    tree.keep_rounding(node_id, parent, reach);
+    reach.seen_from_parent(snap, unrounded.location)
 }
 
 impl crate::BaseDocument {
@@ -167,22 +186,6 @@ impl crate::BaseDocument {
             if let Some(layout_data) = node.try_layout_data_mut() {
                 layout_data.rounded_at = crate::node::LayoutData::NOT_ROUNDED;
             }
-        }
-    }
-}
-
-impl LayoutPassState<'_> {
-    pub(crate) fn rounding_is_current(&self, node_id: NodeId, parent: Point<f32>) -> bool {
-        let node = self.node_from_id(node_id);
-        !node.is_anonymous()
-            && node.layout_data().rounded_at == parent
-            && node.damage().is_none_or(|damage| damage.is_empty())
-            && !node.has_damaged_descendants()
-    }
-
-    pub(crate) fn keep_rounding(&mut self, node_id: NodeId, parent: Point<f32>) {
-        if let Some(layout_data) = self.node_from_id_mut(node_id).try_layout_data_mut() {
-            layout_data.rounded_at = parent;
         }
     }
 }

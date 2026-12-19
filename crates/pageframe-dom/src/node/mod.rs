@@ -16,6 +16,7 @@ mod range_boxes;
 pub(crate) mod resizer;
 pub(crate) mod scrollbar;
 mod serialize;
+mod snap_keep;
 mod stylo_data;
 #[cfg(feature = "svg")]
 mod svg;
@@ -37,6 +38,7 @@ pub(crate) use element::{parse_classes, parse_html_float};
 pub use node::*;
 pub use resizer::{OverflowControl, RESIZER_SIZE, resizer_size};
 pub use scrollbar::{ScrollbarColor, ScrollbarRef, ScrollbarWidth};
+pub use snap_keep::{AxisKeep, SnapKeep};
 pub(crate) use stylo_data::StyloData;
 pub use stylo_data::{ComputedStyleRef, StyleDataRef};
 #[cfg(feature = "svg")]

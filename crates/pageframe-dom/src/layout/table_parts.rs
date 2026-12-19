@@ -163,10 +163,10 @@ impl LayoutPassState<'_> {
         physical: impl Fn(Layout) -> Layout,
         position: Point<f32>,
         snap: DeviceSnap,
-    ) {
+    ) -> bool {
         let node = &self.nodes[crate::dom_node_id(table)];
         if !node.flags.is_table_root() {
-            return;
+            return false;
         }
         let parts = match node
             .data
@@ -174,7 +174,7 @@ impl LayoutPassState<'_> {
             .map(|element| &element.special_data)
         {
             Some(SpecialElementData::TableRoot(ctx)) => ctx.parts(),
-            _ => return,
+            _ => return true,
         };
         let mut parts = parts;
         for section in sections(node) {
@@ -186,6 +186,7 @@ impl LayoutPassState<'_> {
             let unrounded = physical(*self.nodes[part].unrounded_layout());
             snap_layout(self, taffy_node_id(part), unrounded, position, snap);
         }
+        true
     }
 }
 
