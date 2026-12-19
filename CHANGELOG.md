@@ -47,6 +47,7 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **dom:** Rewrap text on span restyle (7ab9a27)
 - **dom:** Percent heights in abspos (435acb1)
 - **dom:** Size and re-cut clamped boxes (28aeb0c)
+- **dom:** Honor size keywords in limits (a1da09d)
 
 ---
 
