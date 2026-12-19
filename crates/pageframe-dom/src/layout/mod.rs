@@ -1216,7 +1216,10 @@ impl LayoutPartialTree for LayoutPassState<'_> {
     ) -> taffy::LayoutOutput {
         let inputs = self.with_content_height_left_indefinite(node_id, inputs);
         compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
-            tree.compute_child_layout_internal(node_id, inputs, None)
+            match tree.measure_by_laying_out(node_id, inputs) {
+                Some(measured) => measured,
+                None => tree.compute_child_layout_internal(node_id, inputs, None),
+            }
         })
     }
 }
@@ -1279,7 +1282,9 @@ impl taffy::CacheTree for LayoutPassState<'_> {
             .try_layout_data_mut()?
             .cache
             .get(inputs);
-        exact.or_else(|| self.final_layout_at_another_parent_height(node_id, inputs))
+        exact
+            .or_else(|| self.final_layout_at_another_parent_height(node_id, inputs))
+            .or_else(|| self.final_layout_at_its_content_height(node_id, inputs))
     }
 
     #[inline]
