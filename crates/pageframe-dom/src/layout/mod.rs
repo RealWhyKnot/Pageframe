@@ -197,16 +197,17 @@ impl<'doc> LayoutPassState<'doc> {
         let metrics = self
             .doc
             .cached_form_control_metrics(style.get_font(), font_size, scale)?;
-        let ascent = metrics.ascent / scale;
-        let descent = metrics.descent / scale;
         let line_height = match style.clone_line_height() {
             LineHeight::Normal => metrics.normal_line_height / scale,
             LineHeight::Number(num) => font_size * num.0,
             LineHeight::Length(value) => value.0.px(),
         };
-        let baseline = match style.clone_line_height() {
-            LineHeight::Normal => metrics.normal_baseline() / scale,
-            _ => (line_height - ascent - descent) / 2.0 + ascent,
+        let baseline = if style.clone_line_height() == LineHeight::Normal {
+            metrics.normal_baseline() / scale
+        } else {
+            let ascent = metrics.ascent.round();
+            let half_leading = (line_height * scale - ascent - metrics.descent.round()) / 2.0;
+            (ascent + half_leading.floor()) / scale
         };
         Some(FormControlSizing {
             avg_char_width: metrics.avg_char_width,
@@ -591,15 +592,31 @@ impl LayoutPassState<'_> {
             ),
         };
 
-        let output = compute_leaf_layout(
+        let style = node.layout_style();
+        let mut output = compute_leaf_layout(
             inputs,
-            &node.layout_style(),
+            &style,
             resolve_calc_value,
             |_known_size, _available_space| taffy::Size {
                 width: text_width + SCROLLBAR_WIDTH,
                 height: line_height * rows,
             },
         );
+        if let Some(control) = form_control {
+            let basis = inputs.parent_size.width;
+            let first_line = style
+                .border()
+                .top
+                .resolve_or_zero(basis, resolve_calc_value)
+                + style
+                    .padding()
+                    .top
+                    .resolve_or_zero(basis, resolve_calc_value)
+                + control.baseline;
+            output.baselines.first = Some(first_line);
+            output.baselines.last = Some(first_line);
+        }
+        drop(style);
         self.layout_editor(node_id, inputs, output)
     }
 
