@@ -3004,6 +3004,11 @@ impl BaseDocument {
 
     /// Computes the size and position of the `Node` relative to the viewport
     pub fn get_client_bounding_rect(&self, node_id: NodeId) -> Option<BoundingRect> {
+        self.untransformed_client_rect(node_id)
+            .map(|rect| self.through_transforms(node_id, rect))
+    }
+
+    pub(crate) fn untransformed_client_rect(&self, node_id: NodeId) -> Option<BoundingRect> {
         if !self.get_node(node_id).is_some_and(Node::has_boxes) {
             return None;
         }
@@ -3155,10 +3160,14 @@ impl BaseDocument {
         if !self.get_node(node_id).is_some_and(Node::has_boxes) {
             return Vec::new();
         }
-        match self.inline_fragment_rects(node_id) {
+        let rects: Vec<BoundingRect> = match self.inline_fragment_rects(node_id) {
             Some(rects) => rects.collect(),
             None => self.box_client_rect(node_id).into_iter().collect(),
-        }
+        };
+        rects
+            .into_iter()
+            .map(|rect| self.through_transforms(node_id, rect))
+            .collect()
     }
 
     /// Computes per-line-box fragment rects for a non-atomic inline element by walking

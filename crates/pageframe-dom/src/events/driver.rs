@@ -515,7 +515,7 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
         coords: &PointerCoords,
         element: &mut Point<f32>,
     ) {
-        if let Some(rect) = self.doc.inner().get_client_bounding_rect(target) {
+        if let Some(rect) = self.doc.inner().untransformed_client_rect(target) {
             element.x = coords.client_x - super::f64_to_f32(rect.x);
             element.y = coords.client_y - super::f64_to_f32(rect.y);
         }

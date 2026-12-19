@@ -38,6 +38,7 @@ pub mod node;
 
 pub mod canvas;
 mod class_tokens;
+mod client_rect_transform;
 mod clip_path;
 mod config;
 mod constructed_sheets;
