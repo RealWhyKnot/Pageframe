@@ -1238,7 +1238,7 @@ fn collect_table_cells(
     let scale = doc.nodes.device_scale();
     let node = &mut doc.nodes[node_id];
 
-    if !node.is_element() {
+    if !node.is_element() && !node.is_anonymous() {
         return;
     }
 

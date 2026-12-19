@@ -39,6 +39,7 @@ use super::{
     replaced::is_inline_box_element,
     skipped_contents::{evict_skipped_contents, restore_skipped_contents, skips_contents},
     table::build_table_context,
+    table_strays::with_stray_children_in_cells,
 };
 
 const DUMMY_NAME: QualName = qual_name!("div", html);
@@ -173,56 +174,63 @@ impl LayoutChildren {
         doc: &mut BaseDocument,
         pseudo: PseudoElement,
     ) -> NodeId {
-        const NAME: QualName = QualName {
-            prefix: None,
-            ns: ns!(html),
-            local: local_name!("div"),
-        };
-        let node_id = doc.create_node(NodeData::AnonymousBlock(Box::new(ElementData::new(
-            NAME,
-            Vec::new(),
-        ))));
-
-        // Set style data
-        let parent_style = doc.nodes[container_node_id]
-            .primary_styles()
-            .expect("anonymous box container must have primary styles");
-        let read_guard = doc.guard.read();
-        let guards = StylesheetGuards::same(&read_guard);
-        let style = doc
-            .stylist
-            .style_for_anonymous::<&Node>(&guards, &pseudo, &parent_style);
-        let mut stylo_element_data = StyloElementData {
-            damage: ALL_DAMAGE,
-            ..Default::default()
-        };
-        drop(parent_style);
-
-        stylo_element_data.styles.primary = Some(style);
-        stylo_element_data.set_restyled();
-
-        *doc.nodes[node_id]
-            .stylo_element_data_mut()
-            .ensure_init_mut() = stylo_element_data;
-
-        if doc.nodes[container_node_id]
-            .flags
-            .contains(NodeFlags::IS_IN_DOCUMENT)
-        {
-            doc.nodes[node_id].flags.insert(NodeFlags::IS_IN_DOCUMENT);
-        }
-        doc.nodes[node_id].parent = Some(container_node_id);
-        doc.nodes[node_id]
-            .layout_parent
-            .set(Some(container_node_id));
-
+        let node_id = new_anonymous(doc, container_node_id, pseudo);
         self.children.push(node_id);
         self.anonymous_blocks.push(node_id);
         node_id
     }
 }
 
-fn is_table_part(display: Display) -> bool {
+pub(super) fn new_anonymous(
+    doc: &mut BaseDocument,
+    container_node_id: NodeId,
+    pseudo: PseudoElement,
+) -> NodeId {
+    const NAME: QualName = QualName {
+        prefix: None,
+        ns: ns!(html),
+        local: local_name!("div"),
+    };
+    let node_id = doc.create_node(NodeData::AnonymousBlock(Box::new(ElementData::new(
+        NAME,
+        Vec::new(),
+    ))));
+
+    let parent_style = doc.nodes[container_node_id]
+        .primary_styles()
+        .expect("anonymous box container must have primary styles");
+    let read_guard = doc.guard.read();
+    let guards = StylesheetGuards::same(&read_guard);
+    let style = doc
+        .stylist
+        .style_for_anonymous::<&Node>(&guards, &pseudo, &parent_style);
+    let mut stylo_element_data = StyloElementData {
+        damage: ALL_DAMAGE,
+        ..Default::default()
+    };
+    drop(parent_style);
+
+    stylo_element_data.styles.primary = Some(style);
+    stylo_element_data.set_restyled();
+
+    *doc.nodes[node_id]
+        .stylo_element_data_mut()
+        .ensure_init_mut() = stylo_element_data;
+
+    if doc.nodes[container_node_id]
+        .flags
+        .contains(NodeFlags::IS_IN_DOCUMENT)
+    {
+        doc.nodes[node_id].flags.insert(NodeFlags::IS_IN_DOCUMENT);
+    }
+    doc.nodes[node_id].parent = Some(container_node_id);
+    doc.nodes[node_id]
+        .layout_parent
+        .set(Some(container_node_id));
+    node_id
+}
+
+pub(super) fn is_table_part(display: Display) -> bool {
     matches!(
         display.outside(),
         DisplayOutside::InternalTable | DisplayOutside::TableCaption
@@ -788,7 +796,10 @@ fn collect_layout_children_with_wrap(
             sort_layout_children_by_order(&doc.nodes, &mut out.children);
         }
         DisplayInside::Table => {
-            let (table_context, tlayout_children) = build_table_context(doc, container_node_id);
+            let (table_context, tlayout_children) =
+                with_stray_children_in_cells(doc, container_node_id, out, |doc| {
+                    build_table_context(doc, container_node_id)
+                });
             #[expect(
                 clippy::arc_with_non_send_sync,
                 reason = "SpecialElementData::TableRoot stores TableContext in an Arc for cheap cloning"
