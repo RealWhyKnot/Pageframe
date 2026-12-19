@@ -31,6 +31,7 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **dom:** Skip snapping zero lengths (caeb9eb)
 - **dom:** Snap each box edge once (5e62bc7)
 - **dom:** Keep lines between passes (dc8a9e3)
+- **dom:** Walk sibling rules once (adce97b)
 
 ### Fixed
 
