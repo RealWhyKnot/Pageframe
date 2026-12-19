@@ -4,6 +4,12 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 
 ## Unreleased
 
+_No notable changes yet._
+
+---
+
+## [v0.5.0](https://github.com/RealWhyKnot/Pageframe/releases/tag/v0.5.0) - 2026-12-19
+
 ### Breaking
 
 - Reserve and paint scrollbars (aa54e7b)
