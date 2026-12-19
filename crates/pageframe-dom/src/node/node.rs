@@ -18,7 +18,7 @@ use std::cell::Cell;
 use std::fmt::Write;
 use std::ops::Deref;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use style::computed_values::flex_direction::T as FlexDirection;
 use style::computed_values::isolation::T as Isolation;
 use style::computed_values::white_space_collapse::T as WhiteSpaceCollapse;
@@ -116,6 +116,9 @@ impl NodeFlags {
     }
 }
 
+const STICKY: u8 = 1 << 0;
+const LIMIT_KEYWORDS: u8 = 1 << 1;
+
 pub struct Node {
     // The actual tree we belong to. This is unsafe!!
     tree: *mut crate::NodeTree,
@@ -135,7 +138,7 @@ pub struct Node {
     /// Written by the style traversal from the node's new primary style, so that layout
     /// passes can test it without reading styles.
     pub out_of_flow: AtomicBool,
-    sticky: AtomicBool,
+    style_facts: AtomicU8,
     pub(crate) sibling_index: AtomicU32,
 
     /// Node type (Element, `TextNode`, etc) specific data.
@@ -686,7 +689,7 @@ impl Node {
                 NodeFlags::empty()
             },
             out_of_flow: AtomicBool::new(false),
-            sticky: AtomicBool::new(false),
+            style_facts: AtomicU8::new(0),
             sibling_index: AtomicU32::new(u32::MAX),
             data,
         }
@@ -1618,15 +1621,26 @@ impl Node {
     pub(crate) fn record_positioning(&self, style: &ComputedValues) {
         self.out_of_flow
             .store(style_is_out_of_flow(style), Ordering::Relaxed);
-        self.sticky.store(
-            style.get_box().position == Position::Sticky,
-            Ordering::Relaxed,
-        );
+        let limited = crate::layout::has_limit_keywords(style);
+        let mut facts = 0;
+        if style.get_box().position == Position::Sticky {
+            facts |= STICKY;
+        }
+        if limited {
+            facts |= LIMIT_KEYWORDS;
+            self.tree().note_limit_keywords();
+        }
+        self.style_facts.store(facts, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub(crate) fn has_limit_keywords(&self) -> bool {
+        self.style_facts.load(Ordering::Relaxed) & LIMIT_KEYWORDS != 0
     }
 
     #[inline]
     pub(crate) fn may_be_sticky(&self) -> bool {
-        self.sticky.load(Ordering::Relaxed)
+        self.style_facts.load(Ordering::Relaxed) & STICKY != 0
     }
 
     pub fn text_content(&self) -> String {

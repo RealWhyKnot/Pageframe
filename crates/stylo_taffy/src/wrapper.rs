@@ -40,6 +40,7 @@ bitflags! {
         const IS_NATIVE_TOGGLE = 1 << 7;
         const OVERFLOW_TO_VIEWPORT = 1 << 8;
         const IGNORE_ASPECT_RATIO = 1 << 9;
+        const IGNORE_SIZE_LIMITS = 1 << 10;
     }
 }
 
@@ -66,6 +67,8 @@ pub struct TaffyStyloStyle<T: Deref<Target = ComputedValues>> {
     /// `parent_size.width`, i.e. the containing block's block size.
     #[cfg(feature = "writing-mode")]
     pub percent_basis: Option<f32>,
+    pub min_limit: taffy::Size<Option<f32>>,
+    pub max_limit: taffy::Size<Option<f32>>,
 }
 
 impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
@@ -96,6 +99,8 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
             align_axis_is_inline: false,
             #[cfg(feature = "writing-mode")]
             percent_basis: None,
+            min_limit: taffy::Size::NONE,
+            max_limit: taffy::Size::NONE,
         }
     }
 
@@ -115,6 +120,8 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
             align_axis_is_inline: false,
             #[cfg(feature = "writing-mode")]
             percent_basis: None,
+            min_limit: taffy::Size::NONE,
+            max_limit: taffy::Size::NONE,
         }
     }
 
@@ -194,6 +201,20 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
     #[inline]
     fn size<U>(&self, physical: taffy::Size<U>) -> taffy::Size<U> {
         self.layout_wm().logical_size(physical)
+    }
+
+    #[inline]
+    fn limited(
+        &self,
+        style: taffy::Size<taffy::LengthPercentageAuto>,
+        limit: taffy::Size<Option<f32>>,
+    ) -> taffy::Size<taffy::LengthPercentageAuto> {
+        if self.flags.contains(StyleFlags::IGNORE_SIZE_LIMITS) {
+            return taffy::Size::auto();
+        }
+        style.zip_map(limit, |style, limit| {
+            limit.map_or(style, taffy::LengthPercentageAuto::length)
+        })
     }
 }
 
@@ -329,7 +350,7 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
     #[inline]
     fn min_size(&self) -> taffy::Size<taffy::LengthPercentageAuto> {
         let position_styles = self.style.get_position();
-        self.size(
+        let size = self.size(
             self.gutter_bounds(
                 taffy::Size {
                     width: convert::min_size(&position_styles.min_width),
@@ -346,13 +367,14 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
                 }
                 .map(|value| value.in_layout_units(self.device_scale)),
             ),
-        )
+        );
+        self.limited(size, self.min_limit)
     }
 
     #[inline]
     fn max_size(&self) -> taffy::Size<taffy::LengthPercentageAuto> {
         let position_styles = self.style.get_position();
-        self.size(
+        let size = self.size(
             self.gutter_bounds(
                 taffy::Size {
                     width: convert::max_size(&position_styles.max_width),
@@ -360,7 +382,8 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
                 }
                 .map(|value| value.in_layout_units(self.device_scale)),
             ),
-        )
+        );
+        self.limited(size, self.max_limit)
     }
 
     #[inline]

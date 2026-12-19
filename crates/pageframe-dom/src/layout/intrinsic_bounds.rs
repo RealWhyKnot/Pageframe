@@ -12,11 +12,12 @@ use super::{
     with_known_width,
 };
 use crate::dom_node_id;
+use crate::node::Node;
 
 type LengthPercentage = style::values::computed::LengthPercentage;
 
 #[derive(Clone, Copy, Debug)]
-enum Keyword {
+pub(super) enum Keyword {
     MinContent,
     MaxContent,
     FitContent(Option<taffy::LengthPercentage>),
@@ -62,13 +63,13 @@ impl Keyword {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-struct AxisKeywords {
-    min: Option<Keyword>,
-    max: Option<Keyword>,
+pub(super) struct AxisKeywords {
+    pub(super) min: Option<Keyword>,
+    pub(super) max: Option<Keyword>,
 }
 
 impl AxisKeywords {
-    fn is_empty(self) -> bool {
+    pub(super) fn is_empty(self) -> bool {
         self.min.is_none() && self.max.is_none()
     }
 
@@ -80,8 +81,8 @@ impl AxisKeywords {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct IntrinsicKeywords {
-    width: AxisKeywords,
-    height: AxisKeywords,
+    pub(super) width: AxisKeywords,
+    pub(super) height: AxisKeywords,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -124,6 +125,11 @@ fn style_keywords(style: &ComputedValues) -> (AxisKeywords, AxisKeywords, bool) 
     (width, height, style.writing_mode.is_vertical())
 }
 
+pub(crate) fn has_limit_keywords(style: &ComputedValues) -> bool {
+    let (width, height, _) = style_keywords(style);
+    !width.is_empty() || !height.is_empty()
+}
+
 fn changed(target: f32, assumed: f32) -> bool {
     !target.total_cmp(&assumed).is_eq()
 }
@@ -137,7 +143,17 @@ impl LayoutPassState<'_> {
         if inputs.sizing_mode == SizingMode::ContentSize {
             return None;
         }
-        let node = &self.nodes[dom_node_id(node_id)];
+        self.keywords_in_layout_axes(&self.nodes[dom_node_id(node_id)])
+    }
+
+    #[cfg_attr(
+        not(feature = "writing-mode"),
+        expect(
+            clippy::unused_self,
+            reason = "Reads self.layout_wm when the writing-mode feature is enabled"
+        )
+    )]
+    pub(super) fn keywords_in_layout_axes(&self, node: &Node) -> Option<IntrinsicKeywords> {
         let (width, height, is_vertical) =
             node.primary_styles().map(|style| style_keywords(&style))?;
         if width.is_empty() && height.is_empty() {

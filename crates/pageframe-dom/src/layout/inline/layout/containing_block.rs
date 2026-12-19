@@ -178,6 +178,7 @@ impl LayoutPassState<'_> {
                 axes.y.area.end += down;
             }
             let area = self.span_padding_box(&span).unwrap_or(root_area);
+            self.limit_boxes_positioned_in(list.as_slice(), area.size.width);
             let mut result = taffy::compute_oof_layout_for_area(
                 self,
                 crate::taffy_node_id(root_id),

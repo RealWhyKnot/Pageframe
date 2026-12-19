@@ -34,6 +34,7 @@ impl LayoutPassState<'_> {
             stylo_taffy::StyleFlags::IGNORE_ASPECT_RATIO,
             self.ratio_free == Some(node_id),
         );
+        self.limit_own_style(node_id, &mut style);
 
         let padding = style
             .padding()

@@ -20,7 +20,7 @@ impl BaseDocument {
         if !node.is_element() || !self.placer_keeps_its_layout(node_id) {
             return false;
         }
-        if self.an_ancestor_reads_inside(node_id) {
+        if self.an_ancestor_reads_inside(node_id) || node.has_limit_keywords() {
             return false;
         }
         let Some(recorded) = node.layout_data().cache.recorded_layouts() else {

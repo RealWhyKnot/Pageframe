@@ -40,6 +40,8 @@ pub(crate) mod generated_content;
 pub(crate) mod image_fallback;
 pub(crate) mod inline;
 mod intrinsic_bounds;
+pub(crate) use intrinsic_bounds::has_limit_keywords;
+mod keyword_limits;
 pub(crate) mod line_clamp;
 pub(crate) mod list;
 pub(crate) mod multicol;
@@ -141,6 +143,8 @@ pub(crate) struct LayoutPassState<'doc> {
     probe_released: HashSet<crate::NodeId>,
     settling: Option<crate::NodeId>,
     block_margins_pull_up: bool,
+    keyword_limits: keyword_limits::KeywordLimits,
+    size_limits_free: Option<crate::NodeId>,
 }
 
 const SCROLLBAR_WIDTH: f32 = 15.0;
@@ -242,6 +246,8 @@ impl<'doc> LayoutPassState<'doc> {
             probe_released: HashSet::new(),
             settling: None,
             block_margins_pull_up: false,
+            keyword_limits: keyword_limits::KeywordLimits::default(),
+            size_limits_free: None,
         }
     }
 }
@@ -349,6 +355,7 @@ impl LayoutPassState<'_> {
             layout_data.rounded_at = crate::node::LayoutData::NOT_ROUNDED;
         }
         if inputs.run_mode == RunMode::PerformLayout {
+            self.limit_positioned_boxes(node_id, &output);
             compute_oof_layout(self, node_id, &mut output);
             let span_hoisted = self.nodes[dom_node_id(node_id)]
                 .element_data()
@@ -446,27 +453,20 @@ impl LayoutPassState<'_> {
     /// The style of a node being laid out *by* the node whose algorithm is currently running,
     /// expressed in that node's writing mode (see `layout::writing_mode`).
     #[inline]
-    #[cfg_attr(
-        not(feature = "writing-mode"),
-        expect(
-            clippy::unused_self,
-            reason = "Reads self.layout_wm when the writing-mode feature is enabled"
-        )
-    )]
     pub(crate) fn child_layout_style<'a>(
         &self,
         node: &'a Node,
     ) -> stylo_taffy::TaffyStyloStyle<ComputedStyleRef<'a>> {
         #[cfg(feature = "writing-mode")]
-        {
+        let mut style = {
             let mut style = node.layout_style_in(self.layout_wm);
             style.align_axis_is_inline = self.current_align_axis_is_inline;
             style
-        }
+        };
         #[cfg(not(feature = "writing-mode"))]
-        {
-            node.layout_style()
-        }
+        let mut style = node.layout_style();
+        self.limit_child_style(node.id, &mut style);
+        style
     }
 
     fn dispatch_child_layout(
@@ -844,9 +844,13 @@ impl LayoutPassState<'_> {
                 {
                     self.current_align_axis_is_inline = node.is_column_flex_container();
                 }
+                self.limit_flex_items(node_id, &inputs);
                 compute_flexbox_layout(self, node_id, inputs)
             }
-            Display::Grid => compute_grid_layout(self, node_id, inputs),
+            Display::Grid => {
+                self.limit_grid_items(node_id, &inputs);
+                compute_grid_layout(self, node_id, inputs)
+            }
             Display::None => {
                 self.clear_hoisted_children(node_id);
                 taffy::LayoutOutput::HIDDEN
@@ -1190,6 +1194,7 @@ impl LayoutPartialTree for LayoutPassState<'_> {
                 stylo_taffy::StyleFlags::IGNORE_ASPECT_RATIO,
                 self.ratio_free == Some(dom_id),
             );
+            self.limit_own_style(dom_id, &mut style);
             style
         }
         #[cfg(not(feature = "writing-mode"))]
@@ -1199,6 +1204,7 @@ impl LayoutPartialTree for LayoutPassState<'_> {
                 stylo_taffy::StyleFlags::IGNORE_ASPECT_RATIO,
                 self.ratio_free == Some(dom_node_id(node_id)),
             );
+            self.limit_own_style(dom_node_id(node_id), &mut style);
             style
         }
     }

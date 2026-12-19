@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::ops::{Index, IndexMut};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use pageframe_traits::node_id::NodeId;
 use slotmap::{Key as _, KeyData, SlotMap};
@@ -50,6 +50,7 @@ pub struct NodeTree {
     device_scale: f32,
     quirks_mode: QuirksMode,
     web_animation_rules: HashMap<NodeId, AnimationRule>,
+    limit_keywords_seen: AtomicBool,
 }
 
 impl NodeTree {
@@ -63,7 +64,17 @@ impl NodeTree {
             device_scale: 1.0,
             quirks_mode: QuirksMode::NoQuirks,
             web_animation_rules: HashMap::new(),
+            limit_keywords_seen: AtomicBool::new(false),
         }
+    }
+
+    pub(crate) fn note_limit_keywords(&self) {
+        self.limit_keywords_seen.store(true, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub(crate) fn has_seen_limit_keywords(&self) -> bool {
+        self.limit_keywords_seen.load(Ordering::Relaxed)
     }
 
     #[inline]
