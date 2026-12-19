@@ -24,8 +24,8 @@ use taffy::{
     AxisStaticEdge, AxisStaticPosition, BlockContext, CoreStyle as _, DetailedLayoutInfo,
     FlexDirection, LayoutContainingBlock, LayoutPartialTree, MaybeMath as _, NodeId, OofCandidate,
     ResolveOrZero, RoundTree, RunMode, TraversePartialTree, TraverseTree, compute_block_layout,
-    compute_cached_layout, compute_flexbox_layout, compute_grid_layout, compute_leaf_layout,
-    compute_oof_layout, prelude::*,
+    compute_cached_layout, compute_grid_layout, compute_leaf_layout, compute_oof_layout,
+    prelude::*,
 };
 
 mod aspect_ratio;
@@ -36,6 +36,7 @@ pub(crate) mod counter_style;
 pub(crate) mod damage;
 pub(crate) mod date_field;
 pub(crate) mod fieldset;
+mod flex_fit;
 pub(crate) mod generated_content;
 pub(crate) mod image_fallback;
 pub(crate) mod inline;
@@ -145,6 +146,7 @@ pub(crate) struct LayoutPassState<'doc> {
     block_margins_pull_up: bool,
     keyword_limits: keyword_limits::KeywordLimits,
     size_limits_free: Option<crate::NodeId>,
+    measured_row: Option<flex_fit::MeasuredRow>,
 }
 
 const SCROLLBAR_WIDTH: f32 = 15.0;
@@ -248,6 +250,7 @@ impl<'doc> LayoutPassState<'doc> {
             block_margins_pull_up: false,
             keyword_limits: keyword_limits::KeywordLimits::default(),
             size_limits_free: None,
+            measured_row: None,
         }
     }
 }
@@ -466,6 +469,7 @@ impl LayoutPassState<'_> {
         #[cfg(not(feature = "writing-mode"))]
         let mut style = node.layout_style();
         self.limit_child_style(node.id, &mut style);
+        self.mark_measured_row_item(node, &mut style);
         style
     }
 
@@ -844,8 +848,7 @@ impl LayoutPassState<'_> {
                 {
                     self.current_align_axis_is_inline = node.is_column_flex_container();
                 }
-                self.limit_flex_items(node_id, &inputs);
-                compute_flexbox_layout(self, node_id, inputs)
+                self.lay_out_flex_container(node_id, inputs)
             }
             Display::Grid => {
                 self.limit_grid_items(node_id, &inputs);

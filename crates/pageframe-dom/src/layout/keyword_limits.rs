@@ -142,12 +142,15 @@ impl LayoutPassState<'_> {
         self.nodes.has_seen_limit_keywords() && inputs.run_mode != RunMode::PerformHiddenLayout
     }
 
-    pub(super) fn limit_flex_items(&mut self, node_id: NodeId, inputs: &LayoutInput) {
-        if !self.may_limit_items(inputs) {
-            return;
+    pub(super) fn limit_flex_item_widths(&mut self, node_id: NodeId, inputs: &LayoutInput) -> bool {
+        self.may_limit_items(inputs) && {
+            let space = self.inner_inline_space(node_id, inputs);
+            self.limit_children(node_id, space)
         }
-        let space = self.inner_inline_space(node_id, inputs);
-        self.limit_items(node_id, inputs, space, |state, node_id, inputs| {
+    }
+
+    pub(super) fn limit_flex_item_heights(&mut self, node_id: NodeId, inputs: &LayoutInput) {
+        self.limit_item_heights(node_id, inputs, |state, node_id, inputs| {
             compute_flexbox_layout(state, node_id, inputs)
         });
     }
@@ -161,21 +164,20 @@ impl LayoutPassState<'_> {
         } else {
             InlineSpace::UNKNOWN
         };
-        self.limit_items(node_id, inputs, space, |state, node_id, inputs| {
-            compute_grid_layout(state, node_id, inputs)
-        });
+        if self.limit_children(node_id, space) {
+            self.limit_item_heights(node_id, inputs, |state, node_id, inputs| {
+                compute_grid_layout(state, node_id, inputs)
+            });
+        }
     }
 
-    fn limit_items(
+    fn limit_item_heights(
         &mut self,
         node_id: NodeId,
         inputs: &LayoutInput,
-        space: InlineSpace,
         lay_out: impl FnOnce(&mut Self, NodeId, LayoutInput) -> LayoutOutput,
     ) {
-        let measures_width_only =
-            inputs.run_mode == RunMode::ComputeSize && inputs.axis == RequestedAxis::Horizontal;
-        if !self.limit_children(node_id, space) || measures_width_only {
+        if inputs.run_mode == RunMode::ComputeSize && inputs.axis == RequestedAxis::Horizontal {
             return;
         }
         let laid_out = LayoutInput {
@@ -240,7 +242,7 @@ impl LayoutPassState<'_> {
         any_height
     }
 
-    fn child_at(&self, parent: crate::NodeId, index: usize) -> Option<crate::NodeId> {
+    pub(super) fn child_at(&self, parent: crate::NodeId, index: usize) -> Option<crate::NodeId> {
         self.nodes[parent]
             .layout_children()
             .and_then(|children| children.get(index))

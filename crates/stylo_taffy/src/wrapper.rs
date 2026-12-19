@@ -41,7 +41,16 @@ bitflags! {
         const OVERFLOW_TO_VIEWPORT = 1 << 8;
         const IGNORE_ASPECT_RATIO = 1 << 9;
         const IGNORE_SIZE_LIMITS = 1 << 10;
+        const SIZES_PARENT_ROW = 1 << 11;
+        const MARGINS_ADDED_BY_ROW = 1 << 12;
     }
+}
+
+#[cfg(feature = "flexbox")]
+#[derive(Clone, Copy)]
+enum RowBound {
+    Floor,
+    Ceiling,
 }
 
 /// A wrapper struct for anything that `Deref`s to a [`stylo::ComputedValues`](ComputedValues) (can be pointed to by an `&` reference, [`Arc`](std::sync::Arc),
@@ -204,6 +213,78 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
     }
 
     #[inline]
+    fn styled_min_size(&self) -> taffy::Size<taffy::LengthPercentageAuto> {
+        let position_styles = self.style.get_position();
+        let size = self.size(
+            self.gutter_bounds(
+                taffy::Size {
+                    width: convert::min_size(&position_styles.min_width),
+                    height: if convert::is_table_cell(&self.style) {
+                        let height = convert::dimension(&position_styles.height);
+                        if height.tag() == taffy::CompactLength::LENGTH_TAG {
+                            taffy::style_helpers::length(height.value())
+                        } else {
+                            taffy::style_helpers::auto()
+                        }
+                    } else {
+                        convert::min_size(&position_styles.min_height)
+                    },
+                }
+                .map(|value| value.in_layout_units(self.device_scale)),
+            ),
+        );
+        self.limited(size, self.min_limit)
+    }
+
+    #[inline]
+    fn styled_max_size(&self) -> taffy::Size<taffy::LengthPercentageAuto> {
+        let position_styles = self.style.get_position();
+        let size = self.size(
+            self.gutter_bounds(
+                taffy::Size {
+                    width: convert::max_size(&position_styles.max_width),
+                    height: convert::max_size(&position_styles.max_height),
+                }
+                .map(|value| value.in_layout_units(self.device_scale)),
+            ),
+        );
+        self.limited(size, self.max_limit)
+    }
+
+    #[cfg(feature = "flexbox")]
+    #[inline]
+    fn bounded_by_basis(
+        &self,
+        limits: taffy::Size<taffy::LengthPercentageAuto>,
+        bound: RowBound,
+    ) -> taffy::Size<taffy::LengthPercentageAuto> {
+        if !self.flags.contains(StyleFlags::SIZES_PARENT_ROW) {
+            return limits;
+        }
+        let position = self.style.get_position();
+        let holds_basis = match bound {
+            RowBound::Floor => position.flex_shrink.0 == 0.0,
+            RowBound::Ceiling => position.flex_grow.0 == 0.0,
+        };
+        let basis = convert::flex_basis(&position.flex_basis)
+            .in_layout_units(self.device_scale)
+            .into_option();
+        let (true, Some(basis)) = (holds_basis, basis) else {
+            return limits;
+        };
+        let length = |limit: taffy::LengthPercentageAuto| {
+            let raw = limit.into_raw();
+            (raw.tag() == taffy::CompactLength::LENGTH_TAG).then(|| raw.value())
+        };
+        let floor = length(self.styled_min_size().width).unwrap_or(0.0);
+        let ceiling = length(self.styled_max_size().width).unwrap_or(f32::INFINITY);
+        taffy::Size {
+            width: taffy::LengthPercentageAuto::length(basis.min(ceiling).max(floor)),
+            height: limits.height,
+        }
+    }
+
+    #[inline]
     fn limited(
         &self,
         style: taffy::Size<taffy::LengthPercentageAuto>,
@@ -285,7 +366,10 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
 
     #[inline]
     fn overflow(&self) -> taffy::Point<taffy::Overflow> {
-        if self.flags.contains(StyleFlags::OVERFLOW_TO_VIEWPORT) {
+        if self
+            .flags
+            .intersects(StyleFlags::OVERFLOW_TO_VIEWPORT | StyleFlags::SIZES_PARENT_ROW)
+        {
             return taffy::Point {
                 x: taffy::Overflow::Visible,
                 y: taffy::Overflow::Visible,
@@ -349,41 +433,18 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
 
     #[inline]
     fn min_size(&self) -> taffy::Size<taffy::LengthPercentageAuto> {
-        let position_styles = self.style.get_position();
-        let size = self.size(
-            self.gutter_bounds(
-                taffy::Size {
-                    width: convert::min_size(&position_styles.min_width),
-                    height: if convert::is_table_cell(&self.style) {
-                        let height = convert::dimension(&position_styles.height);
-                        if height.tag() == taffy::CompactLength::LENGTH_TAG {
-                            taffy::style_helpers::length(height.value())
-                        } else {
-                            taffy::style_helpers::auto()
-                        }
-                    } else {
-                        convert::min_size(&position_styles.min_height)
-                    },
-                }
-                .map(|value| value.in_layout_units(self.device_scale)),
-            ),
-        );
-        self.limited(size, self.min_limit)
+        let limits = self.styled_min_size();
+        #[cfg(feature = "flexbox")]
+        let limits = self.bounded_by_basis(limits, RowBound::Floor);
+        limits
     }
 
     #[inline]
     fn max_size(&self) -> taffy::Size<taffy::LengthPercentageAuto> {
-        let position_styles = self.style.get_position();
-        let size = self.size(
-            self.gutter_bounds(
-                taffy::Size {
-                    width: convert::max_size(&position_styles.max_width),
-                    height: convert::max_size(&position_styles.max_height),
-                }
-                .map(|value| value.in_layout_units(self.device_scale)),
-            ),
-        );
-        self.limited(size, self.max_limit)
+        let limits = self.styled_max_size();
+        #[cfg(feature = "flexbox")]
+        let limits = self.bounded_by_basis(limits, RowBound::Ceiling);
+        limits
     }
 
     #[inline]
@@ -398,7 +459,7 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
     #[inline]
     fn margin(&self) -> taffy::Rect<taffy::LengthPercentageAuto> {
         let margin_styles = self.style.get_margin();
-        self.rect(
+        let mut margin = self.rect(
             taffy::Rect {
                 left: convert::margin(&margin_styles.margin_left),
                 right: convert::margin(&margin_styles.margin_right),
@@ -406,7 +467,12 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
                 bottom: convert::margin(&margin_styles.margin_bottom),
             }
             .map(|value| value.in_layout_units(self.device_scale)),
-        )
+        );
+        if self.flags.contains(StyleFlags::MARGINS_ADDED_BY_ROW) {
+            margin.left = taffy::LengthPercentageAuto::length(0.0);
+            margin.right = taffy::LengthPercentageAuto::length(0.0);
+        }
+        margin
     }
 
     #[inline]
@@ -743,7 +809,12 @@ impl<T: Deref<Target = ComputedValues>> taffy::FlexboxItemStyle for TaffyStyloSt
 
     #[inline]
     fn flex_shrink(&self) -> f32 {
-        self.style.get_position().flex_shrink.0
+        let shrink = self.style.get_position().flex_shrink.0;
+        if shrink == 0.0 && self.flags.contains(StyleFlags::SIZES_PARENT_ROW) {
+            1.0
+        } else {
+            shrink
+        }
     }
 
     #[inline]
