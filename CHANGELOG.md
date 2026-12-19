@@ -33,6 +33,7 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **dom:** Keep lines between passes (dc8a9e3)
 - **dom:** Walk sibling rules once (adce97b)
 - **dom:** Lay out abspos boxes once (46fcf13)
+- **dom:** Keep snapped boxes on moves (a2b03c9)
 
 ### Fixed
 
