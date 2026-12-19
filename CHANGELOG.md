@@ -48,6 +48,10 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **dom:** Percent heights in abspos (435acb1)
 - **dom:** Size and re-cut clamped boxes (28aeb0c)
 - **dom:** Honor size keywords in limits (a1da09d)
+- **dom:** Align rows to textarea text (992863d)
+- **dom:** Box stray table children (9e7f6f9)
+- **dom:** Honor col percent widths (4e4e6dc)
+- **dom:** Fit flex rows to their room (344f9a1)
 
 ---
 
