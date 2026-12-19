@@ -4,6 +4,12 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 
 ## Unreleased
 
+_No notable changes yet._
+
+---
+
+## [v0.4.0](https://github.com/RealWhyKnot/Pageframe/releases/tag/v0.4.0) - 2026-12-19
+
 ### Breaking
 
 - **deps:** Move to usvg 0.51 and winit beta 5 (107d49b)
