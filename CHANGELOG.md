@@ -60,6 +60,7 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **dom:** Stick inside scroller padding (48808b7)
 - **dom:** Keep nowrap boxes on one line (d05317e)
 - **dom:** Keep flex row item widths (13aa5ae)
+- **dom:** Label submit and reset inputs (9c3303d)
 
 ---
 
