@@ -4,7 +4,9 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 
 ## Unreleased
 
-_No notable changes yet._
+### Added
+
+- Reserve and paint scrollbars (aa54e7b)
 
 ---
 
