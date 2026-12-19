@@ -119,6 +119,7 @@ impl NodeFlags {
 const STICKY: u8 = 1 << 0;
 const LIMIT_KEYWORDS: u8 = 1 << 1;
 const HELD_LIMITS: u8 = 1 << 2;
+const BLOCK_SHAPING: u8 = 1 << 3;
 
 pub struct Node {
     // The actual tree we belong to. This is unsafe!!
@@ -1637,7 +1638,15 @@ impl Node {
         if stylo_taffy::holds_size_limits(style) {
             facts |= HELD_LIMITS;
         }
+        if crate::layout::may_shape_block_box(self) {
+            facts |= BLOCK_SHAPING;
+        }
         self.style_facts.store(facts, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub(crate) fn may_shape_its_block_box(&self) -> bool {
+        self.style_facts.load(Ordering::Relaxed) & BLOCK_SHAPING != 0
     }
 
     #[inline]

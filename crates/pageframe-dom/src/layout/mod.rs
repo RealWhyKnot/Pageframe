@@ -32,6 +32,7 @@ mod aspect_ratio;
 pub(crate) mod boundary;
 pub(crate) mod cache;
 pub(crate) mod construct;
+mod control_fit;
 pub(crate) mod counter_style;
 pub(crate) mod damage;
 pub(crate) mod date_field;
@@ -41,6 +42,7 @@ pub(crate) mod generated_content;
 pub(crate) mod image_fallback;
 pub(crate) mod inline;
 mod intrinsic_bounds;
+pub(crate) use control_fit::may_shape_block_box;
 pub(crate) use intrinsic_bounds::has_limit_keywords;
 mod keyword_limits;
 pub(crate) mod line_clamp;
@@ -1361,7 +1363,15 @@ impl taffy::LayoutBlockContainer for LayoutPassState<'_> {
     }
 
     fn get_block_child_style(&self, child_node_id: NodeId) -> Self::BlockItemStyle<'_> {
-        self.child_layout_style(self.node_from_id(child_node_id))
+        let node = self.node_from_id(child_node_id);
+        let mut style = self.child_layout_style(node);
+        if node.may_shape_its_block_box() {
+            style.flags.set(
+                stylo_taffy::StyleFlags::FITS_ITS_CONTENT,
+                control_fit::fits_its_content(node),
+            );
+        }
+        style
     }
 
     #[inline]

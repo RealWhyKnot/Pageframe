@@ -43,6 +43,7 @@ bitflags! {
         const IGNORE_SIZE_LIMITS = 1 << 10;
         const SIZES_PARENT_ROW = 1 << 11;
         const MARGINS_ADDED_BY_ROW = 1 << 12;
+        const FITS_ITS_CONTENT = 1 << 13;
         const HOLDS_SIZE_LIMITS = 1 << 14;
     }
 }
@@ -205,11 +206,45 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
         crate::gutter::pad(padding, &self.style, self.device_scale)
     }
 
+    #[inline]
     fn gutter_size(&self, size: taffy::Size<taffy::Dimension>) -> taffy::Size<taffy::Dimension> {
-        if self.flags.contains(StyleFlags::OVERFLOW_TO_VIEWPORT) {
-            return size;
+        if self
+            .flags
+            .intersects(StyleFlags::OVERFLOW_TO_VIEWPORT | StyleFlags::FITS_ITS_CONTENT)
+        {
+            return self.gutter_size_apart(size);
         }
         crate::gutter::shrink_size(size, &self.style, self.device_scale)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn gutter_size_apart(
+        &self,
+        size: taffy::Size<taffy::Dimension>,
+    ) -> taffy::Size<taffy::Dimension> {
+        let mut size = if self.flags.contains(StyleFlags::OVERFLOW_TO_VIEWPORT) {
+            size
+        } else {
+            crate::gutter::shrink_size(size, &self.style, self.device_scale)
+        };
+        if self.flags.contains(StyleFlags::FITS_ITS_CONTENT) {
+            let inline_is_width = self
+                .size(taffy::Size {
+                    width: true,
+                    height: false,
+                })
+                .width;
+            let inline = if inline_is_width {
+                &mut size.width
+            } else {
+                &mut size.height
+            };
+            if inline.is_auto() {
+                *inline = taffy::Dimension::fit_content();
+            }
+        }
+        size
     }
 
     fn gutter_bounds(
