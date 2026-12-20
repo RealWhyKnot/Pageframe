@@ -4,7 +4,9 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 
 ## Unreleased
 
-_No notable changes yet._
+### Changed
+
+- **paint:** Split render into submodules (5c42a6a)
 
 ---
 
