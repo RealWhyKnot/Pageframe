@@ -1,11 +1,13 @@
-use super::{
-    Affine, CSSPixelLength, ElementCx, Fill, Overflow, PaintScene, Rect, Vec2, compute_object_fit,
-    rect_contains_rect, svg_viewport_affine,
-};
+use super::{Affine, ElementCx, PaintScene, Rect, svg_viewport_affine};
+use crate::retained::rect_contains_rect;
+use crate::sizing::compute_object_fit;
+use kurbo::Vec2;
 use num_traits::ToPrimitive as _;
 use pageframe_dom::CopyStyleGetters as _;
 use pageframe_dom::node::SvgImageData;
+use peniko::Fill;
 use style::dom::TElement as _;
+use style::values::computed::{CSSPixelLength, Overflow};
 
 pub(super) struct Viewport<'a> {
     image: &'a SvgImageData,
