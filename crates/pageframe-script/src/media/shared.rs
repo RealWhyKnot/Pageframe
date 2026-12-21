@@ -188,11 +188,42 @@ enum ActiveRead {
 }
 
 #[cfg(windows)]
+const STALL_CANCEL_DELAY: web_time::Duration = web_time::Duration::from_millis(250);
+
+#[cfg(windows)]
 #[derive(Default)]
 struct Reads {
     socket: Option<Arc<TrackedSocket>>,
     active: ActiveRead,
     interrupted: bool,
+    superseded_at: Option<web_time::Instant>,
+}
+
+#[cfg(windows)]
+impl Reads {
+    fn take_cancel_socket(&mut self) -> Option<Arc<TrackedSocket>> {
+        self.interrupted = true;
+        self.superseded_at = None;
+        self.socket.as_ref().map(Arc::clone)
+    }
+
+    fn note_seek(&mut self, serial: u64, now: web_time::Instant) -> Option<Arc<TrackedSocket>> {
+        if !matches!(self.active, ActiveRead::Reading(active) if active != Some(serial)) {
+            return None;
+        }
+        let since = *self.superseded_at.get_or_insert(now);
+        (now.saturating_duration_since(since) >= STALL_CANCEL_DELAY)
+            .then(|| self.take_cancel_socket())
+            .flatten()
+    }
+
+    fn cancel_stalled(&mut self, now: web_time::Instant) -> Option<Arc<TrackedSocket>> {
+        let since = self.superseded_at?;
+        (matches!(self.active, ActiveRead::Reading(_))
+            && now.saturating_duration_since(since) >= STALL_CANCEL_DELAY)
+            .then(|| self.take_cancel_socket())
+            .flatten()
+    }
 }
 
 #[cfg(windows)]
@@ -201,7 +232,9 @@ pub(crate) struct Reading<'a>(&'a Shared);
 #[cfg(windows)]
 impl Drop for Reading<'_> {
     fn drop(&mut self) {
-        lock(&self.0.reads).active = ActiveRead::Idle;
+        let mut reads = lock(&self.0.reads);
+        reads.active = ActiveRead::Idle;
+        reads.superseded_at = None;
     }
 }
 
@@ -315,19 +348,47 @@ impl Shared {
         }
         reads.active = ActiveRead::Reading(serial);
         reads.interrupted = false;
+        reads.superseded_at = None;
         drop(reads);
         Some(Reading(self))
     }
 
-    #[cfg(windows)]
+    #[cfg(all(windows, test))]
     pub(crate) fn cancel_read(&self, serial: u64) {
-        let mut reads = lock(&self.reads);
-        if matches!(reads.active, ActiveRead::Reading(active) if active != Some(serial)) {
-            reads.interrupted = true;
-            if let Some(socket) = &reads.socket {
-                socket.close();
-            }
+        let socket = {
+            let mut reads = lock(&self.reads);
+            matches!(reads.active, ActiveRead::Reading(active) if active != Some(serial))
+                .then(|| reads.take_cancel_socket())
+                .flatten()
+        };
+        if let Some(socket) = socket {
+            socket.close();
         }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn note_seek(&self, serial: u64, now: web_time::Instant) {
+        let socket = lock(&self.reads).note_seek(serial, now);
+        if let Some(socket) = socket {
+            socket.close();
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn cancel_stalled_read(&self, now: web_time::Instant) {
+        let socket = lock(&self.reads).cancel_stalled(now);
+        if let Some(socket) = socket {
+            socket.close();
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn stalled_seek_deadline(&self) -> Option<web_time::Instant> {
+        let reads = lock(&self.reads);
+        (!reads.interrupted && matches!(reads.active, ActiveRead::Reading(_)))
+            .then_some(reads.superseded_at)
+            .flatten()
+            .map(|since| since + STALL_CANCEL_DELAY)
     }
 
     #[cfg(windows)]

@@ -596,12 +596,7 @@ impl<'a> Session<'a> {
         if self.shared.timeline().seek_serial != serial {
             return Ok(());
         }
-        if let Some(audio) = self.audio.as_mut() {
-            audio.eos = false;
-            audio.track.queue().clear(to);
-            audio.fill(reader, to, AUDIO_PREROLL, self.shared, serial)?;
-            audio.track.queue().trim_before(to);
-        }
+        self.prime_audio(to, serial, kind)?;
         if self.shared.timeline().seek_serial != serial {
             return Ok(());
         }
@@ -639,6 +634,24 @@ impl<'a> Session<'a> {
             timeline.resume();
         }
         self.shared.notify();
+        Ok(())
+    }
+
+    fn prime_audio(
+        &mut self,
+        to: f64,
+        serial: Option<u64>,
+        kind: Prime,
+    ) -> windows_core::Result<()> {
+        let Some(audio) = self.audio.as_mut() else {
+            return Ok(());
+        };
+        audio.eos = false;
+        audio.track.queue().clear(to);
+        if kind != Prime::Seek || self.shared.timeline().playing {
+            audio.fill(&mut self.reader, to, AUDIO_PREROLL, self.shared, serial)?;
+            audio.track.queue().trim_before(to);
+        }
         Ok(())
     }
 

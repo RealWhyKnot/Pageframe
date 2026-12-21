@@ -167,13 +167,21 @@ impl MediaRegistry {
                     let timeline = shared.timeline();
                     (timeline.ready, timeline.playing, timeline.advancing())
                 };
-                if !shared.has_waker() && (!entry.ready || !ready || playing) {
-                    return Some(now + MEDIA_FALLBACK);
+                #[cfg(windows)]
+                let stalled = shared.stalled_seek_deadline();
+                #[cfg(not(windows))]
+                let stalled: Option<Instant> = None;
+                let base = if !shared.has_waker() && (!entry.ready || !ready || playing) {
+                    Some(now + MEDIA_FALLBACK)
+                } else if advancing {
+                    Some(entry.next_timeupdate.unwrap_or(now))
+                } else {
+                    None
+                };
+                match (base, stalled) {
+                    (Some(left), Some(right)) => Some(left.min(right)),
+                    (left, right) => left.or(right),
                 }
-                if advancing {
-                    return Some(entry.next_timeupdate.unwrap_or(now));
-                }
-                None
             })
             .min()
     }
@@ -373,6 +381,8 @@ fn control(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsV
         None => 0.0,
     };
     let mut state = ctx.state.borrow_mut();
+    #[cfg(windows)]
+    let now = state.clock.now();
     let registry = &mut state.media;
     let Some(entry) = registry.entries.get(&node_id) else {
         return Ok(JsValue::undefined());
@@ -410,7 +420,7 @@ fn control(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsV
             drop(timeline);
             #[cfg(windows)]
             {
-                shared.cancel_read(serial);
+                shared.note_seek(serial, now);
                 entry.player.send(Command::Seek(target, serial));
             }
             return Ok(count(serial));
@@ -576,6 +586,8 @@ fn collect_entry(
     let detached = !alive || (entry.connected && !connected);
     entry.connected = connected;
     let shared = &entry.player.shared;
+    #[cfg(windows)]
+    shared.cancel_stalled_read(now);
     let mut inbox = {
         let mut inbox = shared.inbox();
         let presented = inbox.presented;
