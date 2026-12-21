@@ -7,6 +7,12 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 ### Changed
 
 - **paint:** Split render into submodules (5c42a6a)
+- Skip no-op redraws and align rAF (6dc79f5)
+- Speed up video blits and blurs (bee153a)
+
+### Fixed
+
+- Reuse decoder across rapid seeks (7b77910)
 
 ---
 
