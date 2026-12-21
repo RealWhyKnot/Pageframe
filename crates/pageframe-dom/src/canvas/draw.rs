@@ -455,8 +455,13 @@ impl Canvas2D {
                         .to_u32()
                         .unwrap_or(0)
                 });
+                let px = add.map(|ch| u8::try_from((ch >> 16).min(255)).unwrap_or(0));
                 for row in self.pixels[y0 * stride..y1 * stride].chunks_exact_mut(stride) {
                     for dst in row[x0 * 4..x1 * 4].as_chunks_mut::<4>().0 {
+                        if dst[3] == 0 {
+                            *dst = px;
+                            continue;
+                        }
                         for (dst_ch, &add_ch) in dst.iter_mut().zip(&add) {
                             *dst_ch =
                                 u8::try_from(((add_ch + u32::from(*dst_ch) * inv) >> 16).min(255))
@@ -499,19 +504,20 @@ impl Canvas2D {
     }
 
     pub fn clear_rect(&mut self, pos_x: f64, pos_y: f64, width: f64, height: f64) {
+        if self.all_transparent {
+            return;
+        }
         if let Some((x0, y0, x1, y1)) = self.aligned_device_rect(pos_x, pos_y, width, height) {
             if x0 >= x1 || y0 >= y1 {
                 return;
             }
             let (cw, ch) = self.size();
-            if !self.all_transparent {
-                let stride = cw * 4;
-                if x0 == 0 && x1 == cw {
-                    self.pixels[y0 * stride..y1 * stride].fill(0);
-                } else {
-                    for row in self.pixels[y0 * stride..y1 * stride].chunks_exact_mut(stride) {
-                        row[x0 * 4..x1 * 4].fill(0);
-                    }
+            let stride = cw * 4;
+            if x0 == 0 && x1 == cw {
+                self.pixels[y0 * stride..y1 * stride].fill(0);
+            } else {
+                for row in self.pixels[y0 * stride..y1 * stride].chunks_exact_mut(stride) {
+                    row[x0 * 4..x1 * 4].fill(0);
                 }
             }
             if x0 == 0 && y0 == 0 && x1 == cw && y1 == ch {

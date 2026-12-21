@@ -256,7 +256,23 @@ impl Canvas2D {
         if self.known_opaque || self.all_transparent {
             return out;
         }
-        for px in out.as_chunks_mut::<4>().0 {
+        let (pairs, tail) = out.as_chunks_mut::<8>();
+        for pair in pairs {
+            if u64::from_ne_bytes(*pair) == 0 {
+                continue;
+            }
+            for px in pair.as_chunks_mut::<4>().0 {
+                let alpha = px[3];
+                if alpha != 0 && alpha != 255 {
+                    let recip = UNPREMUL_RECIP[usize::from(alpha)];
+                    for channel in &mut px[..3] {
+                        let value = ((u64::from(*channel) * recip + (1 << 23)) >> 24).min(255);
+                        *channel = u8::try_from(value).unwrap_or(255);
+                    }
+                }
+            }
+        }
+        for px in tail.as_chunks_mut::<4>().0 {
             let alpha = px[3];
             if alpha != 0 && alpha != 255 {
                 let recip = UNPREMUL_RECIP[usize::from(alpha)];

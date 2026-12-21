@@ -17,6 +17,39 @@ fn f64_to_i64_saturating(value: f64) -> i64 {
     })
 }
 
+struct BlitPlan {
+    visible: Rect,
+    dst: Rect,
+    map: Affine,
+    inverse: Affine,
+    texels: (i64, i64, i64, i64),
+    kind: SourceKind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SourceKind {
+    AlphaRgba,
+    OpaqueRgba,
+    OpaqueBgra,
+}
+
+impl SourceKind {
+    fn is_opaque(self) -> bool {
+        matches!(self, Self::OpaqueRgba | Self::OpaqueBgra)
+    }
+
+    fn is_bgra(self) -> bool {
+        matches!(self, Self::OpaqueBgra)
+    }
+}
+
+const COORD_EPS: f64 = 1e-5;
+const ZERO_EPS: f64 = 1e-6;
+
+fn is_near_int(value: f64) -> bool {
+    (value - value.round()).abs() <= COORD_EPS
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ImageSource<'a> {
     pub width: u32,
@@ -61,20 +94,42 @@ impl ImageSource<'_> {
         out
     }
 
-    fn texel(&self, pos_x: i64, pos_y: i64, bounds: (i64, i64, i64, i64)) -> [f32; 4] {
+    fn texel(
+        &self,
+        pos_x: i64,
+        pos_y: i64,
+        bounds: (i64, i64, i64, i64),
+        kind: SourceKind,
+    ) -> [f32; 4] {
         let clamped_x = usize::try_from(pos_x.clamp(bounds.0, bounds.2 - 1)).unwrap_or(0);
         let clamped_y = usize::try_from(pos_y.clamp(bounds.1, bounds.3 - 1)).unwrap_or(0);
         let width = usize::try_from(self.width).unwrap_or(0);
         let offset = (clamped_y * width + clamped_x) * 4;
-        std::array::from_fn(|ch| f32::from(self.premultiplied[offset + ch]) / 255.0)
+        if kind.is_bgra() {
+            [
+                f32::from(self.premultiplied[offset + 2]) / 255.0,
+                f32::from(self.premultiplied[offset + 1]) / 255.0,
+                f32::from(self.premultiplied[offset]) / 255.0,
+                1.0,
+            ]
+        } else {
+            std::array::from_fn(|ch| f32::from(self.premultiplied[offset + ch]) / 255.0)
+        }
     }
 
-    fn sample(&self, point: Point, bounds: (i64, i64, i64, i64), smooth: bool) -> [f32; 4] {
+    fn sample(
+        &self,
+        point: Point,
+        bounds: (i64, i64, i64, i64),
+        smooth: bool,
+        kind: SourceKind,
+    ) -> [f32; 4] {
         if !smooth {
             return self.texel(
                 f64_to_i64_saturating(point.x.floor()),
                 f64_to_i64_saturating(point.y.floor()),
                 bounds,
+                kind,
             );
         }
         let (fx, fy) = (point.x - 0.5, point.y - 0.5);
@@ -84,10 +139,10 @@ impl ImageSource<'_> {
             (fy - y0).to_f32().unwrap_or(0.0),
         );
         let (x0, y0) = (f64_to_i64_saturating(x0), f64_to_i64_saturating(y0));
-        let tl = self.texel(x0, y0, bounds);
-        let tr = self.texel(x0 + 1, y0, bounds);
-        let bl = self.texel(x0, y0 + 1, bounds);
-        let br = self.texel(x0 + 1, y0 + 1, bounds);
+        let tl = self.texel(x0, y0, bounds, kind);
+        let tr = self.texel(x0 + 1, y0, bounds, kind);
+        let bl = self.texel(x0, y0 + 1, bounds, kind);
+        let br = self.texel(x0 + 1, y0 + 1, bounds, kind);
         std::array::from_fn(|ch| {
             let top = tl[ch] + (tr[ch] - tl[ch]) * tx;
             let bottom = bl[ch] + (br[ch] - bl[ch]) * tx;
@@ -180,7 +235,7 @@ fn nearest_samples(
         .collect()
 }
 
-fn downsample_half_row(top: &[u8], bottom: &[u8], destination: &mut [u8]) {
+fn downsample_half_row(top: &[u8], bottom: &[u8], destination: &mut [u8], bgra: bool) {
     const CHANNELS: u64 = 0x00ff_00ff_00ff_00ff;
     const CHANNEL_SUMS: u64 = 0x01ff_01ff;
     const ROUND: u64 = 0x0002_0002_0002_0002;
@@ -198,20 +253,34 @@ fn downsample_half_row(top: &[u8], bottom: &[u8], destination: &mut [u8]) {
         let even = ((even + (even >> 32 & CHANNEL_SUMS) + ROUND) >> 2) & CHANNELS;
         let odd = ((odd + (odd >> 32 & CHANNEL_SUMS) + ROUND) >> 2) & CHANNELS;
         let rgba = (even | (odd << 8)).to_le_bytes();
-        *pixel = [rgba[0], rgba[1], rgba[2], rgba[3]];
+        *pixel = if bgra {
+            [rgba[2], rgba[1], rgba[0], 255]
+        } else {
+            [rgba[0], rgba[1], rgba[2], rgba[3]]
+        };
     }
 }
 
 impl Canvas2D {
     pub fn draw_image(&mut self, image: &ImageSource<'_>, src: Rect, dst: Rect) {
-        self.draw_image_inner(image, src, dst, false);
+        self.draw_image_inner(image, src, dst, SourceKind::AlphaRgba);
     }
 
     pub fn draw_opaque_image(&mut self, image: &ImageSource<'_>, src: Rect, dst: Rect) {
-        self.draw_image_inner(image, src, dst, true);
+        self.draw_image_inner(image, src, dst, SourceKind::OpaqueRgba);
     }
 
-    fn draw_image_inner(&mut self, image: &ImageSource<'_>, src: Rect, dst: Rect, opaque: bool) {
+    pub fn draw_opaque_bgra_image(&mut self, image: &ImageSource<'_>, src: Rect, dst: Rect) {
+        self.draw_image_inner(image, src, dst, SourceKind::OpaqueBgra);
+    }
+
+    fn draw_image_inner(
+        &mut self,
+        image: &ImageSource<'_>,
+        src: Rect,
+        dst: Rect,
+        kind: SourceKind,
+    ) {
         let values = [
             src.x0, src.y0, src.x1, src.y1, dst.x0, dst.y0, dst.x1, dst.y1,
         ];
@@ -246,30 +315,6 @@ impl Canvas2D {
         if map.determinant().abs() < 1e-12 {
             return;
         }
-        let [scale_x, skew_y, skew_x, scale_y, tx, ty] = map.as_coeffs();
-        let rect_clip = matches!(self.state.clip, ClipState::None | ClipState::Rect { .. });
-        let fast_blit = skew_y == 0.0
-            && skew_x == 0.0
-            && (self.state.global_alpha - 1.0).abs() < f64::EPSILON
-            && self.state.composite == CompositeOp::SourceOver
-            && rect_clip
-            && !self.shadow_active();
-        if fast_blit
-            && (scale_x - 1.0).abs() < f64::EPSILON
-            && (scale_y - 1.0).abs() < f64::EPSILON
-            && [tx, ty, visible.x0, visible.y0, visible.x1, visible.y1]
-                .iter()
-                .all(|coordinate| coordinate.fract() == 0.0)
-        {
-            let offset_x = f64_to_i64_saturating(tx);
-            let offset_y = f64_to_i64_saturating(ty);
-            if opaque || self.all_transparent {
-                self.copy_image_rows(image, visible, offset_x, offset_y, opaque);
-            } else {
-                self.blend_image_rows(image, visible, offset_x, offset_y);
-            }
-            return;
-        }
         let inverse = map.inverse();
         let texels = (
             f64_to_i64_saturating(visible.x0.floor()),
@@ -277,25 +322,16 @@ impl Canvas2D {
             f64_to_i64_saturating(visible.x1.ceil()),
             f64_to_i64_saturating(visible.y1.ceil()),
         );
-        if opaque && fast_blit {
-            let device = normalize(Rect::from_points(
-                self.state.transform * Point::new(dst.x0, dst.y0),
-                self.state.transform * Point::new(dst.x1, dst.y1),
-            ));
-            if [device.x0, device.y0, device.x1, device.y1]
-                .iter()
-                .all(|coordinate| coordinate.fract() == 0.0)
-                && inverse.as_coeffs().iter().all(|value| value.is_finite())
-            {
-                let half_size = (scale_x - 0.5).abs() < f64::EPSILON
-                    && (scale_y - 0.5).abs() < f64::EPSILON
-                    && [tx, ty, visible.x0, visible.y0, visible.x1, visible.y1]
-                        .iter()
-                        .all(|coordinate| coordinate.fract() == 0.0)
-                    && device == map.transform_rect_bbox(visible);
-                self.scale_opaque_image(image, device, inverse, texels, half_size);
-                return;
-            }
+        let plan = BlitPlan {
+            visible,
+            dst,
+            map,
+            inverse,
+            texels,
+            kind,
+        };
+        if self.try_fast_draw_image(image, &plan) {
+            return;
         }
         let device = self.state.transform * dst.to_path(0.1);
         let width = usize::try_from(self.width).unwrap_or(0);
@@ -304,8 +340,86 @@ impl Canvas2D {
             return;
         };
         let smooth = self.state.image_smoothing;
-        let sampler = |pt: Point| image.sample(inverse * pt, texels, smooth);
+        let sampler = |pt: Point| image.sample(inverse * pt, texels, smooth, kind);
         self.draw_mask(&mask, &Source::Image(&sampler));
+    }
+
+    fn try_fast_draw_image(&mut self, image: &ImageSource<'_>, plan: &BlitPlan) -> bool {
+        let BlitPlan {
+            visible,
+            dst,
+            map,
+            inverse,
+            texels,
+            kind,
+        } = *plan;
+        let [scale_x, skew_y, skew_x, scale_y, tx, ty] = map.as_coeffs();
+        let rect_clip = matches!(self.state.clip, ClipState::None | ClipState::Rect { .. });
+        let axis_aligned = skew_y.abs() <= ZERO_EPS && skew_x.abs() <= ZERO_EPS;
+        let quarter_turn = scale_x.abs() <= ZERO_EPS && scale_y.abs() <= ZERO_EPS;
+        let simple_state = (self.state.global_alpha - 1.0).abs() < f64::EPSILON
+            && self.state.composite == CompositeOp::SourceOver
+            && rect_clip
+            && !self.shadow_active();
+        if !simple_state || (!axis_aligned && !quarter_turn) {
+            return false;
+        }
+        if axis_aligned
+            && (scale_x - 1.0).abs() <= ZERO_EPS
+            && (scale_y - 1.0).abs() <= ZERO_EPS
+            && [tx, ty, visible.x0, visible.y0, visible.x1, visible.y1]
+                .iter()
+                .all(|&coordinate| is_near_int(coordinate))
+        {
+            let offset_x = f64_to_i64_saturating(tx.round());
+            let offset_y = f64_to_i64_saturating(ty.round());
+            let rounded = Rect::new(
+                visible.x0.round(),
+                visible.y0.round(),
+                visible.x1.round(),
+                visible.y1.round(),
+            );
+            if kind.is_opaque() || self.all_transparent {
+                self.copy_image_rows(image, rounded, offset_x, offset_y, kind);
+            } else {
+                self.blend_image_rows(image, rounded, offset_x, offset_y);
+            }
+            return true;
+        }
+        if !kind.is_opaque() {
+            return false;
+        }
+        let device = self.state.transform.transform_rect_bbox(dst);
+        if ![device.x0, device.y0, device.x1, device.y1]
+            .iter()
+            .all(|&coordinate| is_near_int(coordinate))
+            || !inverse.as_coeffs().iter().all(|value| value.is_finite())
+        {
+            return false;
+        }
+        let device = Rect::new(
+            device.x0.round(),
+            device.y0.round(),
+            device.x1.round(),
+            device.y1.round(),
+        );
+        if axis_aligned {
+            let expected = map.transform_rect_bbox(visible);
+            let same_bbox = (device.x0 - expected.x0).abs() <= COORD_EPS
+                && (device.y0 - expected.y0).abs() <= COORD_EPS
+                && (device.x1 - expected.x1).abs() <= COORD_EPS
+                && (device.y1 - expected.y1).abs() <= COORD_EPS;
+            let half_size = (scale_x - 0.5).abs() <= ZERO_EPS
+                && (scale_y - 0.5).abs() <= ZERO_EPS
+                && [tx, ty, visible.x0, visible.y0, visible.x1, visible.y1]
+                    .iter()
+                    .all(|&coordinate| is_near_int(coordinate))
+                && same_bbox;
+            self.scale_opaque_image(image, device, inverse, texels, half_size, kind);
+        } else {
+            self.scale_opaque_rotated_image(image, device, inverse, texels, kind);
+        }
+        true
     }
 
     fn rect_clip_bounds(&self) -> (usize, usize, usize, usize) {
@@ -354,6 +468,7 @@ impl Canvas2D {
         inverse: Affine,
         texels: (i64, i64, i64, i64),
         half_size: bool,
+        kind: SourceKind,
     ) {
         let (cx0, cy0, cx1, cy1) = self.rect_clip_bounds();
         let clip_rect = Rect::new(
@@ -382,14 +497,15 @@ impl Canvas2D {
         let destination = self.pixels[rows.start * stride..rows.end * stride]
             .chunks_exact_mut(stride)
             .map(|row| &mut row[row_start..row_end]);
+        let bgra = kind.is_bgra();
         if self.state.image_smoothing && half_size {
             let source_x = (x_scale * columns.start.to_f64().unwrap_or(0.0) + x_offset)
-                .floor()
+                .round()
                 .to_usize()
                 .unwrap_or(0)
                 * 4;
             let source_y = (y_scale * rows.start.to_f64().unwrap_or(0.0) + y_offset)
-                .floor()
+                .round()
                 .to_usize()
                 .unwrap_or(0);
             let source_end = source_x + (row_end - row_start) * 2;
@@ -400,11 +516,13 @@ impl Canvas2D {
                     &image.premultiplied[top + source_x..top + source_end],
                     &image.premultiplied[bottom + source_x..bottom + source_end],
                     out,
+                    bgra,
                 );
             }
         } else if self.state.image_smoothing {
             let xs = linear_samples(columns, x_scale, x_offset, texels.0..texels.2);
             let ys = linear_samples(rows, y_scale, y_offset, texels.1..texels.3);
+            let (r_idx, b_idx) = if bgra { (2, 0) } else { (0, 2) };
             for (out, y_sample) in destination.zip(ys) {
                 let top = &image.premultiplied[y_sample.first * source_stride..][..source_stride];
                 let bottom =
@@ -428,7 +546,7 @@ impl Canvas2D {
                         )
                         .unwrap_or(255)
                     };
-                    *pixel = [blend(0), blend(1), blend(2), 255];
+                    *pixel = [blend(r_idx), blend(1), blend(b_idx), 255];
                 }
             }
         } else {
@@ -438,7 +556,91 @@ impl Canvas2D {
                 let source = &image.premultiplied[row_idx * source_stride..][..source_stride];
                 let source = source.as_chunks::<4>().0;
                 for (pixel, &col_idx) in out.as_chunks_mut::<4>().0.iter_mut().zip(&xs) {
-                    *pixel = source[col_idx];
+                    let px = source[col_idx];
+                    *pixel = if bgra { [px[2], px[1], px[0], 255] } else { px };
+                }
+            }
+        }
+        self.all_transparent = false;
+        if full_cover {
+            self.known_opaque = true;
+        }
+        self.touch();
+    }
+
+    fn scale_opaque_rotated_image(
+        &mut self,
+        image: &ImageSource<'_>,
+        device: Rect,
+        inverse: Affine,
+        texels: (i64, i64, i64, i64),
+        kind: SourceKind,
+    ) {
+        let (cx0, cy0, cx1, cy1) = self.rect_clip_bounds();
+        let clip_rect = Rect::new(
+            cx0.to_f64().unwrap_or(0.0),
+            cy0.to_f64().unwrap_or(0.0),
+            cx1.to_f64().unwrap_or(0.0),
+            cy1.to_f64().unwrap_or(0.0),
+        );
+        let device = device.intersect(clip_rect);
+        if device.width() <= 0.0 || device.height() <= 0.0 {
+            return;
+        }
+        let columns = device.x0.to_usize().unwrap_or(0)..device.x1.to_usize().unwrap_or(0);
+        let rows = device.y0.to_usize().unwrap_or(0)..device.y1.to_usize().unwrap_or(0);
+        let [_, y_from_col, x_from_row, _, x_offset, y_offset] = inverse.as_coeffs();
+        let self_width = usize::try_from(self.width).unwrap_or(0);
+        let self_height = usize::try_from(self.height).unwrap_or(0);
+        let source_width = usize::try_from(image.width).unwrap_or(0);
+        let stride = self_width * 4;
+        let row_start = columns.start * 4;
+        let row_end = columns.end * 4;
+        let full_cover = columns.start == 0
+            && columns.end == self_width
+            && rows.start == 0
+            && rows.end == self_height;
+        let src_pxs = image.premultiplied.as_chunks::<4>().0;
+        let destination = self.pixels[rows.start * stride..rows.end * stride]
+            .chunks_exact_mut(stride)
+            .map(|row| &mut row[row_start..row_end]);
+        let bgra = kind.is_bgra();
+        if self.state.image_smoothing {
+            let col_ys = linear_samples(columns, y_from_col, y_offset, texels.1..texels.3);
+            let row_xs = linear_samples(rows, x_from_row, x_offset, texels.0..texels.2);
+            let (r_idx, b_idx) = if bgra { (2, 0) } else { (0, 2) };
+            for (out, x_sample) in destination.zip(row_xs) {
+                let right = x_sample.fraction;
+                let left = SAMPLE_ONE - right;
+                let x0 = x_sample.first;
+                let x1 = x_sample.second;
+                for (pixel, y_sample) in out.as_chunks_mut::<4>().0.iter_mut().zip(&col_ys) {
+                    let lower = y_sample.fraction;
+                    let upper = SAMPLE_ONE - lower;
+                    let top_off = y_sample.first * source_width;
+                    let bot_off = y_sample.second * source_width;
+                    let tl = src_pxs[top_off + x0];
+                    let tr = src_pxs[top_off + x1];
+                    let bl = src_pxs[bot_off + x0];
+                    let br = src_pxs[bot_off + x1];
+                    let blend = |ch: usize| -> u8 {
+                        let top_mix = u32::from(tl[ch]) * left + u32::from(tr[ch]) * right;
+                        let bot_mix = u32::from(bl[ch]) * left + u32::from(br[ch]) * right;
+                        u8::try_from(
+                            (top_mix * upper + bot_mix * lower + SAMPLE_HALF) >> (SAMPLE_SHIFT * 2),
+                        )
+                        .unwrap_or(255)
+                    };
+                    *pixel = [blend(r_idx), blend(1), blend(b_idx), 255];
+                }
+            }
+        } else {
+            let col_ys = nearest_samples(columns, y_from_col, y_offset, texels.1..texels.3);
+            let row_xs = nearest_samples(rows, x_from_row, x_offset, texels.0..texels.2);
+            for (out, col_idx) in destination.zip(row_xs) {
+                for (pixel, &row_idx) in out.as_chunks_mut::<4>().0.iter_mut().zip(&col_ys) {
+                    let px = src_pxs[row_idx * source_width + col_idx];
+                    *pixel = if bgra { [px[2], px[1], px[0], 255] } else { px };
                 }
             }
         }
@@ -455,12 +657,12 @@ impl Canvas2D {
         src: Rect,
         offset_x: i64,
         offset_y: i64,
-        opaque: bool,
+        kind: SourceKind,
     ) {
         let Some((columns, rows)) = self.clipped_image_spans(src, offset_x, offset_y) else {
             return;
         };
-        let full_cover = opaque
+        let full_cover = kind.is_opaque()
             && columns.start + offset_x == 0
             && columns.end + offset_x == i64::from(self.width)
             && rows.start + offset_y == 0
@@ -470,10 +672,28 @@ impl Canvas2D {
         let dst_width = usize::try_from(self.width).unwrap_or(0);
         let col_start = usize::try_from(columns.start).unwrap_or(0);
         let dst_col_start = usize::try_from(columns.start + offset_x).unwrap_or(0);
-        for row in rows {
-            let from = (usize::try_from(row).unwrap_or(0) * src_width + col_start) * 4;
-            let to = (usize::try_from(row + offset_y).unwrap_or(0) * dst_width + dst_col_start) * 4;
-            self.pixels[to..to + bytes].copy_from_slice(&image.premultiplied[from..from + bytes]);
+        if kind.is_bgra() {
+            for row in rows {
+                let from = (usize::try_from(row).unwrap_or(0) * src_width + col_start) * 4;
+                let to =
+                    (usize::try_from(row + offset_y).unwrap_or(0) * dst_width + dst_col_start) * 4;
+                for (dst_px, src_px) in self.pixels[to..to + bytes]
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(image.premultiplied[from..from + bytes].as_chunks::<4>().0)
+                {
+                    *dst_px = [src_px[2], src_px[1], src_px[0], 255];
+                }
+            }
+        } else {
+            for row in rows {
+                let from = (usize::try_from(row).unwrap_or(0) * src_width + col_start) * 4;
+                let to =
+                    (usize::try_from(row + offset_y).unwrap_or(0) * dst_width + dst_col_start) * 4;
+                self.pixels[to..to + bytes]
+                    .copy_from_slice(&image.premultiplied[from..from + bytes]);
+            }
         }
         self.all_transparent = false;
         if full_cover {

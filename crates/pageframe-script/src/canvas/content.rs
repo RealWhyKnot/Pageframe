@@ -392,17 +392,28 @@ pub(super) fn draw_image(
                 || raster.opaque
                 || (raster.format == PixelFormat::Rgba8
                     && pixels.as_chunks::<4>().0.iter().all(|px| px[3] == 255));
-            let data = match raster.format {
-                PixelFormat::Rgba8 if opaque => Cow::Borrowed(pixels),
-                PixelFormat::Rgba8 => Cow::Owned(ImageSource::premultiply(pixels)),
-                PixelFormat::Bgra8 => Cow::Owned(ImageSource::from_bgra(pixels, opaque)),
-            };
-            let image = ImageSource {
-                width: raster.width,
-                height: raster.height,
-                premultiplied: &data,
-            };
-            draw_canvas_image(&mut target.borrow_mut(), &image, src_rect, dst_rect, opaque);
+            if raster.format == PixelFormat::Bgra8 && opaque {
+                let image = ImageSource {
+                    width: raster.width,
+                    height: raster.height,
+                    premultiplied: pixels,
+                };
+                target
+                    .borrow_mut()
+                    .draw_opaque_bgra_image(&image, src_rect, dst_rect);
+            } else {
+                let data = match raster.format {
+                    PixelFormat::Rgba8 if opaque => Cow::Borrowed(pixels),
+                    PixelFormat::Rgba8 => Cow::Owned(ImageSource::premultiply(pixels)),
+                    PixelFormat::Bgra8 => Cow::Owned(ImageSource::from_bgra(pixels, false)),
+                };
+                let image = ImageSource {
+                    width: raster.width,
+                    height: raster.height,
+                    premultiplied: &data,
+                };
+                draw_canvas_image(&mut target.borrow_mut(), &image, src_rect, dst_rect, opaque);
+            }
         }
     }
     Ok(JsValue::undefined())

@@ -58,9 +58,13 @@ pub(crate) fn shadow_mask(
         }
     }
     if radius > 0 {
-        let kernel = gaussian(sigma, radius);
-        cov = convolve(&cov, out_width, out_height, &kernel, true);
-        cov = convolve(&cov, out_width, out_height, &kernel, false);
+        if radius <= 2 {
+            let kernel = gaussian(sigma, radius);
+            cov = convolve(&cov, out_width, out_height, &kernel, true);
+            cov = convolve(&cov, out_width, out_height, &kernel, false);
+        } else {
+            blur_boxes(&mut cov, out_width, out_height, sigma);
+        }
     }
     Some(Mask {
         x: x0,
@@ -69,6 +73,95 @@ pub(crate) fn shadow_mask(
         h: out_height,
         cov,
     })
+}
+
+fn boxes_for_gauss(sigma: f64) -> [usize; 3] {
+    let w_ideal = (4.0 * sigma * sigma + 1.0).sqrt();
+    let mut wl = w_ideal.floor().to_usize().unwrap_or(1).max(1);
+    if wl.is_multiple_of(2) {
+        wl = wl.saturating_sub(1).max(1);
+    }
+    let wu = wl + 2;
+    let wl_f = usize_to_f64(wl);
+    let m_ideal =
+        (12.0 * sigma * sigma - 3.0 * wl_f * wl_f - 12.0 * wl_f - 9.0) / (-4.0 * wl_f - 4.0);
+    let count_low = m_ideal.round().clamp(0.0, 3.0).to_usize().unwrap_or(0);
+    std::array::from_fn(|idx| (if idx < count_low { wl } else { wu }) / 2)
+}
+
+fn blur_boxes(cov: &mut [f32], width: usize, height: usize, sigma: f64) {
+    let radii = boxes_for_gauss(sigma);
+    let mut scratch = vec![0.0f32; width * height];
+    let mut col_sums = vec![0.0f64; width];
+    for radius in radii {
+        if radius == 0 {
+            continue;
+        }
+        box_blur_h(cov, &mut scratch, width, height, radius);
+        box_blur_v(&scratch, cov, &mut col_sums, width, height, radius);
+    }
+}
+
+fn box_blur_h(src: &[f32], dst: &mut [f32], width: usize, height: usize, radius: usize) {
+    let inv = 1.0 / usize_to_f64(2 * radius + 1);
+    let init_end = (radius + 1).min(width);
+    for row in 0..height {
+        let base = row * width;
+        let src_row = &src[base..base + width];
+        let dst_row = &mut dst[base..base + width];
+        let mut sum = 0.0f64;
+        for &val in &src_row[..init_end] {
+            sum += f64::from(val);
+        }
+        for col in 0..width {
+            dst_row[col] = (sum.max(0.0) * inv).to_f32().unwrap_or(0.0);
+            let add = col + radius + 1;
+            if add < width {
+                sum += f64::from(src_row[add]);
+            }
+            if col >= radius {
+                sum -= f64::from(src_row[col - radius]);
+            }
+        }
+    }
+}
+
+fn box_blur_v(
+    src: &[f32],
+    dst: &mut [f32],
+    col_sums: &mut [f64],
+    width: usize,
+    height: usize,
+    radius: usize,
+) {
+    let inv = 1.0 / usize_to_f64(2 * radius + 1);
+    col_sums.fill(0.0);
+    let init_end = (radius + 1).min(height);
+    for row in 0..init_end {
+        let src_row = &src[row * width..(row + 1) * width];
+        for (sum, &val) in col_sums.iter_mut().zip(src_row) {
+            *sum += f64::from(val);
+        }
+    }
+    for row in 0..height {
+        let dst_row = &mut dst[row * width..(row + 1) * width];
+        for (out, &sum) in dst_row.iter_mut().zip(col_sums.iter()) {
+            *out = (sum.max(0.0) * inv).to_f32().unwrap_or(0.0);
+        }
+        let add_row = row + radius + 1;
+        if add_row < height {
+            let add_slice = &src[add_row * width..(add_row + 1) * width];
+            for (sum, &val) in col_sums.iter_mut().zip(add_slice) {
+                *sum += f64::from(val);
+            }
+        }
+        if row >= radius {
+            let sub_slice = &src[(row - radius) * width..(row - radius + 1) * width];
+            for (sum, &val) in col_sums.iter_mut().zip(sub_slice) {
+                *sum -= f64::from(val);
+            }
+        }
+    }
 }
 
 fn gaussian(sigma: f64, radius: usize) -> Vec<f32> {
