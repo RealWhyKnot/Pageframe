@@ -280,6 +280,7 @@ impl BaseDocument {
             resolved: None,
             applied: Applied::Stale,
         });
+        self.shell_provider.request_redraw();
         Ok(id)
     }
 
@@ -300,10 +301,14 @@ impl BaseDocument {
             return Ok(());
         }
         let end = animation.end();
-        animation
+        let result = animation
             .playback
             .apply(command, now, end)
-            .map_err(WebAnimationError::InvalidState)
+            .map_err(WebAnimationError::InvalidState);
+        if result.is_ok() {
+            self.shell_provider.request_redraw();
+        }
+        result
     }
 
     #[must_use]
@@ -322,6 +327,7 @@ impl BaseDocument {
         if let Some(target) = animation.target {
             self.refresh_web_animation_rule(target);
         }
+        self.shell_provider.request_redraw();
     }
 
     #[must_use]

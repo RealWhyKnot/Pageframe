@@ -192,7 +192,8 @@ impl DocumentMutator<'_> {
         let Ok(property_id) = PropertyId::parse_enabled_for_all_content(property) else {
             return false;
         };
-        if value.trim().is_empty() {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
             if self
                 .doc
                 .inline_style_attr(node_id)
@@ -204,6 +205,23 @@ impl DocumentMutator<'_> {
             return self.edit_inline_style(node_id, |block| {
                 remove_declaration(block, &property_id);
             });
+        }
+        if let Some(element) = self.doc.get_node(node_id).and_then(Node::element_data)
+            && let Some(shared) = element.style_attribute.as_ref()
+        {
+            let guard = self.doc.guard.read();
+            let block = shared.read_with(&guard);
+            if block.property_priority(&property_id) == importance_of(important) {
+                let mut current = CssStringWriter::new();
+                if block
+                    .property_value_to_css(&property_id, &mut current)
+                    .is_ok()
+                    && !current.is_empty()
+                    && current.trim() == trimmed
+                {
+                    return false;
+                }
+            }
         }
         let Some(mut source) = self.doc.parse_declaration(property_id, value) else {
             return false;

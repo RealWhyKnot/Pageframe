@@ -113,6 +113,9 @@ pub(super) fn set_interval(
     Ok(JsValue::from(to_f64(id)))
 }
 
+const FRAME_INTERVAL_NS: u128 = 16_666_667;
+const MIN_FRAME_DELAY: Duration = Duration::from_millis(1);
+
 pub(super) fn request_animation_frame(
     _: &JsValue,
     args: &[JsValue],
@@ -128,13 +131,19 @@ pub(super) fn request_animation_frame(
     };
     let mut state = ctx.state.borrow_mut();
     let now = state.clock.now();
-    let id = state.timers.add(
-        now,
-        Duration::from_millis(16),
-        None,
-        callback,
-        TimerArgs::FrameTimestamp,
-    );
+    let origin = *state.time_origin.get_or_insert(now);
+    let elapsed_ns = now.saturating_duration_since(origin).as_nanos();
+    let rem_ns = elapsed_ns % FRAME_INTERVAL_NS;
+    let wait_ns = FRAME_INTERVAL_NS - rem_ns;
+    let delay = Duration::from_nanos(u64::try_from(wait_ns).unwrap_or(16_666_667));
+    let delay = if delay < MIN_FRAME_DELAY {
+        delay + Duration::from_nanos(u64::try_from(FRAME_INTERVAL_NS).unwrap_or(16_666_667))
+    } else {
+        delay
+    };
+    let id = state
+        .timers
+        .add(now, delay, None, callback, TimerArgs::FrameTimestamp);
     Ok(JsValue::from(to_f64(id)))
 }
 

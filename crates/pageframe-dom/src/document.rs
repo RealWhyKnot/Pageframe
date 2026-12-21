@@ -2464,6 +2464,9 @@ impl BaseDocument {
 
         // Return early if the new node is the same as the already-hovered node
         if hover_node_id == self.hover_node_id {
+            if scrollbar_changed || prev_hovered_resizer != self.hovered_resizer {
+                self.shell_provider.request_redraw();
+            }
             return scrollbar_changed;
         }
 

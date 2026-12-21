@@ -131,6 +131,7 @@ impl BaseDocument {
         if let Some(select) = self.option_select(option) {
             self.flush_form_state(select);
         }
+        self.shell_provider.request_redraw();
     }
 
     pub(crate) fn set_selected_option(&mut self, select: NodeId, option: NodeId) {

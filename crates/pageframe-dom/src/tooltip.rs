@@ -49,7 +49,9 @@ impl BaseDocument {
     pub(crate) fn update_tooltip(&mut self, client_x: f32, client_y: f32) {
         let source = self.hover_node_id.and_then(|id| self.title_source(id));
         let Some((node, text)) = source else {
-            self.overlay.tooltip = None;
+            if self.overlay.tooltip.take().is_some() {
+                self.shell_provider.request_redraw();
+            }
             self.overlay.tooltip_suppressed = None;
             return;
         };
@@ -86,7 +88,9 @@ impl BaseDocument {
     }
 
     pub(crate) fn clear_tooltip(&mut self) {
-        self.overlay.tooltip = None;
+        if self.overlay.tooltip.take().is_some() {
+            self.shell_provider.request_redraw();
+        }
         self.overlay.tooltip_suppressed = None;
     }
 

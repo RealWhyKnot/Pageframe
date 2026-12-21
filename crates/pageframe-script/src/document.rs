@@ -394,8 +394,8 @@ impl ScriptDocument {
         let mut driver = EventDriver::new(&mut self.inner, handler);
         run(&mut driver);
 
-        if self.runtime.is_some() {
-            self.request_redraw();
+        if let Some(runtime) = &self.runtime {
+            crate::canvas::flush(&runtime.ctx);
             self.arm_timer_thread();
         }
     }

@@ -380,10 +380,14 @@ impl HostSession {
         (scroll.x, scroll.y)
     }
 
-    fn ui_event(&mut self, event: UiEvent) {
-        self.resolve();
+    fn ui_event_resolved(&mut self, event: UiEvent) {
         self.doc.handle_ui_event(event);
         self.drain_ipc();
+    }
+
+    fn ui_event(&mut self, event: UiEvent) {
+        self.resolve();
+        self.ui_event_resolved(event);
     }
 
     fn pointer_event(
@@ -393,7 +397,7 @@ impl HostSession {
     ) {
         self.resolve();
         let event = self.pointer.pointer(button, self.scale, self.scroll());
-        self.ui_event(wrap(event));
+        self.ui_event_resolved(wrap(event));
     }
 
     fn process_signals(&mut self) {
