@@ -529,6 +529,7 @@ pub(crate) struct DocumentScratch {
     pub(crate) keyed_children: Vec<((i32, i32), NodeId)>,
     pub(crate) layout_changed_nodes: Vec<(NodeId, bool)>,
     pub(crate) caret_reveal: Option<(NodeId, CaretReveal)>,
+    pub(crate) held_pointer: Option<crate::events::HeldPointer>,
     pub(crate) rounded_scale: f32,
     pub(crate) laid_out_view: taffy::Size<f32>,
     pub(crate) laid_out_nodes: usize,
@@ -2762,6 +2763,7 @@ impl BaseDocument {
             || self.subdoc_is_animating
             || custom_widget_is_animating
             || (self.scroll_animation != ScrollAnimationState::None)
+            || self.scrolls_while_held()
             || self.scrollbars_animating()
             || self.tooltip_pending()
     }

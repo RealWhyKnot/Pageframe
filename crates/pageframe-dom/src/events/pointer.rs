@@ -252,7 +252,9 @@ fn maybe_start_drag(
     }
     match event.id {
         PageframePointerId::Mouse | PageframePointerId::Pen => {
-            if let Some(mousedown_node_id) = doc.mousedown_node_id {
+            if held_field(doc).is_some() {
+                doc.drag_mode = DragMode::Selecting;
+            } else if let Some(mousedown_node_id) = doc.mousedown_node_id {
                 let node = &doc.nodes[mousedown_node_id];
                 if let Some(style) = node.primary_styles() {
                     let user_select = style.clone_user_select();
@@ -284,7 +286,38 @@ fn maybe_start_drag(
     }
 }
 
-fn extend_text_input_selection(doc: &mut BaseDocument, target: NodeId, hit: HitResult) -> bool {
+fn held_field(doc: &BaseDocument) -> Option<NodeId> {
+    let id = doc.mousedown_node_id?;
+    let element = doc.get_node(id)?.element_data()?;
+    (element.text_input_data().is_some() && !element.is_disabled()).then_some(id)
+}
+
+pub(super) fn extend_drag_selection(doc: &mut BaseDocument, page_x: f32, page_y: f32) -> bool {
+    match held_field(doc) {
+        Some(field) => extend_text_input_selection(doc, field, page_x, page_y),
+        None => {
+            doc.drag_mode == DragMode::Selecting
+                && doc.extend_text_selection_to_point(page_x, page_y)
+        }
+    }
+}
+
+fn extend_text_input_selection(
+    doc: &mut BaseDocument,
+    target: NodeId,
+    page_x: f32,
+    page_y: f32,
+) -> bool {
+    let point = match doc.hit(page_x, page_y) {
+        Some(hit) if hit.node_id == target => taffy::Point { x: hit.x, y: hit.y },
+        _ => {
+            let origin = doc.nodes[target].absolute_position(0.0, 0.0);
+            taffy::Point {
+                x: page_x - origin.x,
+                y: page_y - origin.y,
+            }
+        }
+    };
     let Some(el) = doc.nodes[target].data.downcast_element_mut() else {
         return false;
     };
@@ -293,22 +326,18 @@ fn extend_text_input_selection(doc: &mut BaseDocument, target: NodeId, hit: HitR
         return false;
     };
 
-    let mut content_box_offset = taffy::Point {
+    let content_box_offset = taffy::Point {
         x: final_layout.padding.left + final_layout.border.left,
         y: final_layout.padding.top + final_layout.border.top,
     };
-    if !text_input_data.is_multiline
-        && let Some(layout) = text_input_data.editor.try_layout()
-    {
-        let content_box_height = final_layout.content_box_height();
-        let input_height = layout.height() / layout.scale();
-        let y_offset = ((content_box_height - input_height) / 2.0).max(0.0);
-        content_box_offset.y += y_offset;
-    }
 
     let scroll = f64::from(text_input_data.scroll_offset) * doc.viewport.scale_f64();
-    let input_x = f64::from(hit.x - content_box_offset.x) * doc.viewport.scale_f64() + scroll;
-    let input_y = f64::from(hit.y - content_box_offset.y) * doc.viewport.scale_f64();
+    let input_x = f64::from(point.x - content_box_offset.x) * doc.viewport.scale_f64() + scroll;
+    let input_y = if text_input_data.is_multiline {
+        f64::from(point.y - content_box_offset.y) * doc.viewport.scale_f64()
+    } else {
+        0.0
+    };
 
     text_input_data
         .editor
@@ -338,6 +367,7 @@ pub(crate) fn handle_pointermove<F: FnMut(DomEvent)>(
 
     // Check if we've moved enough to be considered a selection drag (2px threshold)
     maybe_start_drag(doc, target, event, page_x, page_y);
+    doc.move_held_pointer(page_x, page_y);
 
     if let DragMode::Panning(state) = &mut doc.drag_mode {
         let time_ms = now_millis();
@@ -371,6 +401,13 @@ pub(crate) fn handle_pointermove<F: FnMut(DomEvent)>(
         return doc.scroll_chain_by(Some(node_id), dx, dy);
     }
 
+    let is_held = buttons != MouseEventButtons::None;
+    let has_field = held_field(doc).is_some();
+    let selects = matches!(doc.drag_mode, DragMode::None | DragMode::Selecting);
+    if is_held && has_field && selects && extend_drag_selection(doc, page_x, page_y) {
+        doc.shell_provider.request_redraw();
+    }
+
     let Some(hit) = doc.hit(page_x, page_y) else {
         return changed;
     };
@@ -390,40 +427,12 @@ pub(crate) fn handle_pointermove<F: FnMut(DomEvent)>(
         return changed;
     }
 
-    let (is_element, is_disabled, is_text_input) = doc.nodes[target]
-        .data
-        .downcast_element()
-        .map_or((false, false, false), |el| {
-            (
-                true,
-                el.is_disabled(),
-                matches!(el.special_data, SpecialElementData::TextInput(_)),
-            )
-        });
-
-    if !is_element {
-        // Handle text selection extension for non-element nodes
-        if buttons != MouseEventButtons::None
-            && doc.drag_mode == DragMode::Selecting
-            && doc.extend_text_selection_to_point(page_x, page_y)
-        {
-            changed = true;
-        }
-        return changed;
-    }
-    if is_disabled {
-        return changed;
-    }
-
-    if is_text_input {
-        if buttons != MouseEventButtons::None && extend_text_input_selection(doc, target, hit) {
-            changed = true;
-        }
-    } else if event.is_mouse()
-        && buttons != MouseEventButtons::None
-        && doc.drag_mode == DragMode::Selecting
-        && doc.extend_text_selection_to_point(page_x, page_y)
-    {
+    let takes_selection = doc.nodes[target].data.downcast_element().is_none_or(|el| {
+        event.is_mouse()
+            && !el.is_disabled()
+            && !matches!(el.special_data, SpecialElementData::TextInput(_))
+    });
+    if is_held && !has_field && takes_selection && extend_drag_selection(doc, page_x, page_y) {
         changed = true;
     }
 
@@ -470,17 +479,21 @@ fn classify_click_target(doc: &BaseDocument, actual_target: NodeId) -> ClickTarg
     }
 }
 
-fn press_scrollbar(doc: &mut BaseDocument, scrollbar: ScrollbarRef) {
-    let Some(node) = doc.get_node(scrollbar.node_id) else {
-        return;
-    };
+pub(super) fn scrollbar_step(doc: &BaseDocument, scrollbar: ScrollbarRef) -> Option<f64> {
+    let node = doc.get_node(scrollbar.node_id)?;
     let page = page_step(node.scrolled_view_length(scrollbar.axis));
-    let amount = match scrollbar.part {
-        ScrollbarPart::Bar | ScrollbarPart::Thumb => return,
-        ScrollbarPart::StartButton | ScrollbarPart::EndBackButton => -SCROLLBAR_ARROW_STEP,
-        ScrollbarPart::EndButton | ScrollbarPart::StartForwardButton => SCROLLBAR_ARROW_STEP,
-        ScrollbarPart::TrackBeforeThumb => -page,
-        ScrollbarPart::TrackAfterThumb => page,
+    match scrollbar.part {
+        ScrollbarPart::Bar | ScrollbarPart::Thumb => None,
+        ScrollbarPart::StartButton | ScrollbarPart::EndBackButton => Some(-SCROLLBAR_ARROW_STEP),
+        ScrollbarPart::EndButton | ScrollbarPart::StartForwardButton => Some(SCROLLBAR_ARROW_STEP),
+        ScrollbarPart::TrackBeforeThumb => Some(-page),
+        ScrollbarPart::TrackAfterThumb => Some(page),
+    }
+}
+
+fn press_scrollbar(doc: &mut BaseDocument, scrollbar: ScrollbarRef) {
+    let Some(amount) = scrollbar_step(doc, scrollbar) else {
+        return;
     };
     let by = match scrollbar.axis {
         AbsoluteAxis::Horizontal => crate::Point { x: amount, y: 0.0 },
@@ -528,6 +541,9 @@ pub(crate) fn handle_pointerdown(
     };
     doc.drag_mode = DragMode::None;
     doc.scroll_animation = ScrollAnimationState::None;
+    if button == MouseEventButton::Main {
+        doc.hold_pointer(page_x, page_y);
+    }
     doc.dismiss_select_popup_outside(page_x, page_y);
 
     let Some(hit) = doc.hit(page_x, page_y) else {
@@ -684,6 +700,7 @@ pub(crate) fn handle_pointerup<F: FnMut(DomEvent)>(
     // Reset Document's drag state to DragMode::None, storing the state
     // locally for use within this function
     let drag_mode = doc.drag_mode.take();
+    doc.scratch.held_pointer = None;
 
     // Don't dispatch click if we were doing a text selection drag or panning
     // the document with a touch

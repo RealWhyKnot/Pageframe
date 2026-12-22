@@ -915,6 +915,7 @@ impl BaseDocument {
     }
 
     pub fn resolve_scroll_animation(&mut self) {
+        self.scroll_under_held_pointer();
         if self.scroll_animation != ScrollAnimationState::None {
             self.resolve_dirty = true;
         }

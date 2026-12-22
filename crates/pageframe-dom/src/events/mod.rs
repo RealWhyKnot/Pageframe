@@ -1,3 +1,4 @@
+mod autoscroll;
 mod caret;
 mod driver;
 #[cfg(feature = "file-input")]
@@ -9,6 +10,7 @@ mod keyboard;
 mod pointer;
 
 use crate::util::Point;
+pub(crate) use autoscroll::HeldPointer;
 use caret::CaretWatch;
 pub use driver::{EventDriver, EventHandler, NoopEventHandler};
 use focus::generate_focus_events;

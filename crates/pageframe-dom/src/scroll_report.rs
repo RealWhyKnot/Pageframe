@@ -66,7 +66,7 @@ impl BaseDocument {
     fn is_still_scrolling(&self, target: ScrollTarget) -> bool {
         let is_dragged = matches!(
             self.drag_mode,
-            DragMode::ScrollbarDrag(_) | DragMode::Panning(_)
+            DragMode::ScrollbarDrag(_) | DragMode::Panning(_) | DragMode::Selecting
         );
         is_dragged
             || match &self.scroll_animation {
