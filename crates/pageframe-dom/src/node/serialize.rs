@@ -13,11 +13,17 @@ enum OutputStyle {
     Pretty,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CurrentColor {
+    Resolve,
+    Keep,
+}
+
 #[derive(Clone, Copy)]
 struct SerializeOpts {
     style: OutputStyle,
-    /// Replace `currentColor` in attribute values with the element's computed `color`
-    resolve_current_color: bool,
+    svg_colors: Option<CurrentColor>,
+    svg_color_property: bool,
     /// Declare the `xlink` prefix on the root element so that the output is well-formed XML
     declare_xlink_ns: bool,
     svg_fonts: bool,
@@ -27,7 +33,8 @@ impl SerializeOpts {
     const fn html(style: OutputStyle) -> Self {
         Self {
             style,
-            resolve_current_color: false,
+            svg_colors: None,
+            svg_color_property: false,
             declare_xlink_ns: false,
             svg_fonts: false,
         }
@@ -127,12 +134,27 @@ impl Node {
     /// Serializes this `<svg>` subtree as a standalone SVG document for usvg, with
     /// `currentColor` resolved against each element's computed `color`.
     #[cfg(feature = "svg")]
-    pub(crate) fn svg_source(&self) -> String {
+    pub(crate) fn svg_source(&self, with_color: bool) -> String {
         let mut output = String::new();
         let opts = SerializeOpts {
             style: OutputStyle::Normal,
-            resolve_current_color: true,
+            svg_colors: Some(CurrentColor::Resolve),
+            svg_color_property: with_color,
             declare_xlink_ns: true,
+            svg_fonts: self.contains_svg_text(),
+        };
+        self.write_outer_html_in_style(&mut output, opts, 0);
+        output
+    }
+
+    #[cfg(feature = "svg")]
+    pub(crate) fn svg_fragment(&self, current_color: CurrentColor) -> String {
+        let mut output = String::new();
+        let opts = SerializeOpts {
+            style: OutputStyle::Normal,
+            svg_colors: Some(current_color),
+            svg_color_property: false,
+            declare_xlink_ns: false,
             svg_fonts: self.contains_svg_text(),
         };
         self.write_outer_html_in_style(&mut output, opts, 0);
@@ -200,7 +222,7 @@ impl Node {
     }
 
     fn resolve_svg_paint(&self, data: &super::ElementData, opts: SerializeOpts) -> Option<String> {
-        (opts.resolve_current_color && data.name.ns == ns!(svg))
+        (opts.svg_colors.is_some() && data.name.ns == ns!(svg))
             .then(|| self.primary_styles())
             .flatten()
             .map(|style| {
@@ -217,7 +239,7 @@ impl Node {
                 svg_paint_css(
                     &style,
                     parent_style.as_ref().map(|style| &***style),
-                    opts.svg_fonts,
+                    opts,
                     |name| is_declared_on_element(&style, &guard, name),
                 )
             })
@@ -235,8 +257,7 @@ impl Node {
         let has_children = !self.children.is_empty();
         let paired = requires_end_tag(&data.name);
         let foreign = data.name.ns != ns!(html);
-        let current_color = opts
-            .resolve_current_color
+        let current_color = (opts.svg_colors == Some(CurrentColor::Resolve))
             .then(|| self.primary_styles())
             .flatten()
             .map(|style| style.clone_color())
@@ -347,12 +368,12 @@ fn is_declared_on_element(
 fn svg_paint_css(
     style: &style::properties::ComputedValues,
     parent_style: Option<&style::properties::ComputedValues>,
-    with_fonts: bool,
+    opts: SerializeOpts,
     is_set_on_element: impl Fn(&str) -> bool,
 ) -> String {
     let mut css = String::new();
-    let parent_values = parent_style.map(|style| svg_paint_values(style, with_fonts));
-    for (index, (name, value)) in svg_paint_values(style, with_fonts).into_iter().enumerate() {
+    let parent_values = parent_style.map(|style| svg_paint_values(style, opts));
+    for (index, (name, value)) in svg_paint_values(style, opts).into_iter().enumerate() {
         let Some(value) = value else {
             continue;
         };
@@ -372,13 +393,17 @@ fn svg_paint_css(
 
 fn svg_paint_values(
     style: &style::properties::ComputedValues,
-    with_fonts: bool,
-) -> [(&'static str, Option<String>); 15] {
+    opts: SerializeOpts,
+) -> [(&'static str, Option<String>); 16] {
     use style::values::computed::url::ComputedUrl;
     use style::values::generics::svg::{SVGPaintFallback, SVGPaintKind};
 
     let current_color = style.clone_color();
+    let with_fonts = opts.svg_fonts;
     let color_css = |color: &style::values::computed::Color| {
+        if opts.svg_colors == Some(CurrentColor::Keep) && color.is_currentcolor() {
+            return "currentColor".to_owned();
+        }
         color
             .resolve_to_absolute(&current_color)
             .into_srgb_legacy()
@@ -415,6 +440,11 @@ fn svg_paint_values(
     let svg = style.get_inherited_svg();
     let font = style.get_font();
     [
+        (
+            "color",
+            opts.svg_color_property
+                .then(|| current_color.into_srgb_legacy().to_css_string()),
+        ),
         (
             "font-family",
             with_fonts.then(|| svg_font_family(&font.font_family)),

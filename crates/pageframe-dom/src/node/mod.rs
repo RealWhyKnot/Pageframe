@@ -17,6 +17,8 @@ mod range_boxes;
 pub(crate) mod resizer;
 pub(crate) mod scrollbar;
 mod serialize;
+#[cfg(feature = "svg")]
+pub(crate) use serialize::CurrentColor;
 mod snap_keep;
 mod stylo_data;
 #[cfg(feature = "svg")]

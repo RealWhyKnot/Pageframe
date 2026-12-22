@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use crate::node::SvgImageData;
+use crate::svg_references::SvgReferences;
 
 const GENERATION_SIZE: usize = 256;
 
@@ -8,6 +9,7 @@ const GENERATION_SIZE: usize = 256;
 pub(crate) struct InlineSvgCache {
     recent: HashMap<String, SvgImageData>,
     older: HashMap<String, SvgImageData>,
+    pub(crate) references: SvgReferences,
 }
 
 impl InlineSvgCache {

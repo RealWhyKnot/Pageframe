@@ -14,7 +14,7 @@ impl BaseDocument {
         self.invalidate_paint_epochs_for_node(root_id);
     }
 
-    fn outermost_svg_root(&self, node_id: NodeId) -> Option<NodeId> {
+    pub(crate) fn outermost_svg_root(&self, node_id: NodeId) -> Option<NodeId> {
         let start = &self.nodes[node_id];
         let mut current = if start.is_element() {
             Some(node_id)

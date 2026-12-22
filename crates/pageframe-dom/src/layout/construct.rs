@@ -542,7 +542,7 @@ fn try_construct_special_element(doc: &mut BaseDocument, container_node_id: Node
 
     #[cfg(feature = "svg")]
     if matches!(tag_name, "svg") {
-        let outer_html = doc.nodes[container_node_id].svg_source();
+        let outer_html = doc.inline_svg_source(container_node_id);
         doc.iter_subtree_mut(container_node_id, |id: NodeId, doc: &mut BaseDocument| {
             doc.nodes[id].remove_damage(CONSTRUCT_BOX | CONSTRUCT_DESCENDENT | CONSTRUCT_FC);
         });

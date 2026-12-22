@@ -189,6 +189,8 @@ impl BaseDocument {
         &mut self,
         root_node_id: NodeId,
     ) -> style::selector_parser::RestyleDamage {
+        #[cfg(feature = "svg")]
+        self.rebuild_svgs_with_changed_lenders();
         let root_damage = self.propagate_damage_flags(root_node_id);
         let doc_node_id = self.root_node().id;
         let doc_own_damage = self.nodes[doc_node_id].damage().unwrap_or(ALL_DAMAGE);

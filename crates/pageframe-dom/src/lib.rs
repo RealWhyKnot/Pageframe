@@ -95,6 +95,8 @@ mod stylo_to_parley;
 mod svg_cache;
 mod svg_clip;
 mod svg_invalidation;
+#[cfg(feature = "svg")]
+mod svg_references;
 mod tooltip;
 mod top_layer;
 pub mod traversal;

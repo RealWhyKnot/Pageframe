@@ -1171,6 +1171,8 @@ impl BaseDocument {
                     .extend_from_slice(&resources);
             }
         }
+        #[cfg(feature = "svg")]
+        self.inline_svgs.references.forget(node_id);
         let removed = self.nodes.remove(node_id);
         if removed.is_some() {
             self.mark_accessibility_dirty();
