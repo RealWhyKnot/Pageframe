@@ -87,7 +87,11 @@ mod imp {
                 }
                 Err((total, error)) => {
                     self.shared.record_network(network_failure(&error));
-                    report_read(pcbread, u32::try_from(total).unwrap_or(cb));
+                    let arrived = u64::try_from(total).unwrap_or(0);
+                    self.with(|source| {
+                        let start = source.position().saturating_sub(arrived);
+                        source.set_position(start);
+                    });
                     STG_E_READFAULT
                 }
             }
