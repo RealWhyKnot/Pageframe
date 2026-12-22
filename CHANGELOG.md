@@ -16,6 +16,9 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **dom:** Draw soft hyphens like Chrome (3449af6)
 - **dom:** Lay out subgrids like Chrome (24e2735)
 - **dom:** Scroll textareas like Chrome (7ba2f96)
+- **dom:** Scroll while holding and selecting (bbf96c1)
+- **dom:** Scroll with the keyboard (0b2b038)
+- Report every scroll like Chrome (9b61354)
 
 ### Changed
 
@@ -41,6 +44,8 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **dom:** Scroll to where boxes are moved (bb4f173)
 - **dom:** Place and scroll floats in text (3eb865e)
 - **dom:** Shorten bars beside resize handles (bcbcacb)
+- **dom:** Leave Alt and Win keys to the system (fdf813e)
+- **dom:** Clear floats at line breaks (3b401ee)
 
 ---
 
