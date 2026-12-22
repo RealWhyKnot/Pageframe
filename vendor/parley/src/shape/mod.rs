@@ -394,8 +394,20 @@ impl<'a, 'b, B: Brush> parley_engine::FontSelector for FontSelector<'a, 'b, B> {
     ) -> Option<FontInstanceRef<'_>> {
         let style_index = cluster.style_index();
         let is_emoji = cluster.is_emoji();
+        let symbol_families = if is_emoji {
+            &[]
+        } else {
+            cluster
+                .chars()
+                .first()
+                .map_or(&[][..], |first| symbol_fallbacks(first.ch))
+        };
 
-        if style_index != self.style_index || is_emoji || self.fonts_id.is_none() {
+        if style_index != self.style_index
+            || is_emoji
+            || !symbol_families.is_empty()
+            || self.fonts_id.is_none()
+        {
             self.style_index = style_index;
             let style = &self.styles[style_index as usize];
 
@@ -406,6 +418,11 @@ impl<'a, 'b, B: Brush> parley_engine::FontSelector for FontSelector<'a, 'b, B> {
                 use core::iter::once;
                 let emoji_family = QueryFamily::Generic(GenericFamily::Emoji);
                 self.query.set_families(fonts.chain(once(emoji_family)));
+                self.fonts_id = None;
+                self.query_yields_font = None;
+            } else if !symbol_families.is_empty() {
+                let symbols = symbol_families.iter().copied().map(QueryFamily::Named);
+                self.query.set_families(fonts.chain(symbols));
                 self.fonts_id = None;
                 self.query_yields_font = None;
             } else if self.fonts_id != Some(fonts_id) {
@@ -510,6 +527,21 @@ impl<'a, 'b, B: Brush> parley_engine::FontSelector for FontSelector<'a, 'b, B> {
             index: font.index,
             synthesis: &font.synthesis,
         })
+    }
+}
+
+fn symbol_fallbacks(ch: char) -> &'static [&'static str] {
+    if !cfg!(target_os = "windows") {
+        return &[];
+    }
+    match u32::from(ch) {
+        0x25B6 | 0x25C0 | 0x2600..=0x27BF | 0x1F000..=0x1FAFF => {
+            &["Times New Roman", "Segoe UI Symbol"]
+        }
+        0x2100..=0x245F | 0x2500..=0x25FF | 0x27C0..=0x2BFF => {
+            &["Times New Roman", "Cambria Math", "Segoe UI Symbol"]
+        }
+        _ => &[],
     }
 }
 
