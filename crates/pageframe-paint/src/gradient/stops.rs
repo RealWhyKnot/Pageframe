@@ -50,29 +50,16 @@ pub(super) fn resolve_color_stops<T>(
     item_resolver: impl Fn(CSSPixelLength, &T) -> Option<f32>,
 ) -> (f32, f32) {
     let mut hint: Option<f32> = None;
+    let offsets = placed_offsets(items, |position| item_resolver(gradient_length, position));
 
-    for (idx, item) in items.iter().enumerate() {
-        let (color, offset) = match item {
-            GenericGradientItem::SimpleColorStop(color) => {
-                let step = 1.0 / (usize_to_f32(items.len()) - 1.0);
-                (
-                    stop_color(&color.resolve_to_absolute(current_color)),
-                    step * usize_to_f32(idx),
-                )
+    for (idx, (item, offset)) in items.iter().zip(offsets).enumerate() {
+        let color = match item {
+            GenericGradientItem::SimpleColorStop(color)
+            | GenericGradientItem::ComplexColorStop { color, .. } => {
+                stop_color(&color.resolve_to_absolute(current_color))
             }
-            GenericGradientItem::ComplexColorStop { color, position } => {
-                let offset = item_resolver(gradient_length, position);
-                if let Some(offset) = offset {
-                    (
-                        stop_color(&color.resolve_to_absolute(current_color)),
-                        offset,
-                    )
-                } else {
-                    continue;
-                }
-            }
-            GenericGradientItem::InterpolationHint(position) => {
-                hint = item_resolver(gradient_length, position);
+            GenericGradientItem::InterpolationHint(_) => {
+                hint = Some(offset);
                 continue;
             }
         };
@@ -88,6 +75,41 @@ pub(super) fn resolve_color_stops<T>(
     }
 
     finalize_stops(gradient, repeating)
+}
+
+fn placed_offsets<T>(items: &[GradientItem<T>], resolve: impl Fn(&T) -> Option<f32>) -> Vec<f32> {
+    let mut placed: Vec<Option<f32>> = items
+        .iter()
+        .map(|item| match item {
+            GenericGradientItem::SimpleColorStop(_) => None,
+            GenericGradientItem::ComplexColorStop { position, .. }
+            | GenericGradientItem::InterpolationHint(position) => resolve(position),
+        })
+        .collect();
+    if let Some(first) = placed.first_mut() {
+        first.get_or_insert(0.0);
+    }
+    if let Some(last) = placed.last_mut() {
+        last.get_or_insert(1.0);
+    }
+    let mut furthest = f32::MIN;
+    for offset in placed.iter_mut().flatten() {
+        furthest = furthest.max(*offset);
+        *offset = furthest;
+    }
+    let mut offsets: Vec<f32> = Vec::with_capacity(placed.len());
+    for (idx, offset) in placed.iter().enumerate() {
+        let from = offsets.last().copied().unwrap_or(0.0);
+        offsets.push(offset.unwrap_or_else(|| {
+            let (ahead, to) = placed[idx..]
+                .iter()
+                .enumerate()
+                .find_map(|(ahead, offset)| offset.map(|offset| (ahead, offset)))
+                .unwrap_or((0, from));
+            from + (to - from) / (usize_to_f32(ahead) + 1.0)
+        }));
+    }
+    offsets
 }
 
 fn push_hinted_stop(gradient: &mut Gradient, color: DynamicColor, offset: f32, hint: f32) {
