@@ -26,6 +26,7 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - Match chrome form controls (a97f6b5)
 - **paint:** Keep gradient stops in order (b27ddd9)
 - **dom:** Share svg definitions (dfd736d)
+- **media:** Stop runaway reads on close (a0fef72)
 
 ---
 
