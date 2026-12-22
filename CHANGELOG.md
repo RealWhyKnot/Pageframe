@@ -15,6 +15,7 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **paint:** Give dark windows a dark canvas (e0fdd76)
 - **dom:** Draw soft hyphens like Chrome (3449af6)
 - **dom:** Lay out subgrids like Chrome (24e2735)
+- **dom:** Scroll textareas like Chrome (7ba2f96)
 
 ### Changed
 
@@ -38,6 +39,8 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **dom:** Keep control overflow inside (946a28f)
 - **dom:** Break lines after painted spans (3530635)
 - **dom:** Scroll to where boxes are moved (bb4f173)
+- **dom:** Place and scroll floats in text (3eb865e)
+- **dom:** Shorten bars beside resize handles (bcbcacb)
 
 ---
 
