@@ -6,6 +6,7 @@
 //! Analysis is performed prior to shaping and is independent of fonts, turning a `&str` into
 //! [`Analysis`].
 
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::ops::Range;
 
@@ -453,6 +454,66 @@ impl CharInfo {
     }
 }
 
+/// The analyzed text without its [inline marks](AnalysisOptions::inline_marks).
+struct UnmarkedText<'a> {
+    text: String,
+    line_break: Vec<(Range<usize>, LineBreakConfig)>,
+    marks: &'a [(Range<usize>, bool)],
+}
+
+impl<'a> UnmarkedText<'a> {
+    fn new(
+        text: &str,
+        line_break: &[(Range<usize>, LineBreakConfig)],
+        marks: &'a [(Range<usize>, bool)],
+    ) -> Self {
+        let mut unmarked = String::with_capacity(text.len());
+        let mut start = 0;
+        for (mark, _) in marks {
+            unmarked.push_str(&text[start..mark.start]);
+            start = mark.end;
+        }
+        unmarked.push_str(&text[start..]);
+
+        let mut removed = 0;
+        let mut next = marks.iter().map(|(mark, _)| mark).peekable();
+        let mut without_marks = |position: usize| {
+            while let Some(mark) = next.next_if(|mark| mark.end <= position) {
+                removed += mark.len();
+            }
+            let inside = next
+                .peek()
+                .map_or(0, |mark| position.saturating_sub(mark.start));
+            position - removed - inside
+        };
+        let line_break = line_break
+            .iter()
+            .map(|(range, config)| {
+                let start = without_marks(range.start);
+                (start..without_marks(range.end), *config)
+            })
+            .filter(|(range, _)| !range.is_empty())
+            .collect();
+        Self {
+            text: unmarked,
+            line_break,
+            marks,
+        }
+    }
+
+    /// Turns sorted character positions in the unmarked text into positions in the full text.
+    fn restore_positions(&self, positions: &mut [usize]) {
+        let mut added = 0;
+        let mut next = self.marks.iter().map(|(mark, _)| mark).peekable();
+        for position in positions {
+            while let Some(mark) = next.next_if(|mark| mark.start <= *position + added) {
+                added += mark.len();
+            }
+            *position += added;
+        }
+    }
+}
+
 pub(crate) fn analyze_text(
     analyzer: &mut Analyzer,
     text: &str,
@@ -610,14 +671,24 @@ pub(crate) fn analyze_text(
         return;
     }
 
+    let unmarked = (!options.inline_marks.is_empty())
+        .then(|| UnmarkedText::new(text, options.line_break, options.inline_marks));
+    let (line_text, line_break) = unmarked
+        .as_ref()
+        .map_or((text, options.line_break), |unmarked| {
+            (unmarked.text.as_str(), unmarked.line_break.as_slice())
+        });
+
     // Line boundaries (word break naming refers to the line boundary determination config).
     //
     // This breaks text into sequences with similar line boundary config (part of style
     // information). If this config is consistent for all text, we use a fast path through this.
-    let mut segments = DenseLineBreaks::new(options.line_break, text.len());
-    // `text` is non-empty (checked above), so there is always at least one segment.
-    let first_segment = segments.next().unwrap();
-    let contiguous_substrings = LineBreakSegmentIter::new(text, segments, first_segment);
+    let mut segments = DenseLineBreaks::new(line_break, line_text.len());
+    let contiguous_substrings = segments
+        .next()
+        .map(|first_segment| LineBreakSegmentIter::new(line_text, segments, first_segment))
+        .into_iter()
+        .flatten();
 
     let mut global_offset = 0;
     let mut line_boundary_positions: Vec<usize> = Vec::new();
@@ -682,6 +753,10 @@ pub(crate) fn analyze_text(
         }
     }
 
+    if let Some(unmarked) = &unmarked {
+        unmarked.restore_positions(&mut line_boundary_positions);
+    }
+
     // Collect boundary byte positions compactly
     let mut wb_iter = data_sources.word_segmenter().segment_str(text).peekable();
     let mut gb_iter = data_sources
@@ -713,16 +788,16 @@ pub(crate) fn analyze_text(
         })
         .map(|(range, config)| (range, config.line_break == LineBreak::Loose))
         .peekable();
-    let mut no_hyphens_iter = options
-        .line_break
-        .iter()
-        .filter(|(_, config)| config.hyphens == Hyphens::None)
-        .map(|(range, _)| range)
-        .peekable();
     // Whether the preceding character is a soft hyphen that lines cannot break at.
     let mut prev_is_ignored_hyphen = false;
+    let mut marks_iter = options.inline_marks.iter().peekable();
+    // The first of the start edges directly before the current character.
+    let mut start_mark = None;
+    // Soft wrap opportunities to move from a character to the start edges before it.
+    let mut moved_opportunities: Vec<(usize, usize)> = Vec::new();
     let mut prev_class = None;
-    let boundary_iter = text.char_indices().map(|(byte_pos, ch)| {
+    let chars = text.char_indices().enumerate();
+    let boundary_iter = chars.map(|(char_idx, (byte_pos, ch))| {
         // advance any stale word boundary positions
         while let Some(&w) = wb_iter.peek() {
             if w < byte_pos {
@@ -782,6 +857,16 @@ pub(crate) fn analyze_text(
         } else {
             false
         };
+
+        if let Some((range, is_start)) = marks_iter.peek()
+            && range.start <= byte_pos
+        {
+            if byte_pos + ch.len_utf8() >= range.end {
+                _ = marks_iter.next();
+            }
+            start_mark = is_start.then(|| start_mark.unwrap_or(char_idx));
+            return (false, is_word, is_grapheme_start, ch, properties, false);
+        }
 
         // CSS Text 4 § 4.3.1 `break-spaces`: a soft wrap opportunity exists after each preserved
         // space or tab (but never directly before a mandatory break, UAX #14 LB6).
@@ -843,17 +928,12 @@ pub(crate) fn analyze_text(
             prev_class = Some(class);
         }
 
-        while no_hyphens_iter
-            .peek()
-            .is_some_and(|range| range.end <= byte_pos)
-        {
-            _ = no_hyphens_iter.next();
-        }
         let is_ignored_hyphen = ch == '\u{00ad}'
-            && no_hyphens_iter
-                .peek()
-                .is_some_and(|range| range.contains(&byte_pos));
-        let after_ignored_hyphen = core::mem::replace(&mut prev_is_ignored_hyphen, is_ignored_hyphen);
+            && options.line_break.iter().any(|(range, config)| {
+                config.hyphens == Hyphens::None && range.contains(&byte_pos)
+            });
+        let after_ignored_hyphen =
+            core::mem::replace(&mut prev_is_ignored_hyphen, is_ignored_hyphen);
 
         let is_mandatory_linebreak = properties.is_mandatory_linebreak();
 
@@ -893,6 +973,11 @@ pub(crate) fn analyze_text(
         prev_char = Some(ch);
         prev_is_mandatory_linebreak = is_mandatory_linebreak;
 
+        if let Some(mark) = start_mark.take()
+            && is_soft_wrap_opportunity
+        {
+            moved_opportunities.push((char_idx, mark));
+        }
         (
             is_soft_wrap_opportunity,
             is_word,
@@ -906,14 +991,8 @@ pub(crate) fn analyze_text(
     let mut needs_bidi_resolution = false;
 
     analysis.info.reserve(text.len());
-    for (
-        is_soft_wrap_opportunity,
-        is_word,
-        is_grapheme_start,
-        ch,
-        properties,
-        is_soft_hyphen,
-    ) in boundary_iter
+    for (is_soft_wrap_opportunity, is_word, is_grapheme_start, ch, properties, is_soft_hyphen) in
+        boundary_iter
     {
         let script = properties.script();
         let grapheme_cluster_break = properties.grapheme_cluster_break();
@@ -955,6 +1034,11 @@ pub(crate) fn analyze_text(
             properties.is_emoji_modifier_base(),
             is_soft_hyphen,
         ));
+    }
+
+    for (from, to) in moved_opportunities {
+        analysis.info[from].flags &= !CharInfo::SOFT_WRAP_OPPORTUNITY_MASK;
+        analysis.info[to].flags |= CharInfo::SOFT_WRAP_OPPORTUNITY_MASK;
     }
 
     if needs_bidi_resolution || options.base_direction == BaseDirection::Rtl {

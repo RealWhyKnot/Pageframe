@@ -78,6 +78,14 @@ impl LineLayout {
     }
 }
 
+#[derive(Clone, Copy)]
+struct PendingHyphen {
+    glyph: u32,
+    advance: f32,
+    /// The end of the soft hyphen's shaped clusters.
+    cluster_end: u32,
+}
+
 #[derive(Clone, Default)]
 struct LineState {
     x: f32,
@@ -103,8 +111,9 @@ struct LineState {
     /// the line's hanging whitespace.
     num_word_separators: u32,
 
-    /// The glyph and advance of the hyphen drawn if the line breaks here, right after a soft hyphen.
-    hyphen: Option<(u32, f32)>,
+    /// The hyphen drawn if the line breaks here. Set after a soft hyphen and any inline end edges
+    /// that follow it.
+    hyphen: Option<PendingHyphen>,
 }
 
 impl LineState {
@@ -765,11 +774,21 @@ impl BreakerState {
         self.cluster_idx = atom.shaped_clusters_range().end;
         self.line.x = next_x;
         self.line.num_word_separators += u32::from(is_word_separator);
-        self.line.hyphen = data.runs[self.run_idx].hyphen.filter(|_| {
-            atom.characters()
-                .last()
-                .is_some_and(|character| character.flags.is_soft_hyphen())
-        });
+        let run = &data.runs[self.run_idx];
+        if (run.hyphen.is_some() || self.line.hyphen.is_some()) && !run.is_end_edge() {
+            self.line.hyphen = run
+                .hyphen
+                .filter(|_| {
+                    atom.characters()
+                        .last()
+                        .is_some_and(|character| character.flags.is_soft_hyphen())
+                })
+                .map(|(glyph, advance)| PendingHyphen {
+                    glyph,
+                    advance,
+                    cluster_end: self.line.clusters.end,
+                });
+        }
         self.line.box_metrics.add_text(
             self.item_idx,
             self.run_idx,
@@ -1333,6 +1352,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                     let spacing = EffectiveSpacing::new(run.data.spacing, Justification::NONE);
 
                     let line_height = run.data.line_height;
+                    let is_end_edge = run.data.is_end_edge();
 
                     // Iterate over the remaining atoms in the Run
                     for atom in slice.atoms_from(self.state.cluster_idx) {
@@ -1352,7 +1372,9 @@ impl<'a, B: Brush> BreakLines<'a, B> {
 
                         // Lag text_wrap_mode style by one atom
                         let text_wrap_mode = self.state.line.text_wrap_mode;
-                        self.state.line.text_wrap_mode = style.text_wrap_mode;
+                        if !is_end_edge {
+                            self.state.line.text_wrap_mode = style.text_wrap_mode;
+                        }
 
                         // Take mandatory line breaks before checking for line wrapping.
                         if is_newline {
@@ -1373,15 +1395,18 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                                 max_advance,
                                 line_indent,
                             );
-                        } else if is_soft_wrap_opportunity && text_wrap_mode == TextWrapMode::Wrap {
+                        } else if is_soft_wrap_opportunity
+                            && (text_wrap_mode == TextWrapMode::Wrap
+                                || self.layout.data.wraps_after_closing(
+                                    self.state.item_idx,
+                                    atom.shaped_clusters_range().start,
+                                ))
+                        {
                             // We don't record boundaries when the advance is 0. As we do not want overflowing content to cause extra consecutive
                             // line breaks. We should accept the overflowing fragment in that scenario.
-                            let hyphen_fits = self
-                                .state
-                                .line
-                                .hyphen
-                                .is_none_or(|(_, advance)| self.state.line.x + advance <= fit_advance)
-                                || self.state.prev_boundary.is_none();
+                            let hyphen_fits = self.state.line.hyphen.is_none_or(|hyphen| {
+                                self.state.line.x + hyphen.advance <= fit_advance
+                            }) || self.state.prev_boundary.is_none();
                             if self.state.line.x != 0.0 && hyphen_fits {
                                 self.state.mark_line_break_opportunity();
                                 // break_opportunity = true;
@@ -1957,7 +1982,7 @@ fn commit_line<B: Brush>(
     let hyphen = state
         .hyphen
         .filter(|_| break_reason == BreakReason::Regular);
-    let advance = state.x - removed_advance + hyphen.map_or(0.0, |(_, advance)| advance);
+    let advance = state.x - removed_advance + hyphen.map_or(0.0, |hyphen| hyphen.advance);
 
     // Compute first and last run index
     let is_text_run = |item: &LayoutItem| item.kind == LayoutItemKind::TextRun;
@@ -2097,16 +2122,16 @@ fn commit_line<B: Brush>(
         needs_reorder,
     );
 
-    let hyphen = hyphen.and_then(|(glyph, advance)| {
+    let hyphen = hyphen.and_then(|hyphen| {
         let item = lines.line_items[start_item_idx..end_item_idx]
             .iter()
             .position(|item| {
                 item.kind == LayoutItemKind::TextRun
-                    && item.shaped_cluster_range.end == state.clusters.end
+                    && item.shaped_cluster_range.end == hyphen.cluster_end
             })?;
         Some(LineHyphen {
-            glyph,
-            advance,
+            glyph: hyphen.glyph,
+            advance: hyphen.advance,
             item: item as u32,
         })
     });

@@ -254,16 +254,17 @@ impl ShapedCluster {
 /// Soft hyphens, zero-width spaces and bidi controls.
 #[inline(always)]
 fn is_unspaced(character: char) -> bool {
-    matches!(
-        character,
-        '\u{00ad}'
-            | '\u{061c}'
-            | '\u{200b}'
-            | '\u{200e}'
-            | '\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2066}'..='\u{2069}'
-    )
+    character >= '\u{00ad}'
+        && matches!(
+            character,
+            '\u{00ad}'
+                | '\u{061c}'
+                | '\u{200b}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+        )
 }
 
 /// Properties of a [`Character`].
@@ -385,7 +386,8 @@ mod tests {
             for (is_word_boundary, is_soft_wrap_opportunity) in
                 [(false, false), (true, false), (false, true), (true, true)]
             {
-                let flags = CharacterFlags::new(ch, is_word_boundary, is_soft_wrap_opportunity, false);
+                let flags =
+                    CharacterFlags::new(ch, is_word_boundary, is_soft_wrap_opportunity, false);
                 assert_eq!(flags.len_utf8(), len, "{ch:?}");
                 assert_eq!(flags.is_emoji(), emoji, "{ch:?}");
                 assert_eq!(flags.is_word_boundary(), is_word_boundary, "{ch:?}");

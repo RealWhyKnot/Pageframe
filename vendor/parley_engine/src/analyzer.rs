@@ -105,6 +105,15 @@ pub struct AnalysisOptions<'a> {
     /// Their resolved levels are in [`Analysis::object_bidi_levels`](crate::Analysis).
     pub objects: &'a [usize],
 
+    /// Characters that stand for the start or end edge of an inline box, and whether each one is a
+    /// start edge.
+    ///
+    /// They take no part in finding soft wrap opportunities. An opportunity between the characters
+    /// around them falls after the end edges and before the start edges.
+    ///
+    /// Must be sorted and non-overlapping, and start and end on character boundaries of the text.
+    pub inline_marks: &'a [(Range<usize>, bool)],
+
     /// The callback which will be called as a first provider of line breaking decisions.
     ///
     /// See [`LineBreakOverrideFn`] for more details.
@@ -118,6 +127,7 @@ impl core::fmt::Debug for AnalysisOptions<'_> {
             .field("line_break", &self.line_break)
             .field("break_spaces", &self.break_spaces)
             .field("objects", &self.objects)
+            .field("inline_marks", &self.inline_marks)
             .finish_non_exhaustive()
     }
 }

@@ -548,11 +548,10 @@ impl ShapedText {
         let font_ref = skrifa::FontRef::from_index(font.data.as_ref(), font.index).ok()?;
         let charmap = font_ref.charmap();
         let glyph = charmap.map('\u{2010}').or_else(|| charmap.map('-'))?;
-        let coords: Vec<_> = self.normalized_coords()
-            [run.normalized_coords_range.clone()]
-        .iter()
-        .map(|coord| skrifa::raw::types::F2Dot14::from_bits(coord.to_bits()))
-        .collect();
+        let coords: Vec<_> = self.normalized_coords()[run.normalized_coords_range.clone()]
+            .iter()
+            .map(|coord| skrifa::raw::types::F2Dot14::from_bits(coord.to_bits()))
+            .collect();
         let advance = font_ref
             .glyph_metrics(
                 skrifa::instance::Size::new(run.font_size),

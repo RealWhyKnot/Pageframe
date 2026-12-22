@@ -51,6 +51,14 @@ pub(crate) struct RunData {
     pub(crate) inline_edge: Option<crate::InlineEdge>,
 }
 
+impl RunData {
+    /// Whether this run stands for the end edge of an inline box.
+    #[inline(always)]
+    pub(crate) fn is_end_edge(&self) -> bool {
+        matches!(self.inline_edge, Some(edge) if !edge.is_start)
+    }
+}
+
 pub(crate) fn tab_advance(tab_size: crate::TabSize, run: &RunData, position: f32) -> f32 {
     let space = run.tab_space;
     let stop = tab_size.stop(space, run.spacing.letter + run.spacing.word);
@@ -457,6 +465,61 @@ impl<B: Brush> LayoutData<B> {
         self.zwsp_position(character.text_byte_range().start) == Some(ZwspPosition::Author)
     }
 
+    /// Whether a line can wrap before shaped cluster `cluster` of item `item_idx` although the
+    /// character before it is in a span that does not wrap: closing that span brings back the
+    /// wrapping of the span around both. Like Chrome, this does not apply after a space.
+    #[cold]
+    pub(crate) fn wraps_after_closing(&self, item_idx: usize, cluster: u32) -> bool {
+        let clusters = self.shaped_text.shaped_clusters();
+        let next_style = clusters[cluster as usize].style_index;
+        let mut start = self.shaped_text.runs()[self.items[item_idx].index]
+            .shaped_clusters_range
+            .start;
+        let mut item_idx = item_idx;
+        let mut end = cluster;
+        let last = loop {
+            if end > start {
+                break &clusters[end as usize - 1];
+            }
+            let Some(previous) = item_idx.checked_sub(1) else {
+                return false;
+            };
+            item_idx = previous;
+            let item = &self.items[item_idx];
+            match item.kind {
+                LayoutItemKind::InlineBox => {
+                    if self.inline_boxes()[item.index].inline_box.kind == InlineBoxKind::InFlow {
+                        return false;
+                    }
+                }
+                LayoutItemKind::TextRun => {
+                    let is_end_edge = self.runs[item.index].is_end_edge();
+                    let run = &self.shaped_text.runs()[item.index].shaped_clusters_range;
+                    start = run.start;
+                    end = if is_end_edge { run.start } else { run.end };
+                }
+            }
+        };
+        if matches!(last.whitespace(), Whitespace::Space | Whitespace::Tab) {
+            return false;
+        }
+        let mut before = last.style_index;
+        while before != 0 && before != next_style {
+            before = self.styles[usize::from(before)].parent;
+            let mut after = next_style;
+            loop {
+                if after == before {
+                    return self.styles[usize::from(before)].text_wrap_mode == TextWrapMode::Wrap;
+                }
+                if after == 0 {
+                    break;
+                }
+                after = self.styles[usize::from(after)].parent;
+            }
+        }
+        false
+    }
+
     pub(crate) fn soft_wrap_before(&self, offset: usize, original: bool) -> bool {
         match self.zwsp_position(offset) {
             Some(ZwspPosition::AllowBreak) => true,
@@ -823,6 +886,7 @@ impl ContentWidthsMeasurer {
         self.item_ends = layout_data.shaped_text.text_item_ends().collect();
         let mut items = layout_data.items.iter();
         while let Some(item) = items.next() {
+            let item_idx = layout_data.items.len() - items.len() - 1;
             match item.kind {
                 LayoutItemKind::TextRun => {
                     let slice = layout_data.shaped_text.run_slice(item.index as u32);
@@ -846,13 +910,21 @@ impl ContentWidthsMeasurer {
                     if run.spacing.is_zero() {
                         self.measure_text_run::<B, false>(
                             layout_data,
+                            item_idx,
                             slice,
                             run,
                             can_hang,
                             is_rtl,
                         );
                     } else {
-                        self.measure_text_run::<B, true>(layout_data, slice, run, can_hang, is_rtl);
+                        self.measure_text_run::<B, true>(
+                            layout_data,
+                            item_idx,
+                            slice,
+                            run,
+                            can_hang,
+                            is_rtl,
+                        );
                     }
                 }
                 LayoutItemKind::InlineBox => {
@@ -921,6 +993,7 @@ impl ContentWidthsMeasurer {
     fn measure_text_run<B: Brush, const SPACED: bool>(
         &mut self,
         layout_data: &LayoutData<B>,
+        item_idx: usize,
         slice: ShapedSlice<'_>,
         run: &RunData,
         can_hang: bool,
@@ -928,6 +1001,7 @@ impl ContentWidthsMeasurer {
     ) {
         let clusters = slice.shaped_clusters();
         let styles = &layout_data.styles;
+        let is_end_edge = run.is_end_edge();
         // The cluster index at which nothing has been placed on the current line yet, if any.
         let mut empty_at = if self.line_has_content { usize::MAX } else { 0 };
 
@@ -941,13 +1015,24 @@ impl ContentWidthsMeasurer {
             if is_atom_start {
                 skip_atom = false;
                 let prev_text_wrap_mode = self.text_wrap_mode;
-                self.text_wrap_mode = style.text_wrap_mode;
-                if prev_text_wrap_mode == TextWrapMode::Wrap
-                    && (layout_data.soft_wrap_before(
-                        slice.text_byte_at(cluster.chars_range().start),
-                        cluster.is_soft_wrap_opportunity_before(),
-                    ) || style.overflow_wrap == OverflowWrap::Anywhere)
-                {
+                if !is_end_edge {
+                    self.text_wrap_mode = style.text_wrap_mode;
+                }
+                let can_wrap = prev_text_wrap_mode == TextWrapMode::Wrap;
+                let is_opportunity = layout_data.soft_wrap_before(
+                    slice.text_byte_at(cluster.chars_range().start),
+                    cluster.is_soft_wrap_opportunity_before(),
+                );
+                let breaks = if can_wrap {
+                    is_opportunity || style.overflow_wrap == OverflowWrap::Anywhere
+                } else {
+                    is_opportunity
+                        && layout_data.wraps_after_closing(
+                            item_idx,
+                            slice.shaped_clusters_range().start + i as u32,
+                        )
+                };
+                if breaks {
                     self.soft_break(i != empty_at);
                 }
                 // `Whitespace::Newline` are forced breaks. Note newlines have no advance.
@@ -971,17 +1056,19 @@ impl ContentWidthsMeasurer {
                 continue;
             }
 
-            self.hyphen_advance = match run.hyphen {
-                Some((_, advance))
-                    if slice
-                        .characters_in(cluster.chars_range())
-                        .iter()
-                        .any(|character| character.flags.is_soft_hyphen()) =>
-                {
-                    advance
-                }
-                _ => 0.0,
-            };
+            if !is_end_edge {
+                self.hyphen_advance = match run.hyphen {
+                    Some((_, advance))
+                        if slice
+                            .characters_in(cluster.chars_range())
+                            .iter()
+                            .any(|character| character.flags.is_soft_hyphen()) =>
+                    {
+                        advance
+                    }
+                    _ => 0.0,
+                };
+            }
             let global = self.cluster_base.saturating_add(i);
             let remainder = self.item_remainder_at(global);
             let mut advance = cluster.advance - self.line_growth_at(global);

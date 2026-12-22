@@ -25,6 +25,7 @@ pub(crate) fn analyze_text<B: Brush>(
     // space of a sequence spanning a style boundary.
     lcx.line_break.clear();
     lcx.break_spaces.clear();
+    lcx.inline_marks.clear();
     for style_run in lcx.style_runs.iter() {
         let style = &lcx.style_table[style_run.style_index as usize];
         let line_break = LineBreakConfig {
@@ -42,6 +43,10 @@ pub(crate) fn analyze_text<B: Brush>(
                 }
                 _ => lcx.line_break.push((style_run.range.clone(), line_break)),
             }
+        }
+        if let Some(edge) = style.inline_edge {
+            lcx.inline_marks
+                .push((style_run.range.clone(), edge.is_start));
         }
         if style.white_space_collapse == WhiteSpaceCollapse::BreakSpaces {
             match lcx.break_spaces.last_mut() {
@@ -63,6 +68,7 @@ pub(crate) fn analyze_text<B: Brush>(
         line_break: &lcx.line_break,
         break_spaces: &lcx.break_spaces,
         objects: &lcx.objects,
+        inline_marks: &lcx.inline_marks,
         line_break_override,
     };
     lcx.analyzer.analyze(text, &options, &mut lcx.analysis);
