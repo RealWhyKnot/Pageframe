@@ -259,6 +259,11 @@ impl ElementCx<'_, '_> {
         ])
     }
 
+    pub(super) fn node_scroll(&self) -> Vec2 {
+        let scroll = self.node.scroll_offset();
+        Vec2::new(scroll.x, scroll.y) * self.scale
+    }
+
     pub(super) fn draw_text_input_text(&self, scene: &mut impl PaintScene, pos: Point) {
         let Some(input_data) = self.text_input else {
             return;
@@ -270,14 +275,8 @@ impl ElementCx<'_, '_> {
             y: pos.y + f64::from(subpixel_offset.y) + y_offset,
         };
 
-        let scroll_offset = f64::from(input_data.scroll_offset) * self.scale;
-        let (scroll_x, scroll_y) = if input_data.is_multiline {
-            (0.0, scroll_offset)
-        } else {
-            (scroll_offset, 0.0)
-        };
-
-        let origin = Vec2::new(pos.x * self.scale - scroll_x, pos.y * self.scale - scroll_y);
+        let scroll = f64::from(input_data.scroll_offset) * self.scale;
+        let origin = Vec2::new(pos.x * self.scale - scroll, pos.y * self.scale);
         let transform = self.transform * Affine::translate(origin);
 
         self.draw_text_input_placeholder(scene, input_data, transform);
@@ -336,11 +335,9 @@ impl ElementCx<'_, '_> {
         transform: Affine,
         origin: Vec2,
     ) {
-        if let Some(cursor) = input_data.editor.cursor_geometry(0.0)
-            && let Some(layout) = input_data.editor.try_layout()
-        {
-            let centred = !input_data.is_multiline && input_data.editor.raw_text().is_empty();
-            let caret = text_field::caret_rect(layout, &cursor, self.scale, origin, centred);
+        if let Some(cursor) = input_data.editor.cursor_geometry(0.0) {
+            let span = input_data.caret_line_span(&cursor);
+            let caret = text_field::caret_rect(cursor.x0, span, self.scale, origin);
             let color = self.style.get_inherited_text().color;
             let caret_color = match &self.style.get_inherited_ui().caret_color.0 {
                 ColorOrAuto::Auto => color,

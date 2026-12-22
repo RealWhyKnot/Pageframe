@@ -117,6 +117,11 @@ use crate::{
 };
 
 impl BaseDocument {
+    pub(crate) fn is_laid_out(&self) -> bool {
+        self.try_root_element()
+            .is_some_and(|root| self.is_clean_for_resolve(root.id))
+    }
+
     fn is_clean_for_resolve(&self, root_node_id: NodeId) -> bool {
         if !self.has_resolved_once
             || !self.incremental_layout
@@ -346,13 +351,13 @@ impl BaseDocument {
             self.resolve_layout();
             timer.record_time("layout");
             self.resolve_container_queries(root_node_id, current_time_for_animations);
-            self.clamp_layout_scroll();
             timer.record_time("container");
             self.nodes.bump_geometry_generation();
         } else {
             timer.record_time("layout");
             timer.record_time("container");
         }
+        self.settle_scroll(needs_layout);
         self.refresh_top_layer();
 
         self.resolve_transforms(root_node_id);

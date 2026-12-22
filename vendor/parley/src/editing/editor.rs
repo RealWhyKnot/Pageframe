@@ -970,8 +970,8 @@ where
 
     /// Set the width of the layout.
     pub fn set_width(&mut self, width: Option<f32>) {
+        self.layout_dirty |= self.width != width;
         self.width = width;
-        self.layout_dirty = true;
     }
 
     /// Set the alignment of the layout.

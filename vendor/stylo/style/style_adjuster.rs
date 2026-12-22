@@ -23,6 +23,7 @@ use crate::values::computed::position::{
     PositionTryFallbacksTryTactic, PositionTryFallbacksTryTacticKeyword, TryTacticAdjustment,
 };
 use crate::values::specified::align::AlignFlags;
+use crate::values::specified::box_::Overflow;
 
 /// A struct that implements all the adjustment methods.
 ///
@@ -433,12 +434,41 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
         }
     }
 
+    fn adjust_for_scrolling_textarea<E>(&mut self, element: Option<E>)
+    where
+        E: TElement,
+    {
+        let is_textarea = self.style.pseudo.is_none()
+            && element.is_some_and(|element| {
+                element.is_html_element() && element.local_name() == &*atom!("textarea")
+            });
+        if !is_textarea {
+            return;
+        }
+        let scrolls = |overflow| {
+            if overflow == Overflow::Visible {
+                Overflow::Auto
+            } else {
+                overflow
+            }
+        };
+        let overflow_x = scrolls(*self.style.get_box().get_overflow_x());
+        let overflow_y = scrolls(*self.style.get_box().get_overflow_y());
+        let box_style = self.style.mutate_box();
+        box_style.set_overflow_x(overflow_x);
+        box_style.set_overflow_y(overflow_y);
+    }
+
     /// CSS overflow-x and overflow-y require some fixup as well in some cases.
     /// https://drafts.csswg.org/css-overflow-3/#overflow-properties
     /// "Computed value: as specified, except with `visible`/`clip` computing to
     /// `auto`/`hidden` (respectively) if one of `overflow-x` or `overflow-y` is
     /// neither `visible` nor `clip`."
-    fn adjust_for_overflow(&mut self) {
+    fn adjust_for_overflow<E>(&mut self, element: Option<E>)
+    where
+        E: TElement,
+    {
+        self.adjust_for_scrolling_textarea(element);
         let overflow_x = *self.style.get_box().get_overflow_x();
         let overflow_y = *self.style.get_box().get_overflow_y();
         if overflow_x == overflow_y {
@@ -1081,7 +1111,7 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
         self.blockify_if_necessary(layout_parent_style, element);
         self.adjust_for_webkit_line_clamp();
         self.adjust_for_position();
-        self.adjust_for_overflow();
+        self.adjust_for_overflow(element);
         #[cfg(feature = "gecko")]
         {
             self.adjust_for_contain();

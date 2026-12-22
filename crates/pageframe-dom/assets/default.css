@@ -156,6 +156,18 @@ button {
 
 textarea {
     font-family: monospace;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+}
+
+textarea[wrap="off" i] {
+    white-space: pre;
+    overflow-wrap: normal;
+}
+
+input,
+textarea {
+    text-align: start;
 }
 
 input:is([type="date" i], [type="datetime-local" i], [type="month" i], [type="time" i], [type="week" i]) {

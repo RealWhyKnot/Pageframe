@@ -3208,6 +3208,20 @@ impl Node {
             .max(0.0)
     }
 
+    pub(crate) fn gutter_before_content(&self) -> f32 {
+        let gutter = self.final_layout().scrollbar_size.width;
+        let Some(style) = self.primary_styles() else {
+            return 0.0;
+        };
+        if stylo_taffy::gutter::both_edges(&style) {
+            gutter / 2.0
+        } else if self.resizer_on_left() {
+            gutter
+        } else {
+            0.0
+        }
+    }
+
     /// CSSOM View's `clientHeight`: the height of the padding box (border box minus
     /// borders and scrollbar)
     pub fn client_height(&self) -> f32 {

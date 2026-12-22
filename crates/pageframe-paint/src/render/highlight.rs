@@ -69,7 +69,7 @@ impl ElementCx<'_, '_> {
             return;
         };
         let mut outside = path.reverse_subpaths();
-        outside.extend((self.frame.content_box - origin).path_elements(0.1));
+        outside.extend((self.frame.content_box + self.node_scroll() - origin).path_elements(0.1));
         for (clip, color) in [(&outside, None), (&path, Some(foreground))] {
             self.context.layer_manager.maybe_with_layer(
                 scene,

@@ -40,7 +40,7 @@ impl PageframeDomPainter<'_, '_> {
         let should_clip = self.should_clip_node(node, &styles);
         let pushed = if !should_clip {
             false
-        } else if cx.text_input.is_some() {
+        } else if cx.text_input.is_some_and(|input| !input.is_multiline) {
             self.layer_manager.maybe_push_layer(
                 scene,
                 true,

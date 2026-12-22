@@ -279,7 +279,7 @@ impl PageframeDomPainter<'_, '_> {
     ) -> (ClipMode, Rect) {
         let clip_mode = if !should_clip {
             ClipMode::None
-        } else if cx.text_input.is_some() {
+        } else if cx.text_input.is_some_and(|input| !input.is_multiline) {
             ClipMode::TextInput
         } else {
             ClipMode::PaddingBox

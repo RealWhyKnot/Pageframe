@@ -723,6 +723,7 @@ impl DocumentMutator<'_> {
             }
             if is_form_control && node_is_in_document {
                 self.doc.invalidate_paint_epochs_for_node(node_id);
+                self.doc.relayout_text_field(node_id);
             }
             self.label_button_input(node_id);
             return;
@@ -972,6 +973,7 @@ impl DocumentMutator<'_> {
         }
         if is_form_value && node_is_in_document {
             self.doc.invalidate_paint_epochs_for_node(node_id);
+            self.doc.relayout_text_field(node_id);
         }
 
         self.apply_clear_attribute_side_effects(node_id, attr, node_is_in_document);

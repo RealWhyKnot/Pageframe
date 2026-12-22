@@ -208,6 +208,16 @@ pub fn taffy_width(style: &ComputedValues, shown: ShownScrollbars) -> f32 {
 }
 
 #[must_use]
+pub fn bar_beyond_gutter(style: &ComputedValues, shown: ShownScrollbars) -> f32 {
+    let bar = if matches!(style.clone_overflow_y(), Overflow::Hidden | Overflow::Clip) {
+        0.0
+    } else {
+        block_thickness(style, shown)
+    };
+    bar - total(style, shown)
+}
+
+#[must_use]
 pub fn total(style: &ComputedValues, shown: ShownScrollbars) -> f32 {
     let gutter = width(style, shown);
     if both_edges(style) {

@@ -65,6 +65,7 @@ pub(crate) mod table;
 mod table_parts;
 mod table_strays;
 pub(crate) mod text_transform;
+mod textarea;
 pub(crate) mod transformed_overflow;
 pub(crate) mod viewport_bars;
 pub(crate) mod whole_shift;
@@ -161,7 +162,6 @@ pub(crate) struct LayoutPassState<'doc> {
     unkept_row_items: Vec<crate::NodeId>,
 }
 
-const SCROLLBAR_WIDTH: f32 = 15.0;
 const NATIVE_TOGGLE_SIDE: f32 = 13.0;
 const COLOR_SWATCH_INSET: f32 = 4.0;
 const SLIDER_SIZE: taffy::Size<f32> = taffy::Size {
@@ -538,13 +538,13 @@ impl LayoutPassState<'_> {
         if *tag == *"textarea" {
             let form_control = self.form_control_metrics(dom_id);
             let (font_size, line_height) = resolved_font_metrics(&self.nodes[dom_id]);
-            return keeps_overflow_inside(self.layout_textarea(
+            return self.layout_textarea(
                 node_id,
                 inputs,
                 form_control.as_ref(),
                 font_size,
                 line_height,
-            ));
+            );
         }
         if matches!(tag.as_ref(), "progress" | "meter") {
             let mut output = compute_leaf_layout(
@@ -603,56 +603,6 @@ impl LayoutPassState<'_> {
         self.layout_container_element(node_id, inputs, block_ctx, legend_pass)
     }
 
-    fn layout_textarea(
-        &mut self,
-        node_id: NodeId,
-        inputs: taffy::tree::LayoutInput,
-        form_control: Option<&FormControlSizing>,
-        font_size: Option<f32>,
-        resolved_line_height: Option<f32>,
-    ) -> taffy::tree::LayoutOutput {
-        let node = &self.nodes[dom_node_id(node_id)];
-        let Some(element_data) = node.element_data() else {
-            return taffy::LayoutOutput::HIDDEN;
-        };
-        let rows = positive_integer_attr(element_data, local_name!("rows"), 2);
-        let cols = positive_integer_attr(element_data, local_name!("cols"), 20);
-        let (text_width, line_height) = match form_control {
-            Some(control) => (control.text_width(cols, 0.0), control.line_height),
-            None => (
-                font_size.unwrap_or(16.0) * 0.6 * cols,
-                resolved_line_height.unwrap_or(16.0),
-            ),
-        };
-
-        let style = node.layout_style();
-        let mut output = compute_leaf_layout(
-            inputs,
-            &style,
-            resolve_calc_value,
-            |_known_size, _available_space| taffy::Size {
-                width: text_width + SCROLLBAR_WIDTH,
-                height: line_height * rows,
-            },
-        );
-        if let Some(control) = form_control {
-            let basis = inputs.parent_size.width;
-            let first_line = style
-                .border()
-                .top
-                .resolve_or_zero(basis, resolve_calc_value)
-                + style
-                    .padding()
-                    .top
-                    .resolve_or_zero(basis, resolve_calc_value)
-                + control.baseline;
-            output.baselines.first = Some(first_line);
-            output.baselines.last = Some(first_line);
-        }
-        drop(style);
-        self.layout_editor(node_id, inputs, output)
-    }
-
     fn layout_toggle_with_pseudos(
         &mut self,
         node_id: NodeId,
@@ -700,25 +650,13 @@ impl LayoutPassState<'_> {
                         .resolve_or_zero(inputs.parent_size.width, resolve_calc_value)
             };
             let content_width = (output.size.width - pb.horizontal_axis_sum()).max(0.0);
-            let doc = &mut *self.doc;
-            let scale = doc.viewport.scale();
-            let node = &mut doc.nodes[dom_node_id(node_id)];
-            if let Some(input) = node
+            self.layout_text_field(node_id, content_width, false);
+            if let Some(input) = self.nodes[dom_node_id(node_id)]
                 .data
                 .downcast_element_mut()
                 .and_then(|el| el.text_input_data_mut())
             {
-                input.set_width(Some(content_width * scale));
-                input.refresh_layout(
-                    &mut doc
-                        .font_ctx
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner),
-                    &mut doc.layout_ctx,
-                );
-                if !input.is_multiline {
-                    input.clamp_scroll_offset(content_width, 0.);
-                }
+                input.clamp_scroll_offset(content_width);
             }
         }
         output

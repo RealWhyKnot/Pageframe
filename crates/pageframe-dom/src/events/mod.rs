@@ -1,3 +1,4 @@
+mod caret;
 mod driver;
 #[cfg(feature = "file-input")]
 mod files;
@@ -7,6 +8,7 @@ mod keyboard;
 mod pointer;
 
 use crate::util::Point;
+use caret::CaretWatch;
 pub use driver::{EventDriver, EventHandler, NoopEventHandler};
 use focus::generate_focus_events;
 pub(crate) use ime::handle_ime_event;
@@ -208,19 +210,6 @@ fn is_escape(event: &PageframeKeyEvent) -> bool {
     event.state.is_pressed() && matches!(event.key, Key::Named(NamedKey::Escape))
 }
 
-fn may_move_caret(data: &DomEventData) -> bool {
-    match data {
-        DomEventData::KeyDown(_)
-        | DomEventData::AppleStandardKeybinding(_)
-        | DomEventData::Ime(_)
-        | DomEventData::Click(_) => true,
-        DomEventData::PointerDown(event) | DomEventData::PointerMove(event) => {
-            !event.buttons.is_empty()
-        }
-        _ => false,
-    }
-}
-
 fn run_overlay_default(doc: &mut BaseDocument, target: NodeId, data: &DomEventData) -> bool {
     match data {
         DomEventData::KeyDown(event) => is_escape(event) && doc.handle_escape(),
@@ -247,7 +236,7 @@ pub(crate) fn handle_dom_event<F: FnMut(DomEvent)>(
     };
     let pos = node.absolute_position(0.0, 0.0);
 
-    let may_move_text_input_caret = may_move_caret(&event.data);
+    let caret = CaretWatch::before(doc, &event.data);
 
     if forward_event_to_embedded(doc, target_node_id, event, pos, &mut dispatch_event)
         || run_overlay_default(doc, target_node_id, &event.data)
@@ -340,10 +329,5 @@ pub(crate) fn handle_dom_event<F: FnMut(DomEvent)>(
         | DomEventData::Drop(_) => {}
     }
 
-    // Keep the focused text input scrolled so that its caret stays visible. Keyboard/IME events
-    // target the focused input, and pointer events that hit a text input focus it, so the
-    // focused node is the input whose caret may have moved.
-    if may_move_text_input_caret && let Some(focus_id) = doc.focus_node_id {
-        doc.clamp_text_input_scroll(focus_id);
-    }
+    caret.follow(doc);
 }

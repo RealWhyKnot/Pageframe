@@ -1,4 +1,5 @@
 use crate::events::focus::generate_focus_events;
+use crate::text_field::CaretReveal;
 use crate::{BaseDocument, node::GeneratedTextInputEvent, util::ACTION_MOD};
 use crate::{ScrollBehavior, ScrollLogicalPosition};
 use keyboard_types::{Key, Modifiers, NamedKey};
@@ -185,6 +186,10 @@ pub(crate) fn handle_key_or_input_event<F: FnMut(DomEvent)>(
             return;
         }
 
+        if doc.focus_node_id == Some(target) && doc.move_caret_by_page(target, event) {
+            return;
+        }
+
         // Handle copy (Ctrl+C/Cmd+C) for text selection when no text input is focused
         if try_copy_document_selection(doc, event) {
             return;
@@ -287,15 +292,20 @@ impl BaseDocument {
                 }
                 self.note_user_edit(node_id);
                 self.flush_form_state(node_id);
+                self.relayout_text_field(node_id);
+                self.reveal_caret(node_id, CaretReveal::Edge);
                 dispatch_event(DomEvent::new(
                     node_id,
                     DomEventData::Input(PageframeInputEvent { value }),
                 ));
                 self.shell_provider.request_redraw();
             }
-            GeneratedTextInputEvent::Select | GeneratedTextInputEvent::PreEditChange => {
+            GeneratedTextInputEvent::PreEditChange => {
+                self.relayout_text_field(node_id);
+                self.reveal_caret(node_id, CaretReveal::Edge);
                 self.shell_provider.request_redraw();
             }
+            GeneratedTextInputEvent::Select => self.shell_provider.request_redraw(),
             GeneratedTextInputEvent::Submit => {
                 // TODO: Generate submit event that can be handled by script
                 implicit_form_submission(self, node_id);

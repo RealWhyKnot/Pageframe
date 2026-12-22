@@ -300,34 +300,16 @@ fn rrect_columns(rect: Rect, radius: Vec2, sample_y: f64) -> Option<(f64, f64)> 
 }
 
 pub(super) fn caret_rect(
-    layout: &parley::Layout<pageframe_dom::node::TextBrush>,
-    cursor: &parley::BoundingBox,
+    left: f64,
+    (top, bottom): (f64, f64),
     scale: f64,
     origin: kurbo::Vec2,
-    centred: bool,
 ) -> Rect {
-    let middle = f64::midpoint(cursor.y0, cursor.y1);
-    let (top, bottom) = layout
-        .lines()
-        .map(|line| *line.metrics())
-        .find(|metrics| {
-            f64::from(metrics.block_min_coord) <= middle
-                && middle <= f64::from(metrics.block_max_coord)
-        })
-        .map_or((cursor.y0, cursor.y1), |metrics| {
-            let ascent = (metrics.baseline - metrics.content_block_min_coord).round();
-            let descent = (metrics.content_block_max_coord - metrics.baseline).round();
-            let height = ascent + descent;
-            let leading = metrics.block_max_coord - metrics.block_min_coord - height;
-            let half = leading / 2.0;
-            let top = metrics.block_min_coord + if centred { half } else { half.floor() };
-            (f64::from(top), f64::from(top + height))
-        });
     let snap = |value: f64, offset: f64| (value + offset).round() - offset;
     Rect::new(
-        snap(cursor.x0, origin.x),
+        snap(left, origin.x),
         snap(top, origin.y),
-        snap(cursor.x0 + scale, origin.x),
+        snap(left + scale, origin.x),
         snap(bottom, origin.y),
     )
 }

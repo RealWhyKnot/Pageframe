@@ -99,6 +99,7 @@ mod svg_clip;
 mod svg_invalidation;
 #[cfg(feature = "svg")]
 mod svg_references;
+mod text_field;
 mod tooltip;
 mod top_layer;
 pub mod traversal;

@@ -325,7 +325,7 @@ impl PageframeDomPainter<'_, '_> {
             cx.draw_sub_document(scene);
             cx.draw_input(scene);
             cx.draw_select_arrow(scene);
-            cx.draw_text_input_text(scene, content_position);
+            cx.draw_text_input_text(scene, body.content_position);
         }
         if skips_contents {
             return;

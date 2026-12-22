@@ -13,6 +13,7 @@ use crate::scrolling::ScrollAnimationState;
 use crate::selection::TextSelection;
 use crate::stylo_device::{DeviceChanges, initial_font, make_device};
 use crate::stylo_to_cursor_icon::stylo_to_cursor_icon;
+use crate::text_field::CaretReveal;
 use crate::traversal::TreeTraverser;
 use crate::url::DocumentUrl;
 use crate::url_target::UrlTarget;
@@ -517,6 +518,7 @@ pub(crate) struct DocumentScratch {
     /// `build_paint_tree_impl`.
     pub(crate) keyed_children: Vec<((i32, i32), NodeId)>,
     pub(crate) layout_changed_nodes: Vec<(NodeId, bool)>,
+    pub(crate) caret_reveal: Option<(NodeId, CaretReveal)>,
     pub(crate) rounded_scale: f32,
     pub(crate) laid_out_view: taffy::Size<f32>,
     pub(crate) laid_out_nodes: usize,
@@ -2177,7 +2179,11 @@ impl BaseDocument {
         self.mousedown_node_id = node_id.and_then(|id| self.nearest_non_anonymous_ancestor(id));
     }
     pub fn set_focus_to(&mut self, focus_node_id: NodeId) -> bool {
-        self.move_focus(focus_node_id, FocusRing::Shown)
+        let has_moved = self.move_focus(focus_node_id, FocusRing::Shown);
+        if has_moved && let Some(focused) = self.focus_node_id {
+            self.reveal_caret(focused, CaretReveal::MiddleIfHidden);
+        }
+        has_moved
     }
 
     pub fn set_focus_from_pointer(&mut self, focus_node_id: NodeId) -> bool {
@@ -3371,28 +3377,14 @@ impl BaseDocument {
             .element_data_mut()
             .and_then(|el| el.text_input_data_mut())
         {
+            let generation = text_input.editor.generation();
             cb(text_input.editor.driver(
                 &mut self.font_ctx.lock().expect("font_ctx mutex poisoned"),
                 &mut self.layout_ctx,
             ));
-        }
-    }
-
-    /// Recompute the scroll offset of the text input at `node_id` (if any) so that its caret
-    /// remains visible within the input's content box.
-    pub(crate) fn clamp_text_input_scroll(&mut self, node_id: NodeId) {
-        let Some(node) = self.nodes.get_mut(node_id) else {
-            return;
-        };
-
-        let content_box_width = node.final_layout().content_box_width();
-        let content_box_height = node.final_layout().content_box_height();
-
-        if let Some(text_input) = node
-            .element_data_mut()
-            .and_then(|el| el.text_input_data_mut())
-        {
-            text_input.clamp_scroll_offset(content_box_width, content_box_height);
+            if text_input.editor.generation() != generation {
+                self.relayout_text_field(node_id);
+            }
         }
     }
 

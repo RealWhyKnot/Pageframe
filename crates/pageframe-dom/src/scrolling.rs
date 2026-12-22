@@ -259,30 +259,17 @@ impl BaseDocument {
             return Some(sub_doc.scroll(request, dispatch_event));
         }
 
-        // Single-line inputs scroll their text horizontally, multi-line inputs vertically.
         node.element_data()?.text_input_data()?;
         let content_box_width = node.final_layout().content_box_width();
-        let content_box_height = node.final_layout().content_box_height();
         let input = node
             .element_data_mut()
-            .and_then(|el| el.text_input_data_mut())?;
+            .and_then(|el| el.text_input_data_mut())
+            .filter(|input| !input.is_multiline)?;
 
         // `TextInputData::scroll_by` takes (and returns the unconsumed part of) a delta in
         // the opposite direction to a scroll offset.
         let mut remainder = delta;
-        if input.is_multiline {
-            remainder.y = -f64::from(input.scroll_by(
-                f64_to_f32(-delta.y),
-                content_box_width,
-                content_box_height,
-            ));
-        } else {
-            remainder.x = -f64::from(input.scroll_by(
-                f64_to_f32(-delta.x),
-                content_box_width,
-                content_box_height,
-            ));
-        }
+        remainder.x = -f64::from(input.scroll_by(f64_to_f32(-delta.x), content_box_width));
 
         let has_changed = remainder != delta;
         if has_changed {
@@ -743,7 +730,7 @@ impl BaseDocument {
         );
     }
 
-    fn aligned_scroll_offset(
+    pub(crate) fn aligned_scroll_offset(
         current: f64,
         viewport_size: f64,
         target_start: f64,

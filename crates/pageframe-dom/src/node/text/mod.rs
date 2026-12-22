@@ -8,6 +8,7 @@ use std::ops::Range;
 use style::properties::ComputedValues;
 use style::servo_arc::Arc as ServoArc;
 
+const CARET_WIDTH: f64 = 1.0;
 const PASSWORD_MASK: char = '\u{2022}';
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -302,7 +303,73 @@ impl TextInputData {
         replace_chars(password, cursor..cursor + removed, "");
     }
 
-    pub fn clamp_scroll_offset(&mut self, content_box_width: f32, content_box_height: f32) {
+    #[must_use]
+    pub fn caret_line_span(&self, cursor: &parley::BoundingBox) -> (f64, f64) {
+        let fallback = (cursor.y0, cursor.y1);
+        let Some(layout) = self.editor.try_layout() else {
+            return fallback;
+        };
+        let centred = !self.is_multiline && self.editor.raw_text().is_empty();
+        let middle = f64::midpoint(cursor.y0, cursor.y1);
+        layout
+            .lines()
+            .map(|line| *line.metrics())
+            .find(|metrics| {
+                f64::from(metrics.block_min_coord) <= middle
+                    && middle <= f64::from(metrics.block_max_coord)
+            })
+            .map_or(fallback, |metrics| {
+                let ascent = (metrics.baseline - metrics.content_block_min_coord).round();
+                let descent = (metrics.content_block_max_coord - metrics.baseline).round();
+                let height = ascent + descent;
+                let leading = metrics.block_max_coord - metrics.block_min_coord - height;
+                let half = leading / 2.0;
+                let top = metrics.block_min_coord + if centred { half } else { half.floor() };
+                (f64::from(top), f64::from(top + height))
+            })
+    }
+
+    pub(crate) fn caret_box(&self) -> Option<kurbo::Rect> {
+        let scale = f64::from(self.editor.try_layout()?.scale());
+        let cursor = self.editor.cursor_geometry(0.0)?;
+        let (top, bottom) = self.caret_line_span(&cursor);
+        let text_end = f64::from(self.text_extent(false)?.width).max(CARET_WIDTH);
+        let right = (cursor.x0 / scale + CARET_WIDTH).min(text_end);
+        Some(kurbo::Rect::new(
+            right - CARET_WIDTH,
+            top / scale,
+            right,
+            bottom / scale,
+        ))
+    }
+
+    pub(crate) fn text_extent(&self, wraps: bool) -> Option<taffy::Size<f32>> {
+        let measure = |editor: &parley::PlainEditor<TextBrush>| {
+            let layout = editor.try_layout()?;
+            let width = if wraps {
+                layout.width()
+            } else {
+                layout.full_width()
+            };
+            Some(
+                taffy::Size {
+                    width,
+                    height: layout.height(),
+                }
+                .map(|side| side / layout.scale()),
+            )
+        };
+        let text = measure(&self.editor)?;
+        let placeholder = self
+            .shown_placeholder()
+            .and_then(|placeholder| measure(&placeholder.editor));
+        Some(placeholder.map_or(text, |placeholder| taffy::Size {
+            width: text.width.max(placeholder.width),
+            height: text.height.max(placeholder.height),
+        }))
+    }
+
+    pub fn clamp_scroll_offset(&mut self, content_box_width: f32) {
         let Some(layout) = self.editor.try_layout() else {
             return;
         };
@@ -313,21 +380,9 @@ impl TextInputData {
         };
 
         let to_css = |coord: f64| coord.to_f32().unwrap_or(0.0) / scale;
-        let (caret_start, caret_end, content, viewport) = if self.is_multiline {
-            (
-                to_css(caret.y0),
-                to_css(caret.y1),
-                layout.height() / scale,
-                content_box_height,
-            )
-        } else {
-            (
-                to_css(caret.x0),
-                to_css(caret.x1),
-                layout.full_width() / scale,
-                content_box_width,
-            )
-        };
+        let (caret_start, caret_end) = (to_css(caret.x0), to_css(caret.x1));
+        let content = layout.full_width() / scale;
+        let viewport = content_box_width;
 
         let mut offset = self.scroll_offset;
 
@@ -343,26 +398,15 @@ impl TextInputData {
     }
 
     #[must_use]
-    pub fn max_scroll_offset(&self, content_box_width: f32, content_box_height: f32) -> f32 {
+    pub fn max_scroll_offset(&self, content_box_width: f32) -> f32 {
         let Some(layout) = self.editor.try_layout() else {
             return 0.0;
         };
-        let scale = layout.scale();
-        let (content, viewport) = if self.is_multiline {
-            (layout.height() / scale, content_box_height)
-        } else {
-            (layout.full_width() / scale, content_box_width)
-        };
-        (content - viewport).max(0.0)
+        (layout.full_width() / layout.scale() - content_box_width).max(0.0)
     }
 
-    pub fn scroll_by(
-        &mut self,
-        delta: f32,
-        content_box_width: f32,
-        content_box_height: f32,
-    ) -> f32 {
-        let max_offset = self.max_scroll_offset(content_box_width, content_box_height);
+    pub fn scroll_by(&mut self, delta: f32, content_box_width: f32) -> f32 {
+        let max_offset = self.max_scroll_offset(content_box_width);
         if max_offset <= 0.0 {
             return delta;
         }

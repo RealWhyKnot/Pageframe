@@ -308,17 +308,9 @@ fn extend_text_input_selection(doc: &mut BaseDocument, target: NodeId, hit: HitR
         content_box_offset.y += y_offset;
     }
 
-    // Account for the input's scroll offset (stored in CSS pixels, scaled here to device
-    // pixels) when mapping the pointer location into the text content's coordinate space.
-    let scroll_offset = f64::from(text_input_data.scroll_offset) * doc.viewport.scale_f64();
-    let (scroll_x, scroll_y) = if text_input_data.is_multiline {
-        (0.0, scroll_offset)
-    } else {
-        (scroll_offset, 0.0)
-    };
-
-    let input_x = f64::from(hit.x - content_box_offset.x) * doc.viewport.scale_f64() + scroll_x;
-    let input_y = f64::from(hit.y - content_box_offset.y) * doc.viewport.scale_f64() + scroll_y;
+    let scroll = f64::from(text_input_data.scroll_offset) * doc.viewport.scale_f64();
+    let input_x = f64::from(hit.x - content_box_offset.x) * doc.viewport.scale_f64() + scroll;
+    let input_y = f64::from(hit.y - content_box_offset.y) * doc.viewport.scale_f64();
 
     text_input_data
         .editor
@@ -443,8 +435,7 @@ pub(crate) fn handle_pointermove<F: FnMut(DomEvent)>(
 enum ClickTarget {
     TextInput {
         content_box_offset: taffy::Point<f32>,
-        /// Scroll offset of the input along each axis, in scaled (device) pixels.
-        scroll: taffy::Point<f64>,
+        scroll: f64,
     },
     Disabled,
     SelectableText,
@@ -468,21 +459,7 @@ fn classify_click_target(doc: &BaseDocument, actual_target: NodeId) -> ClickTarg
                     let y_offset = ((content_box_height - input_height) / 2.0).max(0.0);
                     content_box_offset.y += y_offset;
                 }
-                // `scroll_offset` is stored in CSS pixels; scale it to device pixels to
-                // match the editor's coordinate space.
-                let scroll_offset =
-                    f64::from(text_input_data.scroll_offset) * doc.viewport.scale_f64();
-                let scroll = if text_input_data.is_multiline {
-                    taffy::Point {
-                        x: 0.0,
-                        y: scroll_offset,
-                    }
-                } else {
-                    taffy::Point {
-                        x: scroll_offset,
-                        y: 0.0,
-                    }
-                };
+                let scroll = f64::from(text_input_data.scroll_offset) * doc.viewport.scale_f64();
                 ClickTarget::TextInput {
                     content_box_offset,
                     scroll,
@@ -645,15 +622,15 @@ fn focus_text_input_at_hit(
     doc: &mut BaseDocument,
     hit: HitResult,
     content_box_offset: taffy::Point<f32>,
-    scroll: taffy::Point<f64>,
+    scroll: f64,
     mods: Modifiers,
     dispatch_event: &mut dyn FnMut(DomEvent),
 ) {
     // Clear general text selection when focusing a text input
     doc.clear_text_selection();
 
-    let tx = f64::from(hit.x - content_box_offset.x) * doc.viewport.scale_f64() + scroll.x;
-    let ty = f64::from(hit.y - content_box_offset.y) * doc.viewport.scale_f64() + scroll.y;
+    let tx = f64::from(hit.x - content_box_offset.x) * doc.viewport.scale_f64() + scroll;
+    let ty = f64::from(hit.y - content_box_offset.y) * doc.viewport.scale_f64();
     let target_x = super::f64_to_f32(tx);
     let target_y = super::f64_to_f32(ty);
 

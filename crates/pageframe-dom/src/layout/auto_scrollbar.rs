@@ -25,7 +25,7 @@ pub(crate) fn auto_scrollbars(node: &Node, style: &ComputedValues) -> ShownScrol
     let is_control = node.element_data().is_some_and(|element| {
         matches!(
             element.name.local,
-            local_name!("textarea") | local_name!("select") | local_name!("input")
+            local_name!("select") | local_name!("input")
         )
     });
     if is_control {

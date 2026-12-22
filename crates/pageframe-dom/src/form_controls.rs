@@ -115,6 +115,8 @@ impl BaseDocument {
             SpecialElementData::TextInput(input_data) => {
                 let mut fonts = font_ctx.lock().unwrap_or_else(PoisonError::into_inner);
                 input_data.set_text(&mut fonts, &mut self.layout_ctx, value);
+                drop(fonts);
+                self.relayout_text_field(node_id);
             }
             SpecialElementData::None => {
                 let mut input_data = TextInputData::new(is_multiline);
