@@ -23,6 +23,12 @@ impl TextInputData {
         }
 
         let mods = event.modifiers;
+        let is_for_the_system = !cfg!(target_os = "macos")
+            && mods.intersects(Modifiers::ALT | Modifiers::META)
+            && !mods.contains(Modifiers::CONTROL);
+        if is_for_the_system {
+            return None;
+        }
         let shift = mods.contains(Modifiers::SHIFT);
         let action_mod = mods.contains(ACTION_MOD);
 
