@@ -8,6 +8,8 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 
 - **paint:** Add -webkit-text-stroke (62d324a)
 - **svg:** Draw masks, clips and patterns (140a18b)
+- **dom:** Light the thumb on hover and press (0a603e9)
+- **dom:** Style bars by ::-webkit-scrollbar (e540991)
 
 ### Changed
 
