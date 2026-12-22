@@ -91,14 +91,7 @@ pub(super) fn raster_axis(input: RasterAxisInput) -> RasterAxis {
         }
         NoRepeat => {
             let start = origin.start + bg_pos;
-            let (start, len) = if start > dest.start {
-                (
-                    layout_round(start + device_offset) - device_offset,
-                    layout_round(tile_len),
-                )
-            } else {
-                (start, tile_len)
-            };
+            let (start, len) = whole_pixel_tile(start, tile_len, dest.start, device_offset);
             RasterAxis {
                 tiling: AxisTiling {
                     translate: start,
@@ -110,6 +103,22 @@ pub(super) fn raster_axis(input: RasterAxisInput) -> RasterAxis {
                 extend: Extend::Pad,
             }
         }
+    }
+}
+
+pub(super) fn whole_pixel_tile(
+    start: f64,
+    len: f64,
+    dest_start: f64,
+    device_offset: f64,
+) -> (f64, f64) {
+    if start > dest_start {
+        (
+            layout_round(start + device_offset) - device_offset,
+            layout_round(len),
+        )
+    } else {
+        (start, len)
     }
 }
 

@@ -14,7 +14,7 @@ use pageframe_dom::node::{ImageData, ImageResourceData, RasterImageData, Special
 use pageframe_dom::{BaseDocument, Node, NodeId, local_name};
 use pageframe_render::PaintScene;
 use peniko::{self, BlendMode, Compose, Fill, Mix};
-use raster::{AxisSpan, RasterAxis, RasterAxisInput, raster_axis};
+use raster::{AxisSpan, RasterAxis, RasterAxisInput, raster_axis, whole_pixel_tile};
 use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
@@ -692,20 +692,16 @@ impl ElementCx<'_, '_> {
 
         let bg_pos = (bg_pos.to_vec2() * self.scale).to_point();
         let bg_size = bg_size * self.scale;
-        let (Some(viewport_width), Some(viewport_height)) =
-            (bg_size.width.to_f32(), bg_size.height.to_f32())
-        else {
-            return;
-        };
-        let viewport = super::svg::Viewport::new(svg, viewport_width, viewport_height, true);
 
         let BackgroundRepeat(repeat_x, repeat_y) = layer.repeat;
+        let device_offset = base_transform.translation();
         let horizontal = gradient_axis_tiling(
             *repeat_x,
             (origin_rect.x0, origin_rect.width()),
             (clip_rect.x0, clip_rect.width()),
             bg_pos.x,
             bg_size.width,
+            device_offset.x,
         );
         let vertical = gradient_axis_tiling(
             *repeat_y,
@@ -713,8 +709,18 @@ impl ElementCx<'_, '_> {
             (clip_rect.y0, clip_rect.height()),
             bg_pos.y,
             bg_size.height,
+            device_offset.y,
         );
         if u64::from(horizontal.count) * u64::from(vertical.count) <= MAX_TILES {
+            let (Some(width), Some(height)) =
+                (horizontal.rect_len.to_f32(), vertical.rect_len.to_f32())
+            else {
+                return;
+            };
+            if width <= 0.0 || height <= 0.0 {
+                return;
+            }
+            let viewport = super::svg::Viewport::new(svg, width, height, true);
             for offset in tile_offsets(&horizontal, &vertical) {
                 viewport.paint(self, scene, base_transform * Affine::translate(offset));
             }
@@ -851,6 +857,7 @@ impl ElementCx<'_, '_> {
         let bg_size = bg_size * self.scale;
 
         let BackgroundRepeat(repeat_x, repeat_y) = layer.repeat;
+        let device_offset = base_transform.translation();
 
         let axis_x = gradient_axis_tiling(
             *repeat_x,
@@ -858,6 +865,7 @@ impl ElementCx<'_, '_> {
             (clip_rect.x0, clip_rect.width()),
             bg_pos.x,
             bg_size.width,
+            device_offset.x,
         );
         let axis_y = gradient_axis_tiling(
             *repeat_y,
@@ -865,6 +873,7 @@ impl ElementCx<'_, '_> {
             (clip_rect.y0, clip_rect.height()),
             bg_pos.y,
             bg_size.height,
+            device_offset.y,
         );
 
         let tile_rect = Rect::new(0.0, 0.0, axis_x.rect_len, axis_y.rect_len);
@@ -1187,6 +1196,7 @@ fn gradient_axis_tiling(
     clip: (f64, f64),
     bg_pos: f64,
     tile_len: f64,
+    device_offset: f64,
 ) -> AxisTiling {
     use BackgroundRepeatKeyword::{NoRepeat, Repeat, Round, Space};
 
@@ -1215,12 +1225,16 @@ fn gradient_axis_tiling(
                 stride,
             }
         }
-        NoRepeat => AxisTiling {
-            translate: origin_start + bg_pos,
-            rect_len: tile_len,
-            count: 1,
-            stride: 0.0,
-        },
+        NoRepeat => {
+            let start = origin_start + bg_pos;
+            let (translate, rect_len) = whole_pixel_tile(start, tile_len, clip.0, device_offset);
+            AxisTiling {
+                translate,
+                rect_len,
+                count: 1,
+                stride: 0.0,
+            }
+        }
     }
 }
 
