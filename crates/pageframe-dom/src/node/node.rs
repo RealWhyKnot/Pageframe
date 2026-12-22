@@ -25,6 +25,7 @@ use style::computed_values::white_space_collapse::T as WhiteSpaceCollapse;
 use style::invalidation::element::restyle_hints::RestyleHint;
 use style::properties::ComputedValues;
 use style::properties::generated::longhands::position::computed_value::T as Position;
+use style::properties::generated::longhands::visibility::computed_value::T as Visibility;
 use style::selector_parser::RestyleDamage;
 use style::servo_arc::Arc as ServoArc;
 use style::shared_lock::SharedRwLock;
@@ -123,6 +124,15 @@ const BLOCK_SHAPING: u8 = 1 << 3;
 const MAY_SHOW_SCROLLBAR: u8 = 1 << 4;
 const SHOWS_BLOCK_SCROLLBAR: u8 = 1 << 5;
 const SHOWS_INLINE_SCROLLBAR: u8 = 1 << 6;
+const PLACED_PLAINLY: u8 = 1 << 7;
+
+fn is_placed_plainly(style: &ComputedValues) -> bool {
+    let boxes = style.get_box();
+    boxes.position == Position::Static
+        && boxes.transform.0.is_empty()
+        && style.get_effects().filter.0.is_empty()
+        && style.get_inherited_box().visibility == Visibility::Visible
+}
 
 pub struct Node {
     // The actual tree we belong to. This is unsafe!!
@@ -1651,6 +1661,9 @@ impl Node {
         if crate::layout::may_shape_block_box(self, style) {
             facts |= BLOCK_SHAPING;
         }
+        if is_placed_plainly(style) {
+            facts |= PLACED_PLAINLY;
+        }
         let auto = crate::layout::auto_scrollbars(self, style);
         if auto.block || auto.inline {
             let shown = self.style_facts.load(Ordering::Relaxed);
@@ -1708,6 +1721,14 @@ impl Node {
     #[inline]
     pub(crate) fn has_limit_keywords(&self) -> bool {
         self.style_facts.load(Ordering::Relaxed) & LIMIT_KEYWORDS != 0
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn is_plain_child_of(&self, painter: NodeId) -> bool {
+        self.style_facts.load(Ordering::Relaxed) & PLACED_PLAINLY != 0
+            && self.layout_parent.get() == Some(painter)
+            && self.transform().is_none()
     }
 
     #[inline]
@@ -2182,11 +2203,23 @@ impl Node {
             || self.transform().is_some()
             || self.flags.is_inline_root()
             || self
-                .stacking_context()
-                .is_some_and(|sc| !sc.children.is_empty())
-            || self
                 .paint_children()
                 .is_some_and(|children| !children.is_empty())
+        {
+            return false;
+        }
+        self.hit_plainly_misses(x_pos, y_pos, probe)
+    }
+
+    fn hit_plainly_misses(
+        &self,
+        x_pos: f32,
+        y_pos: f32,
+        probe: super::hit_probe::HitProbe,
+    ) -> bool {
+        if self
+            .stacking_context()
+            .is_some_and(|sc| !sc.children.is_empty())
         {
             return false;
         }
@@ -2416,6 +2449,9 @@ impl Node {
         probe: super::hit_probe::HitProbe,
         control: &mut Option<crate::node::OverflowControl>,
     ) -> Option<(HitResult, HitPhase)> {
+        if child.is_plain_child_of(self.id) && child.hit_plainly_misses(x_pos, y_pos, probe) {
+            return None;
+        }
         if child.is_hoisted_inline_layer() {
             return self.hit_inline_layer(child, x_pos, y_pos, probe);
         }
@@ -2701,21 +2737,19 @@ impl Node {
     }
 
     pub fn starts_inline_layer(&self) -> bool {
-        self.is_non_atomic_inline()
-            && self.primary_styles().is_some_and(|style| {
-                style.get_effects().opacity < 1.0
-                    || style.clone_position() != style::computed_values::position::T::Static
-            })
+        self.primary_styles().is_some_and(|style| {
+            style.get_effects().opacity < 1.0
+                || style.clone_position() != style::computed_values::position::T::Static
+        }) && self.is_non_atomic_inline()
     }
 
     pub fn is_hoisted_inline_layer(&self) -> bool {
-        !self.is_inline_with_only_block_children()
+        self.layout_parent
+            .get()
+            .and_then(|id| self.tree().get(id))
+            .is_some_and(|root| root.flags.hoists_inline_layers())
             && self.starts_inline_layer()
-            && self
-                .layout_parent
-                .get()
-                .and_then(|id| self.tree().get(id))
-                .is_some_and(|root| root.flags.hoists_inline_layers())
+            && !self.is_inline_with_only_block_children()
     }
 
     pub(crate) fn inline_ruby_baseline(&self) -> Option<f32> {

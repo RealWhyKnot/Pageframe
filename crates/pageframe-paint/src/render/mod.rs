@@ -33,7 +33,7 @@ mod scrollbar;
 mod select_popup;
 #[cfg(feature = "svg")]
 mod svg;
-mod table_borders;
+pub(crate) mod table_borders;
 mod text_field;
 mod text_mask;
 mod tooltip;
@@ -57,6 +57,7 @@ use pageframe_traits::devtools::DevtoolSettings;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use style::computed_values::position::T as StyloPosition;
 use style::properties::{
     ComputedValues, generated::longhands::visibility::computed_value::T as StyloVisibility,
@@ -95,7 +96,7 @@ pub(crate) struct PageframeDomPainter<'dom, 'a> {
     pub(crate) draw_text_context: RefCell<DrawTextContext>,
     pub(crate) deferred_paints: RefCell<Vec<DeferredPaint>>,
     deferred_batches: RefCell<Vec<Vec<DeferredPaint>>>,
-    pub(crate) table_edges: RefCell<HashMap<NodeId, Option<Rc<table_borders::Edges>>>>,
+    pub(crate) table_edges: RefCell<HashMap<NodeId, Option<Arc<table_borders::Edges>>>>,
     inline_paints: RefCell<HashMap<NodeId, Rc<inline_groups::InlinePaint>>>,
     /// Cached selection ranges for O(1) lookup: `node_id` -> (`start_offset`, `end_offset`)
     pub(crate) selection_ranges: HashMap<NodeId, (usize, usize)>,

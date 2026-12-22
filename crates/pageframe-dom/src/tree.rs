@@ -43,6 +43,7 @@ pub struct NodeTree {
     /// paint child offsets) are memoised against it. Starts at 1 so that a
     /// stamp of 0 is never current.
     geometry_generation: AtomicU64,
+    box_generation: u64,
     /// Scroll offset of the viewport (the root element scrolls the viewport,
     /// so its offset lives here rather than on the node).
     viewport_scroll: crate::Point<f64>,
@@ -59,6 +60,7 @@ impl NodeTree {
             map: SlotMap::with_key(),
             guard,
             geometry_generation: AtomicU64::new(1),
+            box_generation: 1,
             viewport_scroll: crate::Point::ZERO,
             viewport_size: taffy::Size::ZERO,
             device_scale: 1.0,
@@ -163,6 +165,14 @@ impl NodeTree {
     /// See the `geometry_generation` field.
     pub fn geometry_generation(&self) -> u64 {
         self.geometry_generation.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn box_generation(&self) -> u64 {
+        self.box_generation
+    }
+
+    pub(crate) fn note_box_changes(&mut self, has_changed: bool) {
+        self.box_generation = self.box_generation.wrapping_add(u64::from(has_changed));
     }
 
     pub(crate) fn bump_geometry_generation(&self) {

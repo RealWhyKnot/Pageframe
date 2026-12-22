@@ -218,6 +218,10 @@ impl<'a, B: Brush> Run<'a, B> {
         Clusters::new(*self, false)
     }
 
+    pub fn clusters_rev(&self) -> impl Iterator<Item = Cluster<'a, B>> + Clone + use<'a, B> {
+        Clusters::new(*self, true)
+    }
+
     /// Returns an iterator over the clusters in visual order.
     pub fn visual_clusters(&self) -> impl Iterator<Item = Cluster<'a, B>> + Clone + use<'a, B> {
         Clusters::new(*self, self.is_rtl())

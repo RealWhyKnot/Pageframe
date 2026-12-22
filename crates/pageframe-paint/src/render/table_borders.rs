@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::f64::consts::TAU;
 use std::ops::Range;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use kurbo::{Affine, BezPath, Point, Rect, Vec2};
 use pageframe_dom::CopyStyleGetters as _;
@@ -23,6 +23,7 @@ use crate::{
     color::ToColorColor as _,
     kurbo_css::Edge,
     render::{ElementCx, border::beveled_edge_color},
+    retained::RetainedFragmentCache,
 };
 
 const DOT_SLACK: f64 = 0.01;
@@ -428,7 +429,7 @@ impl<S: PaintScene> Brush<'_, S> {
         if let Some(color) = self.run_color.take() {
             self.scene
                 .fill(Fill::NonZero, self.transform, color, None, &self.run);
-            self.run = BezPath::new();
+            self.run.truncate(0);
         }
     }
 
@@ -847,10 +848,21 @@ impl Edges {
         }
     }
 
-    fn paint<S: PaintScene>(&self, brush: &mut Brush<'_, S>) {
+    fn paint<S: PaintScene>(&self, brush: &mut Brush<'_, S>, visible: Option<Rect>) {
         let grid = &self.grid;
+        let reach = grid
+            .across
+            .iter()
+            .chain(&grid.down)
+            .map(|slot| slot.width())
+            .fold(1.0, f64::max);
         for (section, shift) in self.sections.iter().zip(&self.shifts) {
             for row in section.start..=section.end {
+                let bottom = self.row_lines[(row + 1).min(section.end)] + shift.y + reach;
+                let top = self.row_lines[row] + shift.y - reach;
+                if visible.is_some_and(|visible| bottom < visible.y0 || top > visible.y1) {
+                    continue;
+                }
                 for column in 0..=grid.columns {
                     let above = row.checked_sub(1);
                     let left = column.checked_sub(1);
@@ -963,21 +975,23 @@ fn snap_origin(transform: Affine) -> Vec2 {
 }
 
 impl ElementCx<'_, '_> {
-    fn table_edges(&self, table_id: NodeId) -> Option<Rc<Edges>> {
+    fn table_edges(&self, table_id: NodeId) -> Option<Arc<Edges>> {
         let mut cache = self.context.table_edges.borrow_mut();
         if let Some(edges) = cache.get(&table_id) {
-            return edges.as_ref().map(Rc::clone);
+            return edges.as_ref().map(Arc::clone);
         }
         let dom = self.context.dom;
-        let edges = dom
-            .get_node(table_id)
-            .and_then(|node| Edges::collect(dom, node, self.scale))
-            .map(Rc::new);
-        cache.insert(table_id, edges.as_ref().map(Rc::clone));
+        let state = (dom.box_generation(), self.scale.to_bits());
+        let edges = dom.with_retained_scene_cache::<RetainedFragmentCache, _>(|kept| {
+            kept.table_edges(state, table_id, || {
+                Edges::collect(dom, dom.get_node(table_id)?, self.scale)
+            })
+        });
+        cache.insert(table_id, edges.as_ref().map(Arc::clone));
         edges
     }
 
-    pub(crate) fn cell_edges(&self) -> Option<Rc<Edges>> {
+    pub(crate) fn cell_edges(&self) -> Option<Arc<Edges>> {
         let is_cell = self.style.clone_display().inside() == DisplayInside::TableCell;
         if !is_cell || !self.has_collapsed_borders() {
             return None;
@@ -1071,6 +1085,10 @@ impl ElementCx<'_, '_> {
             run: BezPath::new(),
             run_color: None,
         };
-        edges.paint(&mut brush);
+        let visible = self
+            .transform
+            .inverse()
+            .transform_rect_bbox(self.context.viewport_rect());
+        edges.paint(&mut brush, visible.is_finite().then_some(visible));
     }
 }

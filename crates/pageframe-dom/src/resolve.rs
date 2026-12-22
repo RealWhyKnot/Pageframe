@@ -340,6 +340,8 @@ impl BaseDocument {
             || !self.scratch.relayout_boundaries.is_empty()
             || total_damage
                 .intersects(ONLY_RELAYOUT | CONSTRUCT_BOX | CONSTRUCT_FC | CONSTRUCT_DESCENDENT);
+        self.nodes
+            .note_box_changes(needs_layout || !total_damage.is_empty());
         if needs_layout {
             self.resolve_layout();
             timer.record_time("layout");

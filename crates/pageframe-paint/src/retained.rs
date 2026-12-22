@@ -10,6 +10,8 @@ use pageframe_render::{
 };
 use peniko::{BlendMode, Color, ColorStop, Fill, FontData, StyleRef};
 
+use crate::render::table_borders::Edges;
+
 pub(crate) const MIN_CACHED_COMMANDS: usize = 4;
 pub(crate) const MAX_FULL_RECORD_EXTENT: f64 = 4096.0;
 pub(crate) const LOCAL_CLIP_MARGIN: f64 = 64.0;
@@ -145,9 +147,27 @@ pub(crate) struct RetainedFragmentCache {
     hits: u64,
     misses: u64,
     bypasses: u64,
+    table_state: (u64, u64),
+    tables: HashMap<NodeId, Option<Arc<Edges>>>,
 }
 
 impl RetainedFragmentCache {
+    pub(crate) fn table_edges(
+        &mut self,
+        state: (u64, u64),
+        table_id: NodeId,
+        collect: impl FnOnce() -> Option<Edges>,
+    ) -> Option<Arc<Edges>> {
+        if self.table_state != state {
+            self.table_state = state;
+            self.tables.clear();
+        }
+        self.tables
+            .entry(table_id)
+            .or_insert_with(|| collect().map(Arc::new))
+            .clone()
+    }
+
     fn next_tick(&mut self) -> u64 {
         self.tick = self.tick.wrapping_add(1);
         self.tick

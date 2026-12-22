@@ -3,10 +3,11 @@ use crate::{Glyph, PaintRef, PaintScene};
 use kurbo::Affine;
 use num_traits::ToPrimitive as _;
 use peniko::{Color, Fill, FontData, ImageBrush};
+use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, hash_map::Entry},
+    collections::hash_map::Entry,
     rc::Rc,
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -159,12 +160,12 @@ struct MaskEntry {
 type FaceKey = (u64, u32, SmallVec<[i16; 8]>, i32, bool);
 
 struct Cache {
-    loaded: HashMap<u64, CachedFace>,
-    bases: HashMap<(u64, u32), BaseEntry>,
-    faces: HashMap<FaceKey, FaceEntry>,
+    loaded: FxHashMap<u64, CachedFace>,
+    bases: FxHashMap<(u64, u32), BaseEntry>,
+    faces: FxHashMap<FaceKey, FaceEntry>,
     serial: u64,
     tick: u64,
-    masks: HashMap<MaskKey, MaskEntry>,
+    masks: FxHashMap<MaskKey, MaskEntry>,
     bytes: usize,
     memory: memory::MemoryFiles,
 }
@@ -181,12 +182,12 @@ thread_local! {
         // SAFETY: The binding supplies the IDWriteFactory interface ID and writable storage for the returned pointer.
         let factory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_ISOLATED) };
         RefCell::new(factory.ok().map(|factory| Cache {
-            loaded: HashMap::new(),
-            bases: HashMap::new(),
-            faces: HashMap::new(),
+            loaded: FxHashMap::default(),
+            bases: FxHashMap::default(),
+            faces: FxHashMap::default(),
             serial: 0,
             tick: 0,
-            masks: HashMap::new(),
+            masks: FxHashMap::default(),
             bytes: 0,
             memory: memory::MemoryFiles::new(factory),
         }))
@@ -320,7 +321,7 @@ impl GlyphRun<'_> {
     }
 }
 
-fn evict_oldest_bases(bases: &mut HashMap<(u64, u32), BaseEntry>, target_len: usize) {
+fn evict_oldest_bases(bases: &mut FxHashMap<(u64, u32), BaseEntry>, target_len: usize) {
     let remove_count = bases.len().saturating_sub(target_len);
     if remove_count == 0 {
         return;
@@ -331,8 +332,8 @@ fn evict_oldest_bases(bases: &mut HashMap<(u64, u32), BaseEntry>, target_len: us
 }
 
 fn evict_oldest_faces(
-    faces: &mut HashMap<FaceKey, FaceEntry>,
-    loaded: &mut HashMap<u64, CachedFace>,
+    faces: &mut FxHashMap<FaceKey, FaceEntry>,
+    loaded: &mut FxHashMap<u64, CachedFace>,
     target_len: usize,
 ) {
     let remove_count = faces.len().saturating_sub(target_len);
@@ -353,7 +354,7 @@ fn evict_oldest_faces(
     });
 }
 
-fn evict_masks(masks: &mut HashMap<MaskKey, MaskEntry>, bytes: &mut usize) {
+fn evict_masks(masks: &mut FxHashMap<MaskKey, MaskEntry>, bytes: &mut usize) {
     let mut entries: Vec<(u64, usize)> = masks
         .values()
         .map(|entry| (entry.last_used, entry.mask.byte_size()))

@@ -1,7 +1,7 @@
 use super::{
     DeferredPaint, ElementCx, ElementLevel,
     box_geometry::{create_css_rect, has_corner_radius, pixel_phase},
-    is_flex_or_grid, is_painted_above_text,
+    is_culled_or_unrepresentable, is_flex_or_grid, is_painted_above_text,
 };
 use crate::layers::LayerManager;
 use kurbo::{Affine, Rect};
@@ -13,6 +13,15 @@ use peniko::BlendMode;
 impl ElementCx<'_, '_> {
     fn is_float_under_text(&self, child: &Node) -> bool {
         self.node.flags.is_inline_root() && child.is_float_under_text()
+    }
+
+    fn is_out_of_view(&self, child: &Node, parent_transform: Affine, clip_rect: Rect) -> bool {
+        if !child.is_plain_child_of(self.node.id) || self.context.visits_unseen_boxes() {
+            return false;
+        }
+        let transform = self.context.node_position(child, parent_transform);
+        let (_, screen_bbox) = self.context.bounds_on_screen(child, transform);
+        is_culled_or_unrepresentable(screen_bbox, clip_rect)
     }
 
     fn child_transform(&self, child: &Node, parent_style_transform: Affine) -> Affine {
@@ -104,7 +113,9 @@ impl ElementCx<'_, '_> {
                     continue;
                 }
                 let child = &self.context.dom.as_ref().tree()[*child_id];
-                if self.is_float_under_text(child) {
+                if self.is_out_of_view(child, parent_style_transform, clip_rect)
+                    || self.is_float_under_text(child)
+                {
                     continue;
                 }
                 if child.is_hoisted_inline_layer() {

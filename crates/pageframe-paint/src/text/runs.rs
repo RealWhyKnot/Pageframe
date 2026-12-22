@@ -71,11 +71,6 @@ pub(crate) fn stroke_text<'a>(
         // run. Clearing preserves the allocation for the next line and inline context.
         context.deco_boxes.clear();
         let mut holes: SmallVec<[(f64, f64); 2]> = SmallVec::new();
-        if let Some((left, right)) =
-            trim_root.and_then(|(root, text)| LineTrim::new(root, &line, text).hung_span())
-        {
-            holes.push((f64::from(left), f64::from(right)));
-        }
 
         for (item_index, item) in line.items().enumerate() {
             if let PositionedLayoutItem::InlineBox(inline_box) = &item
@@ -89,6 +84,12 @@ pub(crate) fn stroke_text<'a>(
             }
         }
 
+        if !context.deco_boxes.is_empty()
+            && let Some((left, right)) =
+                trim_root.and_then(|(root, text)| LineTrim::new(root, &line, text).hung_span())
+        {
+            holes.insert(0, (f64::from(left), f64::from(right)));
+        }
         holes.sort_by(|left, right| left.0.total_cmp(&right.0));
         flush_line_decorations(
             scene,

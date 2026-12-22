@@ -68,21 +68,21 @@ fn trailing_space_advance(
     glyph_run: &GlyphRun<'_, TextBrush>,
     text: &str,
 ) -> f32 {
-    glyph_run.run().clusters().fold(0.0, |sum, cluster| {
+    let mut spaces: SmallVec<[f32; 8]> = SmallVec::new();
+    for cluster in glyph_run.run().clusters_rev() {
         let range = cluster.text_range();
         let start = range.start;
         let chars = text.get(range).unwrap_or_default();
         if chars == " " {
-            sum + cluster.advance()
-        } else if chars
+            spaces.push(cluster.advance());
+        } else if !chars
             .char_indices()
             .all(|(offset, character)| is_end_mark(line, start + offset, character))
         {
-            sum
-        } else {
-            0.0
+            break;
         }
-    })
+    }
+    spaces.iter().rev().fold(0.0, |sum, advance| sum + advance)
 }
 
 const HUNG_SLACK: f32 = 1.0 / 128.0;
@@ -123,7 +123,7 @@ impl LineTrim {
                         is_hung_closed = true;
                     } else {
                         let marks = run_text[body_end..].chars().count();
-                        hung = owner.and_then(|owner| hung_space(&glyph_run, body, marks, owner));
+                        hung = owner.map(|owner| (glyph_run.clone(), body, marks, owner));
                         is_hung_closed = body.len() < run_text.len();
                         if !(is_rtl && edge_owner.is_some()) {
                             edge_owner = owner;
@@ -156,7 +156,9 @@ impl LineTrim {
             inked_left: line_left + hanging,
             inked_right: line_right - hanging,
             hanging,
-            closing_space: hung.filter(|_| is_hung_closed),
+            closing_space: hung
+                .filter(|_| is_hung_closed)
+                .and_then(|(run, body, marks, owner)| hung_space(&run, body, marks, owner)),
             trailing_space,
             is_rtl,
         }

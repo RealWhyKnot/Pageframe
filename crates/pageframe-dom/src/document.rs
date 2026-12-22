@@ -867,6 +867,11 @@ impl BaseDocument {
     }
 
     #[must_use]
+    pub fn box_generation(&self) -> u64 {
+        self.nodes.box_generation()
+    }
+
+    #[must_use]
     pub fn global_paint_epoch(&self) -> u64 {
         self.global_paint_epoch
     }

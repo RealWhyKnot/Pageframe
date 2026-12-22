@@ -81,6 +81,7 @@ objc2-core-graphics = { version = "0.3.2", default-features = false, features = 
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-graphics", "CALayer", "CAMetalLayer"], optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+rustc-hash = "2"
 windows = { version = "0.101", features = ["Win32_Graphics_DirectWrite"] }
 
 [lints]

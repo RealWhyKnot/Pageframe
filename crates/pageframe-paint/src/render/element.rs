@@ -183,6 +183,32 @@ impl PageframeDomPainter<'_, '_> {
         })
     }
 
+    pub(super) fn visits_unseen_boxes(&self) -> bool {
+        self.backdrop_stop.is_some()
+            || self.backdrop_root.is_some()
+            || self.capture_state.get().is_some()
+    }
+
+    pub(super) fn bounds_on_screen(&self, node: &Node, transform: Affine) -> (Affine, Rect) {
+        let size = node.final_layout().size;
+        let border_box = Rect::new(
+            0.0,
+            0.0,
+            f64::from(size.width) * self.scale,
+            f64::from(size.height) * self.scale,
+        );
+        let screen_transform = if self.capture_state.get().is_some() {
+            transform
+        } else {
+            Affine::translate(Vec2 {
+                x: -self.initial_x,
+                y: -self.initial_y,
+            }) * transform
+        };
+        let ink = node.scrollable_overflow().union(border_box);
+        (screen_transform, screen_transform.transform_rect_bbox(ink))
+    }
+
     fn compute_element_geometry(
         &self,
         node: &Node,
@@ -199,11 +225,6 @@ impl PageframeDomPainter<'_, '_> {
             padding,
             ..
         } = *node.final_layout();
-        let box_size = Size::new(
-            f64::from(size.width) * self.scale,
-            f64::from(size.height) * self.scale,
-        );
-        let border_box = Rect::from_origin_size(Point::ORIGIN, box_size);
         let scaled_pb = (padding + border).map(f64::from);
         let content_position = Point {
             x: scaled_pb.left,
@@ -214,20 +235,11 @@ impl PageframeDomPainter<'_, '_> {
             height: (f64::from(size.height) - scaled_pb.top - scaled_pb.bottom) * self.scale,
         };
 
-        let overflow = *node.scrollable_overflow();
         let transform = match own_transform {
             Some(own) => self.node_position(node, parent_style_transform) * own,
             None => self.node_transform(node, parent_style_transform),
         };
-        let screen_transform = if self.capture_state.get().is_some() {
-            transform
-        } else {
-            Affine::translate(Vec2 {
-                x: -self.initial_x,
-                y: -self.initial_y,
-            }) * transform
-        };
-        let screen_bbox = screen_transform.transform_rect_bbox(overflow.union(border_box));
+        let (screen_transform, screen_bbox) = self.bounds_on_screen(node, transform);
         let reach = filter_reach(filters);
         let screen_bbox = Rect::new(
             screen_bbox.x0 + reach.x0,
