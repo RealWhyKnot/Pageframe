@@ -11,6 +11,8 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **dom:** Light the thumb on hover and press (0a603e9)
 - **dom:** Style bars by ::-webkit-scrollbar (e540991)
 - **dom:** Style scrollbar buttons and states (651af1a)
+- **dom:** Give pages their own scrollbars (51090c0)
+- **paint:** Give dark windows a dark canvas (e0fdd76)
 
 ### Changed
 
@@ -30,6 +32,7 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **media:** Stop runaway reads on close (a0fef72)
 - **paint:** Snap drawn backgrounds to pixels (e8ebbe1)
 - **paint:** Stack inset shadows in order (07c28e4)
+- **dom:** Keep control overflow inside (946a28f)
 
 ---
 
