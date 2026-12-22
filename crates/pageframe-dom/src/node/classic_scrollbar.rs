@@ -1,5 +1,5 @@
 use kurbo::{Point, Rect};
-use style::values::computed::Overflow;
+use style::values::computed::{Overflow, Resize};
 use stylo_taffy::CopyStyleGetters;
 use taffy::AbsoluteAxis;
 
@@ -367,10 +367,8 @@ impl Node {
     pub fn classic_scrollbar(&self, axis: AbsoluteAxis) -> Option<ClassicScrollbar> {
         let thickness = self.classic_scrollbar_thickness(axis)?;
         let crossing = self
-            .classic_scrollbar_thickness(match axis {
-                AbsoluteAxis::Horizontal => AbsoluteAxis::Vertical,
-                AbsoluteAxis::Vertical => AbsoluteAxis::Horizontal,
-            })
+            .classic_scrollbar_thickness(axis.other_axis())
+            .or_else(|| self.has_resize_corner().then_some(thickness))
             .unwrap_or(0.0);
         let host = self.bar_host();
         let port = host.port;
@@ -428,14 +426,24 @@ impl Node {
                 ..BarSpacing::default()
             }
         };
-        scrollbar.thumb = host.thumb(&scrollbar, custom.as_ref());
+        let view = self.scrolled_view_length(axis);
+        scrollbar.thumb = host.thumb(&scrollbar, view, custom.as_ref());
         Some(scrollbar)
+    }
+
+    fn has_resize_corner(&self) -> bool {
+        !self.scrolls_viewport() && self.resize() != Resize::None
     }
 
     #[must_use]
     pub fn scrollbar_corner(&self) -> Option<Rect> {
-        let width = self.classic_scrollbar_thickness(AbsoluteAxis::Vertical)?;
-        let height = self.classic_scrollbar_thickness(AbsoluteAxis::Horizontal)?;
+        let vertical = self.classic_scrollbar_thickness(AbsoluteAxis::Vertical);
+        let horizontal = self.classic_scrollbar_thickness(AbsoluteAxis::Horizontal);
+        let (width, height) = match (vertical, horizontal) {
+            (Some(width), Some(height)) => (width, height),
+            (Some(only), None) | (None, Some(only)) if self.has_resize_corner() => (only, only),
+            _ => return None,
+        };
         let BarHost {
             port, is_on_left, ..
         } = self.bar_host();
@@ -448,6 +456,7 @@ impl BarHost<'_> {
     fn thumb(
         &self,
         scrollbar: &ClassicScrollbar,
+        view: f64,
         custom: Option<&(&CustomScrollbar, BarMoment)>,
     ) -> Option<Rect> {
         let track = scrollbar.track_length();
@@ -463,12 +472,11 @@ impl BarHost<'_> {
         }
         let ratio = scrollbar.ratio();
         let (start, end) = scrollbar.span();
-        let viewport = end - start;
         let shortest = custom.map_or_else(
             || (MIN_THUMB_LENGTH * ratio).floor(),
-            |(custom, moment)| custom.min_thumb_length(*moment, viewport),
+            |(custom, moment)| custom.min_thumb_length(*moment, end - start),
         );
-        let length = (track * viewport / (viewport + extent))
+        let length = (track * view / (view + extent))
             .round()
             .max(shortest)
             .min(track);
