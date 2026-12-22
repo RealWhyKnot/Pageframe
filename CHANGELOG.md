@@ -13,6 +13,7 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **dom:** Style scrollbar buttons and states (651af1a)
 - **dom:** Give pages their own scrollbars (51090c0)
 - **paint:** Give dark windows a dark canvas (e0fdd76)
+- **dom:** Draw soft hyphens like Chrome (3449af6)
 
 ### Changed
 
@@ -33,6 +34,7 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **paint:** Snap drawn backgrounds to pixels (e8ebbe1)
 - **paint:** Stack inset shadows in order (07c28e4)
 - **dom:** Keep control overflow inside (946a28f)
+- **dom:** Break lines after painted spans (3530635)
 
 ---
 
