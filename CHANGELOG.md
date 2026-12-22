@@ -4,15 +4,26 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 
 ## Unreleased
 
+### Added
+
+- **paint:** Add -webkit-text-stroke (62d324a)
+- **svg:** Draw masks, clips and patterns (140a18b)
+
 ### Changed
 
 - **paint:** Split render into submodules (5c42a6a)
 - Skip no-op redraws and align rAF (6dc79f5)
 - Speed up video blits and blurs (bee153a)
+- **paint:** Skip work for unseen content (7922de5)
 
 ### Fixed
 
 - Reuse decoder across rapid seeks (7b77910)
+- **text:** Pick the symbol fonts chrome uses (af034b3)
+- **dom:** Honor list type attributes (3247fa5)
+- Match chrome form controls (a97f6b5)
+- **paint:** Keep gradient stops in order (b27ddd9)
+- **dom:** Share svg definitions (dfd736d)
 
 ---
 
