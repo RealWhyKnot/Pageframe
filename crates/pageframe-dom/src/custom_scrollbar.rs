@@ -1,4 +1,5 @@
 use bitflags::bitflags;
+use markup5ever::local_name;
 use num_traits::ToPrimitive as _;
 use pageframe_traits::node_id::NodeId;
 use smallvec::SmallVec;
@@ -343,7 +344,14 @@ impl CustomScrollbar {
 
 pub(crate) fn may_style_scrollbars(node: &Node, style: &ComputedValues) -> bool {
     let scrolls = |overflow| matches!(overflow, Overflow::Scroll | Overflow::Auto);
+    let is_viewport_source = node.element_data().is_some_and(|element| {
+        matches!(
+            element.name.local,
+            local_name!("html") | local_name!("body")
+        )
+    });
     node.has_custom_scrollbar()
+        || is_viewport_source
         || scrolls(style.clone_overflow_x())
         || scrolls(style.clone_overflow_y())
 }

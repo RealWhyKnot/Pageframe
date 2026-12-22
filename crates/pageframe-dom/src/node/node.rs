@@ -1714,6 +1714,10 @@ impl Node {
         self.flags.contains(NodeFlags::CUSTOM_SCROLLBAR)
     }
 
+    pub(crate) fn scrolls_viewport(&self) -> bool {
+        self.tree().viewport_bars().root == Some(self.id)
+    }
+
     pub(crate) fn note_custom_scrollbar(&mut self, is_custom: bool) {
         self.flags.set(NodeFlags::CUSTOM_SCROLLBAR, is_custom);
     }
@@ -2030,7 +2034,7 @@ impl Node {
 
         // Descendants overwrite, so the innermost scroll container's thumb
         // wins. Thumb coords are border-box relative (unscrolled).
-        if bounds.matches_self {
+        if bounds.matches_self && !self.scrolls_viewport() {
             self.update_overflow_control(local_x, local_y, scale, control);
         }
 

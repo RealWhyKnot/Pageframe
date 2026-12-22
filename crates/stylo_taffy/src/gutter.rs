@@ -143,8 +143,15 @@ pub fn width(style: &ComputedValues, shown: ShownScrollbars) -> f32 {
 }
 
 #[must_use]
-pub fn viewport(style: &ComputedValues) -> taffy::Rect<f32> {
-    let gutter = reserved(style, ShownScrollbars::default());
+pub fn viewport(style: &ComputedValues, shown: ShownScrollbars) -> taffy::Rect<f32> {
+    let is_stable = style
+        .clone_scrollbar_gutter()
+        .contains(ScrollbarGutter::STABLE);
+    let gutter = if is_stable || shown.block {
+        block_thickness(style, shown)
+    } else {
+        0.0
+    };
     let start = if both_edges(style) { gutter } else { 0.0 };
     if style.writing_mode.is_vertical() {
         taffy::Rect {
@@ -158,7 +165,11 @@ pub fn viewport(style: &ComputedValues) -> taffy::Rect<f32> {
             left: start,
             right: gutter,
             top: 0.0,
-            bottom: 0.0,
+            bottom: if shown.inline {
+                inline_thickness(style, shown)
+            } else {
+                0.0
+            },
         }
     }
 }

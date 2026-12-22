@@ -11,6 +11,7 @@ use style::shared_lock::SharedRwLock;
 
 use crate::Node;
 use crate::custom_scrollbar::CustomScrollbar;
+use crate::layout::viewport_bars::ViewportBars;
 use crate::web_animations::AnimationRule;
 
 slotmap::new_key_type! {
@@ -49,6 +50,7 @@ pub struct NodeTree {
     /// so its offset lives here rather than on the node).
     viewport_scroll: crate::Point<f64>,
     viewport_size: taffy::Size<f32>,
+    viewport_bars: ViewportBars,
     device_scale: f32,
     quirks_mode: QuirksMode,
     web_animation_rules: HashMap<NodeId, AnimationRule>,
@@ -65,6 +67,7 @@ impl NodeTree {
             box_generation: 1,
             viewport_scroll: crate::Point::ZERO,
             viewport_size: taffy::Size::ZERO,
+            viewport_bars: ViewportBars::NONE,
             device_scale: 1.0,
             quirks_mode: QuirksMode::NoQuirks,
             web_animation_rules: HashMap::new(),
@@ -168,6 +171,32 @@ impl NodeTree {
     #[must_use]
     pub fn viewport_size(&self) -> taffy::Size<f32> {
         self.viewport_size
+    }
+
+    pub(crate) fn viewport_bars(&self) -> &ViewportBars {
+        &self.viewport_bars
+    }
+
+    pub(crate) fn set_viewport_bars(&mut self, bars: ViewportBars) {
+        self.viewport_bars = bars;
+    }
+
+    #[must_use]
+    pub fn visible_viewport_size(&self) -> taffy::Size<f32> {
+        let bars = self.viewport_bars.thickness();
+        taffy::Size {
+            width: (self.viewport_size.width - bars.width).max(0.0),
+            height: (self.viewport_size.height - bars.height).max(0.0),
+        }
+    }
+
+    #[must_use]
+    pub fn layout_viewport_size(&self) -> taffy::Size<f32> {
+        let insets = self.viewport_bars.insets;
+        taffy::Size {
+            width: (self.viewport_size.width - insets.left - insets.right).max(0.0),
+            height: (self.viewport_size.height - insets.top - insets.bottom).max(0.0),
+        }
     }
 
     pub(crate) fn set_viewport_size(&mut self, size: taffy::Size<f32>) {

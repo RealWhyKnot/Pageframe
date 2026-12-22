@@ -249,8 +249,90 @@ fn custom_spacing(custom: &CustomScrollbar, moment: BarMoment, length: f64) -> B
     }
 }
 
+struct BarHost<'tree> {
+    port: Rect,
+    is_on_left: bool,
+    min: crate::Point<f64>,
+    max: crate::Point<f64>,
+    offset: crate::Point<f64>,
+    custom: Option<&'tree CustomScrollbar>,
+}
+
 impl Node {
+    fn bar_host(&self) -> BarHost<'_> {
+        if self.scrolls_viewport() {
+            return self.viewport_bar_host();
+        }
+        let (min, max) = self.scroll_range();
+        BarHost {
+            port: self.scrollport(),
+            is_on_left: self.resizer_on_left(),
+            min,
+            max,
+            offset: *self.scroll_offset(),
+            custom: self.custom_scrollbar(),
+        }
+    }
+
+    fn viewport_bar_host(&self) -> BarHost<'_> {
+        let tree = self.tree();
+        let bars = tree.viewport_bars();
+        let full = tree.viewport_size();
+        let visible = tree.visible_viewport_size();
+        let room = |content: f32, visible: f32| f64::from(content - visible).max(0.0);
+        BarHost {
+            port: Rect::new(0.0, 0.0, f64::from(full.width), f64::from(full.height)),
+            is_on_left: false,
+            min: crate::Point::ZERO,
+            max: crate::Point {
+                x: room(bars.content.width, visible.width),
+                y: room(bars.content.height, visible.height),
+            },
+            offset: tree.viewport_scroll(),
+            custom: bars.custom_source.and_then(|id| tree.custom_scrollbar(id)),
+        }
+    }
+
+    fn viewport_bar_thickness(&self, axis: AbsoluteAxis) -> Option<f64> {
+        let bars = self.tree().viewport_bars();
+        let is_vertical_text = || {
+            self.primary_styles()
+                .is_some_and(|style| style.writing_mode.is_vertical())
+        };
+        let shown = bars.thickness();
+        let thickness = match axis {
+            AbsoluteAxis::Horizontal => shown.height,
+            AbsoluteAxis::Vertical => shown.width,
+        };
+        (thickness > 0.0 && !is_vertical_text()).then(|| f64::from(thickness))
+    }
+
+    #[must_use]
+    pub fn scrolled_view_length(&self, axis: AbsoluteAxis) -> f64 {
+        let (width, height) = if self.scrolls_viewport() {
+            let size = self.tree().visible_viewport_size();
+            (size.width, size.height)
+        } else {
+            (self.client_width(), self.client_height())
+        };
+        f64::from(match axis {
+            AbsoluteAxis::Horizontal => width,
+            AbsoluteAxis::Vertical => height,
+        })
+    }
+
+    pub(super) fn classic_scroll_extent(&self, axis: AbsoluteAxis) -> f64 {
+        let host = self.bar_host();
+        match axis {
+            AbsoluteAxis::Horizontal => host.max.x - host.min.x,
+            AbsoluteAxis::Vertical => host.max.y - host.min.y,
+        }
+    }
+
     fn classic_scrollbar_thickness(&self, axis: AbsoluteAxis) -> Option<f64> {
+        if self.scrolls_viewport() {
+            return self.viewport_bar_thickness(axis);
+        }
         let reserved = self.final_layout().scrollbar_size;
         let (gutter, is_shown) = match axis {
             AbsoluteAxis::Horizontal => (reserved.height, self.shows_inline_scrollbar()),
@@ -282,15 +364,6 @@ impl Node {
     }
 
     #[must_use]
-    pub fn has_classic_scrollbar(&self) -> bool {
-        self.classic_scrollbar_thickness(AbsoluteAxis::Vertical)
-            .is_some()
-            || self
-                .classic_scrollbar_thickness(AbsoluteAxis::Horizontal)
-                .is_some()
-    }
-
-    #[must_use]
     pub fn classic_scrollbar(&self, axis: AbsoluteAxis) -> Option<ClassicScrollbar> {
         let thickness = self.classic_scrollbar_thickness(axis)?;
         let crossing = self
@@ -299,8 +372,9 @@ impl Node {
                 AbsoluteAxis::Vertical => AbsoluteAxis::Horizontal,
             })
             .unwrap_or(0.0);
-        let port = self.scrollport();
-        let is_on_left = self.resizer_on_left();
+        let host = self.bar_host();
+        let port = host.port;
+        let is_on_left = host.is_on_left;
         let bar = match axis {
             AbsoluteAxis::Vertical => {
                 let left = if is_on_left {
@@ -320,10 +394,9 @@ impl Node {
                 Rect::new(left, port.y1 - thickness, right, port.y1)
             }
         };
-        let (min, max) = self.scroll_range();
         let extent = match axis {
-            AbsoluteAxis::Horizontal => max.x - min.x,
-            AbsoluteAxis::Vertical => max.y - min.y,
+            AbsoluteAxis::Horizontal => host.max.x - host.min.x,
+            AbsoluteAxis::Vertical => host.max.y - host.min.y,
         };
         let mut scrollbar = ClassicScrollbar {
             axis,
@@ -335,7 +408,7 @@ impl Node {
         };
         let (start, end) = scrollbar.span();
         let length = end - start;
-        let custom = self.custom_scrollbar().map(|custom| {
+        let custom = host.custom.map(|custom| {
             let moment = BarMoment {
                 axis,
                 hovered: None,
@@ -355,18 +428,32 @@ impl Node {
                 ..BarSpacing::default()
             }
         };
-        scrollbar.thumb = self.classic_thumb(&scrollbar, custom.as_ref());
+        scrollbar.thumb = host.thumb(&scrollbar, custom.as_ref());
         Some(scrollbar)
     }
 
-    fn classic_thumb(
+    #[must_use]
+    pub fn scrollbar_corner(&self) -> Option<Rect> {
+        let width = self.classic_scrollbar_thickness(AbsoluteAxis::Vertical)?;
+        let height = self.classic_scrollbar_thickness(AbsoluteAxis::Horizontal)?;
+        let BarHost {
+            port, is_on_left, ..
+        } = self.bar_host();
+        let left = if is_on_left { port.x0 } else { port.x1 - width };
+        Some(Rect::new(left, port.y1 - height, left + width, port.y1))
+    }
+}
+
+impl BarHost<'_> {
+    fn thumb(
         &self,
         scrollbar: &ClassicScrollbar,
         custom: Option<&(&CustomScrollbar, BarMoment)>,
     ) -> Option<Rect> {
         let track = scrollbar.track_length();
-        let (min, max) = self.scroll_range();
-        let offset = self.scroll_offset();
+        let Self {
+            min, max, offset, ..
+        } = self;
         let (extent, scrolled) = match scrollbar.axis {
             AbsoluteAxis::Horizontal => (max.x - min.x, offset.x - min.x),
             AbsoluteAxis::Vertical => (max.y - min.y, offset.y - min.y),
@@ -403,18 +490,5 @@ impl Node {
                 Rect::new(left, from, left + thickness, from + length)
             }
         })
-    }
-
-    #[must_use]
-    pub fn scrollbar_corner(&self) -> Option<Rect> {
-        let width = self.classic_scrollbar_thickness(AbsoluteAxis::Vertical)?;
-        let height = self.classic_scrollbar_thickness(AbsoluteAxis::Horizontal)?;
-        let port = self.scrollport();
-        let left = if self.resizer_on_left() {
-            port.x0
-        } else {
-            port.x1 - width
-        };
-        Some(Rect::new(left, port.y1 - height, left + width, port.y1))
     }
 }

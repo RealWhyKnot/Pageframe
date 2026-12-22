@@ -63,6 +63,7 @@ pub(crate) mod table;
 mod table_parts;
 mod table_strays;
 pub(crate) mod text_transform;
+pub(crate) mod viewport_bars;
 pub(crate) mod whole_shift;
 #[cfg(feature = "writing-mode")]
 pub(crate) mod writing_mode;

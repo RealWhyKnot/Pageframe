@@ -89,7 +89,7 @@ impl StickyScroller<'_> {
             Self::Viewport => {
                 let tree = anchor.tree();
                 let scroll = tree.viewport_scroll();
-                let size = tree.viewport_size();
+                let size = tree.layout_viewport_size();
                 rect_at(
                     scroll.x.to_f32().unwrap_or(0.0),
                     scroll.y.to_f32().unwrap_or(0.0),

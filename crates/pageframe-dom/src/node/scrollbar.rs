@@ -211,10 +211,10 @@ impl Node {
         let Some(thumb) = classic.thumb else {
             return 0.0;
         };
-        let (min, max) = self.scroll_range();
-        let (scroll_extent, thumb_len) = match classic.axis {
-            AbsoluteAxis::Horizontal => (max.x - min.x, thumb.width()),
-            AbsoluteAxis::Vertical => (max.y - min.y, thumb.height()),
+        let scroll_extent = self.classic_scroll_extent(classic.axis);
+        let thumb_len = match classic.axis {
+            AbsoluteAxis::Horizontal => thumb.width(),
+            AbsoluteAxis::Vertical => thumb.height(),
         };
         let track_play = classic.track_length() - thumb_len;
         if track_play <= 0.0 {
@@ -225,7 +225,7 @@ impl Node {
 
     pub(crate) fn scrollbar_at_local(&self, x_pos: f64, y_pos: f64) -> Option<ScrollbarRef> {
         let point = kurbo::Point::new(x_pos, y_pos);
-        let in_port = self.scrollport().contains(point);
+        let in_port = self.scrolls_viewport() || self.scrollport().contains(point);
         for axis in [AbsoluteAxis::Vertical, AbsoluteAxis::Horizontal] {
             if let Some(classic) = self.classic_scrollbar(axis) {
                 if in_port && let Some(part) = classic.part_at(point) {

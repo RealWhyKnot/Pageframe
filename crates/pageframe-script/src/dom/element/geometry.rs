@@ -1,6 +1,5 @@
 //! Layout-dependent element dimensions and bounding rectangles.
 
-use crate::convert::to_f32;
 use crate::dom::node_or_null;
 use crate::dom::{dom_ctx, this_node_id};
 use boa_engine::js_string;
@@ -82,7 +81,7 @@ fn client_size(
     this: &JsValue,
     context: &mut Context,
     axis: impl FnOnce(&pageframe_dom::Node) -> f32,
-    viewport_axis: impl FnOnce(&pageframe_dom::Node, (f32, f32)) -> f32,
+    viewport_axis: impl FnOnce((f32, f32)) -> f32,
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
@@ -92,13 +91,10 @@ fn client_size(
         return Ok(JsValue::from(0.0));
     };
     let value = if node_id == doc.root_element().id {
-        let viewport = doc.viewport();
-        let scale = viewport.scale();
-        let size = (
-            to_f32(viewport.window_size.0) / scale,
-            to_f32(viewport.window_size.1) / scale,
-        );
-        viewport_axis(node, size)
+        {
+            let size = doc.visible_viewport_size();
+            viewport_axis((size.width, size.height))
+        }
     } else {
         axis(node)
     };
@@ -114,7 +110,7 @@ pub(super) fn client_width(
         this,
         context,
         pageframe_dom::Node::client_width,
-        |node, (width, _)| width - node.final_layout().scrollbar_size.width,
+        |(width, _)| width,
     )
 }
 
@@ -167,7 +163,7 @@ pub(super) fn client_height(
         this,
         context,
         pageframe_dom::Node::client_height,
-        |node, (_, height)| height - node.final_layout().scrollbar_size.height,
+        |(_, height)| height,
     )
 }
 

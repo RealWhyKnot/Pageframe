@@ -28,7 +28,7 @@ struct Palette {
 impl ElementCx<'_, '_> {
     pub(super) fn draw_classic_scrollbars(&self, scene: &mut impl PaintScene) {
         let clip = self.frame.padding_box;
-        if clip.width() <= 0.0 || clip.height() <= 0.0 {
+        if self.scrolls_viewport() || clip.width() <= 0.0 || clip.height() <= 0.0 {
             return;
         }
         let bars = [AbsoluteAxis::Vertical, AbsoluteAxis::Horizontal]
@@ -43,21 +43,47 @@ impl ElementCx<'_, '_> {
         if needs_clip {
             scene.push_clip_layer(Fill::NonZero, self.transform, &clip);
         }
-        if let Some(custom) = self.node.custom_scrollbar() {
-            self.draw_custom_scrollbars(scene, custom, &bars);
-        } else {
-            let palette = self.scrollbar_palette();
-            for bar in bars.iter().flatten() {
-                self.draw_classic_scrollbar(scene, bar, &palette);
-            }
-            if let Some(corner) = self.node.scrollbar_corner() {
-                let corner = self.device_bar_rect(corner);
-                scene.fill(Fill::NonZero, self.transform, palette.track, None, &corner);
-            }
-        }
+        self.draw_bars(scene, self.node.custom_scrollbar(), &bars);
         if needs_clip {
             scene.pop_layer();
         }
+    }
+
+    pub(super) fn draw_viewport_scrollbars(&self, scene: &mut impl PaintScene, canvas: Color) {
+        let bars = [AbsoluteAxis::Vertical, AbsoluteAxis::Horizontal]
+            .map(|axis| self.node.classic_scrollbar(axis));
+        let custom = self.context.dom.viewport_custom_scrollbar();
+        if custom.is_some() {
+            for bar in bars.iter().flatten() {
+                let bar = self.device_bar_rect(bar.bar);
+                scene.fill(Fill::NonZero, self.transform, canvas, None, &bar);
+            }
+        }
+        self.draw_bars(scene, custom, &bars);
+    }
+
+    fn draw_bars(
+        &self,
+        scene: &mut impl PaintScene,
+        custom: Option<&CustomScrollbar>,
+        bars: &[Option<ClassicScrollbar>; 2],
+    ) {
+        if let Some(custom) = custom {
+            self.draw_custom_scrollbars(scene, custom, bars);
+            return;
+        }
+        let palette = self.scrollbar_palette();
+        for bar in bars.iter().flatten() {
+            self.draw_classic_scrollbar(scene, bar, &palette);
+        }
+        if let Some(corner) = self.node.scrollbar_corner() {
+            let corner = self.device_bar_rect(corner);
+            scene.fill(Fill::NonZero, self.transform, palette.track, None, &corner);
+        }
+    }
+
+    fn scrolls_viewport(&self) -> bool {
+        Some(self.node.id) == self.context.root_element_id
     }
 
     fn draw_custom_scrollbars(
@@ -196,6 +222,9 @@ impl ElementCx<'_, '_> {
     }
 
     fn device_bar_offset(&self) -> Vec2 {
+        if self.scrolls_viewport() {
+            return Vec2::ZERO;
+        }
         let border = self.node.final_layout().border;
         let padding_box = self.frame.padding_box;
         Vec2::new(

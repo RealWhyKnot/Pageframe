@@ -643,16 +643,12 @@ impl BaseDocument {
     ///
     /// TODO: update taffy to use an associated type instead of slab key
     /// TODO: update taffy to support traited styles so we don't even need to rely on taffy for storage
-    pub fn resolve_layout(&mut self) {
+    pub(crate) fn lay_out_viewport(
+        &mut self,
+        shown: stylo_taffy::gutter::ShownScrollbars,
+    ) -> taffy::Rect<f32> {
         let size = self.stylist.device().au_viewport_size();
-        let scale = self.viewport.scale();
-        let gutter = self
-            .root_element()
-            .primary_styles()
-            .map_or(taffy::Rect::zero(), |style| {
-                stylo_taffy::gutter::viewport(&style)
-                    .map(|px| stylo_taffy::layout_unit_px(px, scale))
-            });
+        let gutter = self.viewport_insets(shown);
         let viewport = taffy::Size {
             width: (size.width.to_f32_px() - gutter.left - gutter.right).max(0.0),
             height: (size.height.to_f32_px() - gutter.top - gutter.bottom).max(0.0),
@@ -670,6 +666,7 @@ impl BaseDocument {
 
         let snap = crate::layout::round::DeviceSnap::new(self.viewport.scale());
         self.forget_rounding_at_another_scale();
+        self.forget_sizes_for_another_view(viewport);
         {
             let mut state = LayoutPassState::new(self);
             state.settle_relayout_boundaries();
@@ -711,7 +708,6 @@ impl BaseDocument {
             crate::layout::round::round_layout(&mut state, root_element_id, snap);
         }
 
-        // println!("\n\n");
-        // taffy::print_tree(self, root_node_id)
+        gutter
     }
 }

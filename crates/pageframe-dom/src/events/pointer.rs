@@ -503,10 +503,7 @@ fn press_scrollbar(
     let Some(node) = doc.get_node(scrollbar.node_id) else {
         return;
     };
-    let viewport = f64::from(match scrollbar.axis {
-        AbsoluteAxis::Horizontal => node.client_width(),
-        AbsoluteAxis::Vertical => node.client_height(),
-    });
+    let viewport = node.scrolled_view_length(scrollbar.axis);
     let page = (viewport * SCROLLBAR_PAGE_RATIO).max(1.0);
     let amount = match scrollbar.part {
         ScrollbarPart::Bar | ScrollbarPart::Thumb => return,

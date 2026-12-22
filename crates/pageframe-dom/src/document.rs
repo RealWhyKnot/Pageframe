@@ -515,6 +515,8 @@ pub(crate) struct DocumentScratch {
     pub(crate) keyed_children: Vec<((i32, i32), NodeId)>,
     pub(crate) layout_changed_nodes: Vec<(NodeId, bool)>,
     pub(crate) rounded_scale: f32,
+    pub(crate) laid_out_view: taffy::Size<f32>,
+    pub(crate) laid_out_nodes: usize,
     pub(crate) relayout_boundaries: Vec<crate::layout::boundary::RelayoutBoundary>,
 }
 
@@ -2392,6 +2394,23 @@ impl BaseDocument {
             .any(|last| last.elapsed() < FADE_DELAY + FADE_DURATION)
     }
 
+    fn viewport_scrollbar_at(&self, pos_x: f32, pos_y: f32) -> Option<crate::node::ScrollbarRef> {
+        let root = self.nodes.get(self.nodes.viewport_bars().root?)?;
+        let scroll = self.viewport_scroll();
+        root.scrollbar_at_local(f64::from(pos_x) - scroll.x, f64::from(pos_y) - scroll.y)
+    }
+
+    #[must_use]
+    pub fn viewport_custom_scrollbar(&self) -> Option<&crate::CustomScrollbar> {
+        let source = self.nodes.viewport_bars().custom_source?;
+        self.nodes.custom_scrollbar(source)
+    }
+
+    #[must_use]
+    pub fn visible_viewport_size(&self) -> taffy::Size<f32> {
+        self.nodes.visible_viewport_size()
+    }
+
     pub(crate) fn hit_with_control(
         &self,
         pos_x: f32,
@@ -2406,6 +2425,16 @@ impl BaseDocument {
             return (None, None);
         }
         let mut control = None;
+        if let Some(scrollbar) = self.viewport_scrollbar_at(pos_x, pos_y) {
+            let hit = HitResult {
+                node_id: scrollbar.node_id,
+                x: pos_x,
+                y: pos_y,
+                is_text: false,
+            };
+            let control = crate::node::OverflowControl::Scrollbar(scrollbar);
+            return (Some(hit), Some(control));
+        }
         if let Some(hit) = self.hit_top_layer(pos_x, pos_y, &mut control) {
             return (Some(hit), control);
         }

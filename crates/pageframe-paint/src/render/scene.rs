@@ -1,5 +1,5 @@
 use super::{DeferredPaint, PageframeDomPainter};
-use crate::color::ToColorColor as _;
+use crate::color::{Color, ToColorColor as _};
 use crate::debug_overlay::render_debug_overlay;
 use kurbo::{Affine, Point, Rect, Vec2};
 use pageframe_dom::CopyStyleGetters;
@@ -58,6 +58,16 @@ impl<'dom> PageframeDomPainter<'dom, '_> {
             viewport_clip_rect,
         );
         self.draw_top_layer(scene, viewport_clip_rect);
+        if !self.backdrop_reached.get() {
+            let origin = Affine::translate((self.initial_x, self.initial_y));
+            let canvas = background_color
+                .map(|color| color.as_srgb_color())
+                .filter(|color| color.components[3] > 0.0)
+                .or_else(|| super::dark_canvas(self.dom))
+                .unwrap_or(Color::WHITE);
+            self.element_cx(root_element, *root_element.final_layout(), origin, None)
+                .draw_viewport_scrollbars(scene, canvas);
+        }
         self.draw_select_popup(scene);
         self.draw_date_popup(scene);
         self.draw_tooltip(scene);

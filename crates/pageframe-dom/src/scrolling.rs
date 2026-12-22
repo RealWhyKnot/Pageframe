@@ -5,6 +5,7 @@ use num_traits::ToPrimitive;
 use pageframe_traits::deep_stack::with_deep_stack;
 use pageframe_traits::events::{DomEvent, DomEventData, PageframeScrollEvent};
 use pageframe_traits::node_id::NodeId;
+use style::properties::generated::longhands::position::computed_value::T as Position;
 use style::values::computed::Overflow;
 use stylo_taffy::CopyStyleGetters;
 use web_time::{SystemTime, UNIX_EPOCH};
@@ -145,6 +146,37 @@ fn ease_in_out_cubic(progress: f64) -> f64 {
         let factor = 2.0 * progress - 2.0;
         1.0 + (factor * factor * factor) / 2.0
     }
+}
+
+fn page_reach(node: &crate::Node) -> Option<taffy::Size<f32>> {
+    let style = node.primary_styles()?;
+    if style.clone_position() != Position::Absolute || node.flags.is_in_top_layer() {
+        return None;
+    }
+    let layout = node.final_layout();
+    let (overflow_x, overflow_y) = (style.clone_overflow_x(), style.clone_overflow_y());
+    let reach = |overflow, size: f32, content: f32| {
+        if overflow == Overflow::Visible {
+            size.max(content)
+        } else {
+            size
+        }
+    };
+    let content = layout.scrollable_overflow_rect;
+    let width = reach(
+        overflow_x,
+        layout.size.width,
+        layout.border.left + content.right(),
+    );
+    let height = reach(
+        overflow_y,
+        layout.size.height,
+        layout.border.top + content.bottom(),
+    );
+    Some(taffy::Size {
+        width: layout.location.x + width,
+        height: layout.location.y + height,
+    })
 }
 
 impl BaseDocument {
@@ -332,18 +364,14 @@ impl BaseDocument {
                 if let Some(root) = self.try_root_element() {
                     let root_id = root.id;
                     let content = self.viewport_content_size();
-                    let scale = f64::from(self.viewport.scale());
+                    let (client_width, client_height) = self.visible_viewport();
                     let event = PageframeScrollEvent {
                         scroll_top: offset.y,
                         scroll_left: offset.x,
                         scroll_width: scroll_size_to_i32(f64::from(content.width)),
                         scroll_height: scroll_size_to_i32(f64::from(content.height)),
-                        client_width: scroll_size_to_i32(
-                            f64::from(self.viewport.window_size.0) / scale,
-                        ),
-                        client_height: scroll_size_to_i32(
-                            f64::from(self.viewport.window_size.1) / scale,
-                        ),
+                        client_width: scroll_size_to_i32(client_width),
+                        client_height: scroll_size_to_i32(client_height),
                     };
                     dispatch_event(DomEvent::new(root_id, DomEventData::Scroll(event)));
                 }
@@ -485,9 +513,7 @@ impl BaseDocument {
                 let content = self.viewport_content_size();
                 let (content_width, content_height) =
                     (f64::from(content.width), f64::from(content.height));
-                let scale = f64::from(self.viewport.scale());
-                let window_width = f64::from(self.viewport.window_size.0) / scale;
-                let window_height = f64::from(self.viewport.window_size.1) / scale;
+                let (window_width, window_height) = self.visible_viewport();
                 let current = self.viewport_scroll();
                 let (overflow_x, overflow_y) = self.viewport_overflow();
                 let range = |content: f64, window: f64, overflow: Overflow, current: f64| {
@@ -529,7 +555,18 @@ impl BaseDocument {
         }
     }
 
-    fn viewport_content_size(&self) -> taffy::Size<f32> {
+    fn visible_viewport(&self) -> (f64, f64) {
+        let scale = f64::from(self.viewport.scale());
+        let bars = self.nodes.viewport_bars().thickness();
+        let width = f64::from(self.viewport.window_size.0) / scale;
+        let height = f64::from(self.viewport.window_size.1) / scale;
+        (
+            (width - f64::from(bars.width)).max(0.0),
+            (height - f64::from(bars.height)).max(0.0),
+        )
+    }
+
+    pub(crate) fn viewport_content_size(&self) -> taffy::Size<f32> {
         use style::values::computed::Contain;
 
         let Some(root) = self.try_root_element() else {
@@ -544,14 +581,22 @@ impl BaseDocument {
         if contained {
             size
         } else {
-            taffy::Size {
+            let in_flow = taffy::Size {
                 width: size.width.max(root.scroll_width()),
                 height: size.height.max(root.scroll_height()),
-            }
+            };
+            root.hoisted_children()
+                .iter()
+                .filter_map(|&id| self.nodes.get(id))
+                .filter_map(page_reach)
+                .fold(in_flow, |content, reach| taffy::Size {
+                    width: content.width.max(reach.width),
+                    height: content.height.max(reach.height),
+                })
         }
     }
 
-    fn viewport_overflow(&self) -> (Overflow, Overflow) {
+    pub(crate) fn viewport_overflow(&self) -> (Overflow, Overflow) {
         let visible = (Overflow::Visible, Overflow::Visible);
         let Some(root) = self.try_root_element() else {
             return visible;
@@ -808,9 +853,7 @@ impl BaseDocument {
                 moves.push((id, end));
             }
         }
-        let scale = f64::from(self.viewport.scale());
-        let viewport_width = f64::from(self.viewport.window_size.0) / scale;
-        let viewport_height = f64::from(self.viewport.window_size.1) / scale;
+        let (viewport_width, viewport_height) = self.visible_viewport();
         let target_x = Self::aligned_scroll_offset(
             self.viewport_scroll().x,
             viewport_width,
