@@ -14,6 +14,7 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **dom:** Give pages their own scrollbars (51090c0)
 - **paint:** Give dark windows a dark canvas (e0fdd76)
 - **dom:** Draw soft hyphens like Chrome (3449af6)
+- **dom:** Lay out subgrids like Chrome (24e2735)
 
 ### Changed
 
@@ -21,6 +22,7 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - Skip no-op redraws and align rAF (6dc79f5)
 - Speed up video blits and blurs (bee153a)
 - **paint:** Skip work for unseen content (7922de5)
+- **dom:** Skip far rows in long lists (109b343)
 
 ### Fixed
 
