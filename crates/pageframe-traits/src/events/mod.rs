@@ -158,6 +158,7 @@ pub enum DomEventData {
     TouchCancel(PageframePointerEvent),
 
     Scroll(PageframeScrollEvent),
+    ScrollEnd(PageframeScrollEvent),
     Wheel(PageframeWheelEvent),
 
     Click(PageframePointerEvent),
@@ -226,6 +227,7 @@ impl DomEventData {
             Self::TouchCancel { .. } => "touchcancel",
 
             Self::Scroll { .. } => "scroll",
+            Self::ScrollEnd { .. } => "scrollend",
             Self::Wheel { .. } => "wheel",
 
             Self::Click { .. } => "click",
@@ -284,6 +286,7 @@ impl DomEventData {
             Self::TouchCancel { .. } => DomEventKind::TouchCancel,
 
             Self::Scroll { .. } => DomEventKind::Scroll,
+            Self::ScrollEnd { .. } => DomEventKind::ScrollEnd,
             Self::Wheel { .. } => DomEventKind::Wheel,
 
             Self::Click { .. } => DomEventKind::Click,
@@ -357,6 +360,7 @@ impl DomEventData {
             | Self::MouseLeave { .. }
             | Self::TouchCancel { .. }
             | Self::Scroll { .. }
+            | Self::ScrollEnd { .. }
             | Self::Input { .. }
             | Self::Change { .. }
             | Self::Focus { .. }
@@ -410,6 +414,7 @@ impl DomEventData {
             | Self::MouseEnter { .. }
             | Self::MouseLeave { .. }
             | Self::Scroll { .. }
+            | Self::ScrollEnd { .. }
             | Self::Focus { .. }
             | Self::Blur { .. }
             | Self::AppleStandardKeybinding { .. } => false,

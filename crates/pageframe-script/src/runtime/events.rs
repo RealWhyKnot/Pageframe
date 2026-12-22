@@ -6,9 +6,9 @@ use pageframe_dom::{BaseDocument, NodeId};
 use pageframe_traits::events::{DomEvent, DomEventData, EventState};
 
 use super::ScriptRuntime;
-use crate::dom::dispatch::{dispatch_on_window, dispatch_to_chain};
+use crate::dom::dispatch::{dispatch_at_window, dispatch_on_window, dispatch_to_chain, event_path};
 use crate::dom::event::{EventInit, EventRef, create_event, create_event_for_dom_event};
-use crate::dom::event_fields::set_current_target;
+use crate::dom::event_fields::{BUBBLING_PHASE, set_current_target, set_phase};
 use crate::dom::{dom_ctx, js_str, node_wrapper};
 use crate::state::{DomCtx, Listener};
 
@@ -184,17 +184,29 @@ impl ScriptRuntime {
         event: &DomEvent,
         event_state: &mut EventState,
     ) -> bool {
-        let name = event.name().to_string();
+        let name = event.name();
+        let page = self.scrolled_page(event).map(|page| [page]);
+        let bubbles = event.bubbles || page.is_some();
+        let path;
+        let is_captured = self.ctx.state.borrow().captured_events.contains(name);
+        let chain: &[NodeId] = match &page {
+            Some(page) => page,
+            None if is_captured && !bubbles => {
+                path = event_path(&self.ctx, event.target).0;
+                &path
+            }
+            None => chain,
+        };
         let mut any_called = self.dispatch_event_inner(
             chain,
-            &name,
-            event.bubbles,
+            name,
+            bubbles,
             |ctx, target, context| {
                 create_event_for_dom_event(
                     ctx,
                     &event.data,
                     EventInit {
-                        bubbles: event.bubbles,
+                        bubbles,
                         cancelable: event.cancelable,
                     },
                     target,
@@ -257,6 +269,18 @@ impl ScriptRuntime {
                 element.name.local == pageframe_dom::local_name!("input")
                     && matches!(element.input_type().as_deref(), Some("checkbox" | "radio"))
             })
+    }
+
+    fn scrolled_page(&self, event: &DomEvent) -> Option<NodeId> {
+        if !matches!(
+            event.data,
+            DomEventData::Scroll(_) | DomEventData::ScrollEnd(_)
+        ) {
+            return None;
+        }
+        let doc = self.ctx.doc.borrow();
+        let is_page = doc.try_root_element()?.id == event.target;
+        is_page.then(|| doc.root_node().id)
     }
 
     /// Dispatch an event named `name` along `chain`, using `make_event` to lazily
@@ -328,6 +352,7 @@ impl ScriptRuntime {
 
         let mut any_called = dispatch_to_chain(&ctx, context, chain, name, bubbles, &event_obj);
         if bubbles && !event_ref(&event_obj, &|event| event.stopped.get()) {
+            set_phase(&event_obj, BUBBLING_PHASE, context);
             any_called |= dispatch_on_window(&ctx, context, name, &event_obj);
         }
 
@@ -376,7 +401,7 @@ impl ScriptRuntime {
         let context = &mut self.context;
         let global: JsValue = context.global_object().into();
         let event_obj = create_event(&ctx, name, EventInit::PLAIN, &global);
-        let any_called = dispatch_on_window(&ctx, context, name, &event_obj);
+        let any_called = dispatch_at_window(&ctx, context, name, &event_obj);
         if any_called {
             self.run_jobs("event microtasks");
         }
@@ -400,19 +425,20 @@ pub(super) fn window_add_event_listener(
         return Ok(JsValue::undefined());
     };
 
-    let once = match args.get(2).and_then(JsValue::as_object) {
-        Some(options) => options.get(js_string!("once"), context)?.to_boolean(),
-        None => false,
-    };
+    let (capture, once) = crate::dom::listeners::listener_options(args, context)?;
     let mut state = ctx.state.borrow_mut();
+    if capture && !state.captured_events.contains(&event_type) {
+        state.captured_events.insert(event_type.clone());
+    }
     let listeners = state.window_listeners.entry(event_type).or_default();
-    if !listeners
-        .iter()
-        .any(|listener| !listener.handler && JsObject::equals(&listener.callback, &callback))
-    {
+    if !listeners.iter().any(|listener| {
+        !listener.handler
+            && JsObject::equals(&listener.callback, &callback)
+            && listener.capture == capture
+    }) {
         listeners.push(Listener {
             callback,
-            capture: false,
+            capture,
             once,
             handler: false,
         });
@@ -431,11 +457,13 @@ pub(super) fn window_remove_event_listener(
     let Some(callback) = args.get(1).and_then(JsValue::as_object) else {
         return Ok(JsValue::undefined());
     };
+    let (capture, _) = crate::dom::listeners::listener_options(args, context)?;
 
     let mut state = ctx.state.borrow_mut();
     if let Some(listeners) = state.window_listeners.get_mut(&event_type) {
         listeners.retain(|listener| {
-            listener.handler || !JsObject::equals(&listener.callback, &callback)
+            listener.handler
+                || !(JsObject::equals(&listener.callback, &callback) && listener.capture == capture)
         });
     }
     Ok(JsValue::undefined())

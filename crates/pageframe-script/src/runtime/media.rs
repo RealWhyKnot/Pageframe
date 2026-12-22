@@ -7,7 +7,7 @@ use web_time::{Duration, Instant};
 
 use super::ScriptRuntime;
 use crate::convert::{saturate, to_f32};
-use crate::dom::dispatch::dispatch_to_chain;
+use crate::dom::dispatch::dispatch_without_bubbling;
 use crate::dom::event::{EventInit, create_event};
 use crate::dom::event_fields::{NONE, set_current_target, set_phase};
 use crate::dom::image::{ImageState, image_state};
@@ -77,7 +77,7 @@ impl ScriptRuntime {
             if let Some(state) = event.downcast_ref::<crate::dom::event::EventRef>() {
                 state.cancelable.set(false);
             }
-            dispatch_to_chain(&ctx, &mut self.context, &[node_id], name, false, &event);
+            dispatch_without_bubbling(&ctx, &mut self.context, node_id, name, &event);
             set_current_target(&event, &JsValue::null(), &mut self.context);
             set_phase(&event, NONE, &mut self.context);
         }

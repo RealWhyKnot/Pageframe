@@ -6,6 +6,7 @@ use super::{NativeFnPtr, define_accessor, define_value};
 
 pub(crate) const NONE: u8 = 0;
 pub(crate) const AT_TARGET: u8 = 2;
+pub(crate) const CAPTURING_PHASE: u8 = 1;
 pub(crate) const BUBBLING_PHASE: u8 = 3;
 
 const GETTERS: [(&str, NativeFnPtr); 10] = [

@@ -493,9 +493,14 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
     }
 
     fn process_queue(&mut self) {
+        let mut has_reported_scrolls = false;
         loop {
             let queued = self.doc.inner_mut().take_queued_events();
             self.queue.extend(queued);
+            if self.queue.is_empty() && !has_reported_scrolls {
+                has_reported_scrolls = true;
+                self.queue.extend(self.doc.inner_mut().take_scroll_events());
+            }
             let Some(mut event) = self.queue.pop_front() else {
                 return;
             };

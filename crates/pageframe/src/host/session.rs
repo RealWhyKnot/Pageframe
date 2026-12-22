@@ -336,7 +336,7 @@ impl HostSession {
 
     #[must_use]
     pub fn next_wake(&self) -> Option<Instant> {
-        if self.fresh || self.shared.has_pending() {
+        if self.fresh || self.shared.has_pending() || self.doc.inner().has_queued_events() {
             return Some(Instant::now());
         }
         self.doc.next_timer_deadline()
@@ -345,6 +345,12 @@ impl HostSession {
     pub fn take_redraw(&mut self) -> bool {
         let requested = self.shared.take_redraw();
         std::mem::take(&mut self.dirty) || requested
+    }
+
+    #[cfg(any(feature = "gpu", feature = "software"))]
+    pub(super) fn start_frame(&mut self) {
+        self.doc.start_frame();
+        self.drain_ipc();
     }
 
     pub fn resolve(&mut self) {

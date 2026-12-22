@@ -190,6 +190,7 @@ impl<Window: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static> Pagefra
             return;
         }
         let time = self.session.animation_time();
+        self.session.start_frame();
         #[cfg(feature = "gpu")]
         let status;
         let animating = {

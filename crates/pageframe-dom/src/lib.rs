@@ -80,6 +80,7 @@ mod resolved_grid;
 mod resolved_style;
 mod script_fallback;
 /// Scrolling of nodes and the viewport, and scroll animations.
+mod scroll_report;
 mod scrolling;
 mod scrolling_element;
 mod select;

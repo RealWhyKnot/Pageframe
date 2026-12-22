@@ -82,6 +82,7 @@ pub(crate) struct RuntimeState {
     pub cleared_inline_handlers: HashMap<NodeId, HashSet<String>>,
     /// Event listeners registered on `window`.
     pub window_listeners: ListenerMap,
+    pub captured_events: HashSet<String>,
     /// Pending timers (`setTimeout`/`setInterval`/`requestAnimationFrame`)
     pub timers: TimerQueue,
     /// The clock driving timer deadlines and `Date`

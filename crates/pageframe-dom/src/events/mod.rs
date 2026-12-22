@@ -149,6 +149,7 @@ fn map_dom_event_to_ui_event(
         | DomEventData::Input(_)
         | DomEventData::Change(_)
         | DomEventData::Scroll(_)
+        | DomEventData::ScrollEnd(_)
         | DomEventData::Focus(_)
         | DomEventData::Blur(_)
         | DomEventData::FocusIn(_)
@@ -291,7 +292,7 @@ pub(crate) fn handle_dom_event<F: FnMut(DomEvent)>(
             handle_ime_event(doc, event.clone(), dispatch_event);
         }
         DomEventData::Wheel(event) => {
-            handle_wheel(doc, target_node_id, event, dispatch_event);
+            handle_wheel(doc, event);
         }
         DomEventData::MouseMove(_)
         | DomEventData::MouseDown(_)
@@ -315,6 +316,7 @@ pub(crate) fn handle_dom_event<F: FnMut(DomEvent)>(
         | DomEventData::TouchEnd(_)
         | DomEventData::TouchCancel(_)
         | DomEventData::Scroll(_)
+        | DomEventData::ScrollEnd(_)
         | DomEventData::Focus(_)
         | DomEventData::Blur(_)
         | DomEventData::FocusIn(_)

@@ -256,6 +256,16 @@ pub trait Document: Any + 'static {
         false
     }
 
+    fn start_frame(&mut self) {
+        let mut doc = self.inner_mut();
+        doc.resolve_scroll_animation();
+        let has_events = doc.has_queued_events();
+        drop(doc);
+        if has_events {
+            self.poll(None);
+        }
+    }
+
     /// Get the [`Document`]'s id
     fn id(&self) -> usize {
         self.inner().id

@@ -26,6 +26,7 @@ pub enum DomEventKind {
     TouchCancel,
 
     Scroll,
+    ScrollEnd,
     Wheel,
 
     Click,
@@ -93,6 +94,7 @@ impl FromStr for DomEventKind {
             "touchcancel" => Ok(Self::TouchCancel),
 
             "scroll" => Ok(Self::Scroll),
+            "scrollend" => Ok(Self::ScrollEnd),
             "wheel" => Ok(Self::Wheel),
 
             "click" => Ok(Self::Click),

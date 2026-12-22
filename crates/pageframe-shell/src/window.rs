@@ -449,6 +449,7 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
         self.ios_request_redraw.set(false);
         let animation_time = self.current_animation_time();
         let is_visible = self.is_visible;
+        self.doc.start_frame();
 
         let mut inner = self.doc.inner_mut();
         inner.resolve(animation_time);
@@ -477,7 +478,13 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
             (width, height),
             insets,
         );
+        let has_events = inner.has_queued_events();
         drop(inner);
+        if has_events {
+            let window_id = self.window_id();
+            self.proxy
+                .send_event(PageframeShellEvent::Poll { window_id });
+        }
         self.finish_frame(outcome, is_animating);
     }
 

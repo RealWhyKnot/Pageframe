@@ -5,8 +5,8 @@ use smallvec::SmallVec;
 
 use super::event::EventRef;
 use super::event_fields::{
-    AT_TARGET, BUBBLING_PHASE, NONE, event_bubbles, event_type, set_current_target, set_phase,
-    set_target,
+    AT_TARGET, BUBBLING_PHASE, CAPTURING_PHASE, NONE, event_bubbles, event_type,
+    set_current_target, set_phase, set_target,
 };
 use super::listeners::{cancel_if_false, handler_key, own_data_handler, resolve_inline_handler};
 use super::{dom_ctx, dom_exception, node_wrapper, this_node_id};
@@ -19,14 +19,22 @@ pub(crate) fn event_flag(event: &JsObject, read: fn(&EventRef) -> bool) -> bool 
         .is_some_and(|event| read(&event))
 }
 
-fn take_listeners(listeners: Option<&mut Vec<Listener>>) -> Vec<(JsObject, bool)> {
+#[derive(Clone, Copy, PartialEq)]
+enum Pass {
+    Capture,
+    Bubble,
+}
+
+fn take_listeners(listeners: Option<&mut Vec<Listener>>, pass: Pass) -> Vec<(JsObject, bool)> {
     match listeners {
         Some(listeners) => {
+            let is_called = |listener: &Listener| listener.capture == (pass == Pass::Capture);
             let cloned = listeners
                 .iter()
+                .filter(|listener| is_called(listener))
                 .map(|listener| (listener.callback.clone(), listener.handler))
                 .collect();
-            listeners.retain(|listener| !listener.once);
+            listeners.retain(|listener| !(listener.once && is_called(listener)));
             cloned
         }
         None => Vec::new(),
@@ -68,21 +76,95 @@ pub(crate) fn dispatch_on_window(
     name: &str,
     event: &JsObject,
 ) -> bool {
-    let listeners = take_listeners(ctx.state.borrow_mut().window_listeners.get_mut(name));
+    call_window_listeners(ctx, context, name, event, Pass::Bubble)
+}
+
+pub(crate) fn dispatch_at_window(
+    ctx: &DomCtx,
+    context: &mut Context,
+    name: &str,
+    event: &JsObject,
+) -> bool {
+    set_phase(event, AT_TARGET, context);
+    let any_called = call_window_listeners(ctx, context, name, event, Pass::Capture);
+    if event_flag(event, |event| event.stopped_immediate.get()) {
+        return any_called;
+    }
+    any_called | dispatch_on_window(ctx, context, name, event)
+}
+
+fn call_window_listeners(
+    ctx: &DomCtx,
+    context: &mut Context,
+    name: &str,
+    event: &JsObject,
+    pass: Pass,
+) -> bool {
+    let listeners = take_listeners(ctx.state.borrow_mut().window_listeners.get_mut(name), pass);
     let global = context.global_object();
-    let callbacks = with_fallback(listeners, &global, &handler_key(name), context);
+    let callbacks = match pass {
+        Pass::Capture => listeners,
+        Pass::Bubble => with_fallback(listeners, &global, &handler_key(name), context),
+    };
     if callbacks.is_empty() {
         return false;
     }
     let global: JsValue = global.into();
     set_current_target(event, &global, context);
+    call_all(ctx, context, callbacks, &global, event);
+    true
+}
+
+fn call_all(
+    ctx: &DomCtx,
+    context: &mut Context,
+    callbacks: Vec<(JsObject, bool)>,
+    this: &JsValue,
+    event: &JsObject,
+) {
     for callback in callbacks {
-        invoke(ctx, context, callback, &global, event);
+        invoke(ctx, context, callback, this, event);
         if event_flag(event, |event| event.stopped_immediate.get()) {
             break;
         }
     }
-    true
+}
+
+fn capture(
+    ctx: &DomCtx,
+    context: &mut Context,
+    chain: &[NodeId],
+    name: &str,
+    event: &JsObject,
+) -> bool {
+    set_phase(event, CAPTURING_PHASE, context);
+    let reaches_window = name != "load";
+    let mut any_called =
+        reaches_window && call_window_listeners(ctx, context, name, event, Pass::Capture);
+    for (index, &node_id) in chain.iter().enumerate().rev() {
+        if event_flag(event, |event| event.stopped.get()) {
+            break;
+        }
+        let callbacks = take_listeners(
+            ctx.state
+                .borrow_mut()
+                .node_listeners
+                .get_mut(&node_id)
+                .and_then(|map| map.get_mut(name)),
+            Pass::Capture,
+        );
+        if callbacks.is_empty() {
+            continue;
+        }
+        any_called = true;
+        let current_target: JsValue = node_wrapper(ctx, node_id, context).into();
+        set_current_target(event, &current_target, context);
+        if index == 0 {
+            set_phase(event, AT_TARGET, context);
+        }
+        call_all(ctx, context, callbacks, &current_target, event);
+    }
+    any_called
 }
 
 pub(crate) fn dispatch_to_chain(
@@ -93,9 +175,13 @@ pub(crate) fn dispatch_to_chain(
     bubbles: bool,
     event: &JsObject,
 ) -> bool {
-    let mut any_called = false;
+    let is_captured = ctx.state.borrow().captured_events.contains(name);
+    let mut any_called = is_captured && capture(ctx, context, chain, name, event);
+    if any_called && event_flag(event, |event| event.stopped.get()) {
+        return true;
+    }
     let mut key = None;
-    'chain: for (index, &node_id) in chain.iter().enumerate() {
+    for (index, &node_id) in chain.iter().enumerate() {
         let listeners = {
             let mut state = ctx.state.borrow_mut();
             take_listeners(
@@ -103,6 +189,7 @@ pub(crate) fn dispatch_to_chain(
                     .node_listeners
                     .get_mut(&node_id)
                     .and_then(|map| map.get_mut(name)),
+                Pass::Bubble,
             )
         };
         let wrapper = ctx.state.borrow().node_wrappers.get(&node_id).cloned();
@@ -132,18 +219,28 @@ pub(crate) fn dispatch_to_chain(
             BUBBLING_PHASE
         };
         set_phase(event, phase, context);
-        for callback in callbacks {
-            any_called = true;
-            invoke(ctx, context, callback, &current_target, event);
-            if event_flag(event, |event| event.stopped_immediate.get()) {
-                break 'chain;
-            }
-        }
+        any_called = true;
+        call_all(ctx, context, callbacks, &current_target, event);
         if !bubbles || event_flag(event, |event| event.stopped.get()) {
             break;
         }
     }
     any_called
+}
+
+pub(crate) fn dispatch_without_bubbling(
+    ctx: &DomCtx,
+    context: &mut Context,
+    target: NodeId,
+    name: &str,
+    event: &JsObject,
+) -> bool {
+    let path = if ctx.state.borrow().captured_events.contains(name) {
+        event_path(ctx, target).0
+    } else {
+        EventPath::from_slice(&[target])
+    };
+    dispatch_to_chain(ctx, context, &path, name, false, event)
 }
 
 pub(crate) type EventPath = SmallVec<[NodeId; 16]>;
@@ -231,7 +328,6 @@ pub(crate) fn window_dispatch_event(
     let event = event_arg(args)?;
     let global: JsValue = context.global_object().into();
     let (name, _) = begin(&event, &global, context)?;
-    set_phase(&event, AT_TARGET, context);
-    dispatch_on_window(&ctx, context, &name, &event);
+    dispatch_at_window(&ctx, context, &name, &event);
     Ok(finish(&event, context))
 }

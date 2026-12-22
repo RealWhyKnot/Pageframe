@@ -1,7 +1,7 @@
 use keyboard_types::{Key, Modifiers, NamedKey};
 use kurbo::Rect;
 use num_traits::ToPrimitive as _;
-use pageframe_traits::events::{DomEvent, PageframeKeyEvent};
+use pageframe_traits::events::PageframeKeyEvent;
 use pageframe_traits::node_id::NodeId;
 
 use crate::layout::damage::ONLY_RELAYOUT;
@@ -258,6 +258,6 @@ impl BaseDocument {
             .clamp(min.x, max.x),
             y: snap(down.offset(reveal)).clamp(min.y, max.y),
         };
-        self.write_scroll_offset(target, end, &mut |_: DomEvent| {});
+        self.write_scroll_offset(target, end);
     }
 }

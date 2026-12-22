@@ -551,6 +551,7 @@ fn interface_name(data: &DomEventData) -> &'static str {
         | DomEventData::DragLeave(_)
         | DomEventData::Drop(_) => "DragEvent",
         DomEventData::Scroll(_)
+        | DomEventData::ScrollEnd(_)
         | DomEventData::Change(_)
         | DomEventData::Cancel
         | DomEventData::Close

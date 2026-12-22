@@ -345,7 +345,7 @@ pub(crate) fn handle_pointermove<F: FnMut(DomEvent)>(
         let time_ms = now_millis();
         let target = state.target;
         let (dx, dy) = state.update(time_ms, event.screen_x(), event.screen_y());
-        return doc.scroll_chain_by(Some(target), dx, dy, &mut dispatch_event);
+        return doc.scroll_chain_by(Some(target), dx, dy);
     }
     if let DragMode::Resize(state) = doc.drag_mode {
         return resize_to(doc, state, page_x, page_y) || changed;
@@ -370,7 +370,7 @@ pub(crate) fn handle_pointermove<F: FnMut(DomEvent)>(
             AbsoluteAxis::Horizontal => (-delta_px * ratio, 0.0),
             AbsoluteAxis::Vertical => (0.0, -delta_px * ratio),
         };
-        return doc.scroll_chain_by(Some(node_id), dx, dy, &mut dispatch_event);
+        return doc.scroll_chain_by(Some(node_id), dx, dy);
     }
 
     let Some(hit) = doc.hit(page_x, page_y) else {
@@ -472,11 +472,7 @@ fn classify_click_target(doc: &BaseDocument, actual_target: NodeId) -> ClickTarg
     }
 }
 
-fn press_scrollbar(
-    doc: &mut BaseDocument,
-    scrollbar: ScrollbarRef,
-    dispatch_event: &mut dyn FnMut(DomEvent),
-) {
+fn press_scrollbar(doc: &mut BaseDocument, scrollbar: ScrollbarRef) {
     let Some(node) = doc.get_node(scrollbar.node_id) else {
         return;
     };
@@ -493,17 +489,14 @@ fn press_scrollbar(
         AbsoluteAxis::Horizontal => crate::Point { x: amount, y: 0.0 },
         AbsoluteAxis::Vertical => crate::Point { x: 0.0, y: amount },
     };
-    doc.scroll(
-        ScrollRequest {
-            target: ScrollTarget::Node(scrollbar.node_id),
-            amount: ScrollAmount::By(by),
-            overflow: ScrollOverflow::Clamp,
-            source: ScrollSource::User,
-            behavior: ScrollBehavior::Instant,
-            interrupt_animation: true,
-        },
-        dispatch_event,
-    );
+    doc.scroll(ScrollRequest {
+        target: ScrollTarget::Node(scrollbar.node_id),
+        amount: ScrollAmount::By(by),
+        overflow: ScrollOverflow::Clamp,
+        source: ScrollSource::User,
+        behavior: ScrollBehavior::Instant,
+        interrupt_animation: true,
+    });
     doc.shell_provider.request_redraw();
 }
 
@@ -567,7 +560,7 @@ pub(crate) fn handle_pointerdown(
             });
             doc.invalidate_paint_epochs_for_node(scrollbar.node_id);
             doc.shell_provider.request_redraw();
-            press_scrollbar(doc, scrollbar, dispatch_event);
+            press_scrollbar(doc, scrollbar);
             return;
         }
     }
@@ -1008,12 +1001,7 @@ pub(crate) fn handle_click(
     }
 }
 
-pub(crate) fn handle_wheel<F: FnMut(DomEvent)>(
-    doc: &mut BaseDocument,
-    _: NodeId,
-    event: &PageframeWheelEvent,
-    mut dispatch_event: F,
-) {
+pub(crate) fn handle_wheel(doc: &mut BaseDocument, event: &PageframeWheelEvent) {
     let (scroll_x, scroll_y) = match event.delta {
         PageframeWheelDelta::Lines(dx, dy) => (dx * 20.0, dy * 20.0),
         PageframeWheelDelta::Pixels(dx, dy) => (dx, dy),
@@ -1023,12 +1011,7 @@ pub(crate) fn handle_wheel<F: FnMut(DomEvent)>(
         return;
     }
 
-    let has_changed = doc.scroll_chain_by(
-        doc.get_hover_node_id(),
-        scroll_x,
-        scroll_y,
-        &mut dispatch_event,
-    );
+    let has_changed = doc.scroll_chain_by(doc.get_hover_node_id(), scroll_x, scroll_y);
     if has_changed {
         doc.shell_provider.request_redraw();
     }

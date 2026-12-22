@@ -1,3 +1,5 @@
+use std::task::Context as TaskContext;
+
 use pageframe_dom::{DocGuard, DocGuardMut, Document, EventDriver, EventHandler};
 use pageframe_html::HtmlDocument;
 use pageframe_traits::NodeId;
@@ -49,15 +51,16 @@ impl<State> Page<State> {
         self.flush_queued_events();
     }
 
-    fn flush_queued_events(&mut self) {
+    fn flush_queued_events(&mut self) -> bool {
         if !self.doc.inner().has_queued_events() {
-            return;
+            return false;
         }
         let dispatch = Dispatch {
             state: &mut self.state,
             handlers: &mut self.handlers,
         };
         EventDriver::new(&mut self.doc, dispatch).flush_queued_events();
+        true
     }
 }
 
@@ -117,5 +120,9 @@ impl<State: 'static> Document for Page<State> {
         };
         let mut driver = EventDriver::new(&mut self.doc, dispatch);
         driver.handle_ui_event(event);
+    }
+
+    fn poll(&mut self, _: Option<TaskContext>) -> bool {
+        self.flush_queued_events()
     }
 }

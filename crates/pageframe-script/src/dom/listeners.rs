@@ -61,6 +61,7 @@ pub(crate) const SHARED_ON_EVENT_SPECS: &[EventHandlerSpec] = &[
     on_event!("focusout"),
     on_event!("submit"),
     on_event!("scroll"),
+    on_event!("scrollend"),
     on_event!("wheel"),
     on_event!("load"),
     on_event!("error"),
@@ -132,12 +133,13 @@ pub(crate) const WINDOW_REFLECTING_BODY_SPECS: &[EventHandlerSpec] = &[
     on_event!("rejectionhandled"),
     on_event!("resize"),
     on_event!("scroll"),
+    on_event!("scrollend"),
     on_event!("storage"),
     on_event!("unhandledrejection"),
     on_event!("unload"),
 ];
 
-fn listener_options(args: &[JsValue], context: &mut Context) -> JsResult<(bool, bool)> {
+pub(crate) fn listener_options(args: &[JsValue], context: &mut Context) -> JsResult<(bool, bool)> {
     match args.get(2) {
         Some(value) if value.is_object() => {
             let options = value.as_object().expect("checked object");
@@ -167,6 +169,9 @@ pub(crate) fn add_event_listener(
     }
     let (capture, once) = listener_options(args, context)?;
     let mut state = ctx.state.borrow_mut();
+    if capture && !state.captured_events.contains(&event_type) {
+        state.captured_events.insert(event_type.clone());
+    }
     let listeners = state
         .node_listeners
         .entry(node_id)

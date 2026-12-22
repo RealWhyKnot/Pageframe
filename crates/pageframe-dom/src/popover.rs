@@ -83,7 +83,7 @@ impl BaseDocument {
 
     #[must_use]
     pub fn has_queued_events(&self) -> bool {
-        !self.overlay.queued_events.is_empty()
+        !self.overlay.queued_events.is_empty() || self.has_scroll_events()
     }
 
     pub fn show_popover(&mut self, node_id: NodeId, invoker: Option<NodeId>) -> bool {
