@@ -116,7 +116,8 @@ impl BaseDocument {
         }
         let read_guard = self.guard.read();
         let guards = StylesheetGuards::same(&read_guard);
-        let inputs = self.matched_pseudo_inputs(node, stylo_pseudo, originating, &[], &guards);
+        let inputs =
+            self.matched_pseudo_inputs(node, stylo_pseudo, originating, &|_| false, &guards);
         Some(self.stylist.compute_pseudo_element_style_with_inputs(
             inputs,
             &stylo_pseudo,
@@ -131,11 +132,10 @@ impl BaseDocument {
         node: &Node,
         pseudo: PseudoElement,
         originating: &ComputedValues,
-        states: &[NonTSPseudoClass],
+        holds: &dyn Fn(&NonTSPseudoClass) -> bool,
         guards: &StylesheetGuards,
     ) -> CascadeInputs {
         let mut selector_caches = SelectorCaches::default();
-        let holds = |state: &NonTSPseudoClass| states.contains(state);
         let mut context = MatchingContext::<SelectorImpl>::new(
             MatchingMode::ForStatelessPseudoElement,
             None,
@@ -145,7 +145,7 @@ impl BaseDocument {
             MatchingForInvalidation::No,
         );
         context.extra_data.originating_element_style = Some(originating);
-        context.pseudo_element_state_fn = Some(&holds);
+        context.pseudo_element_state_fn = Some(holds);
         let mut declarations = ApplicableDeclarationList::new();
         self.stylist.push_applicable_declarations(
             node,

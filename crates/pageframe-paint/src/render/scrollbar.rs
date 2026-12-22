@@ -1,18 +1,19 @@
 use super::ElementCx;
-use super::box_geometry::create_css_rect;
+use super::box_geometry::{create_css_rect, pixel_phase};
+use super::cx_style::CxStyle;
 use crate::color::{Color, ToColorColor as _};
-use crate::kurbo_css::Edge;
 use kurbo::{Arc, BezPath, Point, Rect, Vec2};
 use num_traits::ToPrimitive as _;
 use pageframe_dom::node::{
     ClassicScrollbar, ScrollbarArrow, ScrollbarColor, ScrollbarPart, ScrollbarRef,
 };
-use pageframe_dom::{CopyStyleGetters as _, CustomScrollbar, ThumbState};
+use pageframe_dom::{BarLook, BarMoment, BarPiece, CustomScrollbar};
 use pageframe_render::PaintScene;
 use peniko::Fill;
-use style::properties::ComputedValues;
-use style::properties::generated::longhands::background_clip::single_value::computed_value::T as BackgroundClip;
+use style::properties::generated::longhands::visibility::computed_value::T as Visibility;
+use style::servo_arc::Arc as ServoArc;
 use style::values::computed::{BorderSideWidth, BorderStyle};
+use style::values::generics::image::GenericImage;
 use taffy::{AbsoluteAxis, Layout};
 
 const HOVER_CONTRAST: f32 = 1.8;
@@ -65,38 +66,62 @@ impl ElementCx<'_, '_> {
         custom: &CustomScrollbar,
         bars: &[Option<ClassicScrollbar>; 2],
     ) {
+        let corner = self.node.scrollbar_corner();
         for bar in bars.iter().flatten() {
-            self.draw_bar_part(scene, &custom.bar, bar.bar);
-            if let Some(track) = &custom.track {
-                self.draw_bar_part(scene, track, bar.bar);
-            }
-            let this = Some(ScrollbarRef {
-                node_id: self.node.id,
-                axis: bar.axis,
-                part: ScrollbarPart::Thumb,
-            });
-            let state = if self.context.scrollbar_drag_target == this {
-                ThumbState::Pressed
-            } else if self.context.hovered_scrollbar == this {
-                ThumbState::Hovered
-            } else {
-                ThumbState::Idle
+            let part_of_this = |target: Option<ScrollbarRef>| {
+                target
+                    .filter(|target| target.node_id == self.node.id && target.axis == bar.axis)
+                    .map(|target| target.part)
             };
-            if let Some((style, thumb)) = custom.thumb_style(state).zip(bar.thumb) {
-                self.draw_bar_part(scene, style, thumb);
+            let pressed = part_of_this(self.context.scrollbar_drag_target);
+            let moment = BarMoment {
+                axis: bar.axis,
+                hovered: pressed.or_else(|| part_of_this(self.context.hovered_scrollbar)),
+                pressed,
+                is_enabled: bar.is_enabled,
+                has_corner: corner.is_some(),
+            };
+            let mut draw = |piece: BarPiece, place: Option<Rect>| {
+                if let Some((look, place)) = custom.look(piece, moment).zip(place) {
+                    self.draw_bar_part(scene, look, place);
+                }
+            };
+            draw(BarPiece::Bar, Some(bar.bar));
+            for button in [
+                ScrollbarPart::StartButton,
+                ScrollbarPart::EndBackButton,
+                ScrollbarPart::StartForwardButton,
+                ScrollbarPart::EndButton,
+            ] {
+                draw(BarPiece::Part(button), bar.part_rect(button));
+            }
+            draw(BarPiece::Track, Some(bar.track()));
+            for part in [
+                ScrollbarPart::TrackBeforeThumb,
+                ScrollbarPart::TrackAfterThumb,
+                ScrollbarPart::Thumb,
+            ] {
+                draw(BarPiece::Part(part), bar.part_rect(part));
             }
         }
-        if let Some(corner) = self.node.scrollbar_corner() {
-            self.draw_bar_part(scene, &custom.bar, corner);
-            if let Some(style) = &custom.corner {
-                self.draw_bar_part(scene, style, corner);
-            }
+        let Some(corner) = corner else {
+            return;
+        };
+        if let Some(look) = custom.corner() {
+            self.draw_bar_part(scene, look, corner);
+        } else {
+            let corner = self.device_bar_rect(corner);
+            scene.fill(Fill::NonZero, self.transform, Color::WHITE, None, &corner);
         }
     }
 
-    fn draw_bar_part(&self, scene: &mut impl PaintScene, style: &ComputedValues, part: Rect) {
+    fn draw_bar_part(&self, scene: &mut impl PaintScene, look: &BarLook, part: Rect) {
+        let style = &look.style;
         let place = self.device_bar_rect(part);
-        if place.width() <= 0.0 || place.height() <= 0.0 || style.clone_display().is_none() {
+        if place.width() <= 0.0
+            || place.height() <= 0.0
+            || style.get_inherited_box().visibility != Visibility::Visible
+        {
             return;
         }
         let border = style.get_border();
@@ -121,38 +146,20 @@ impl ElementCx<'_, '_> {
             },
             ..Layout::new()
         };
-        let frame = create_css_rect(style, &layout, self.scale);
         let transform = self.transform.pre_translate(place.origin().to_vec2());
-        let text_color = style.clone_color();
-        let background = style.get_background();
-        let shape = match background.background_clip.0.first() {
-            Some(BackgroundClip::PaddingBox) => frame.padding_box_shape(),
-            Some(BackgroundClip::ContentBox) => frame.content_box_shape(),
-            _ => frame.border_box_shape(),
+        let part = ElementCx {
+            frame: create_css_rect(style, &layout, self.scale).on_pixels(pixel_phase(transform)),
+            style: CxStyle::Owned(ServoArc::clone(style)),
+            transform,
+            ..*self
         };
-        let fill = background
-            .background_color
-            .resolve_to_absolute(&text_color)
-            .as_srgb_color();
-        if fill.components[3] > 0.0 {
-            scene.fill(Fill::NonZero, transform, fill, None, &shape);
+        part.draw_outset_box_shadow(scene);
+        part.draw_background_layers(scene, false, &look.background_images);
+        part.draw_inset_box_shadow(scene);
+        if !matches!(border.border_image_source, GenericImage::Url(_)) {
+            part.draw_border(scene, false);
         }
-        for (edge, width, color) in [
-            (Edge::Top, layout.border.top, &border.border_top_color),
-            (Edge::Right, layout.border.right, &border.border_right_color),
-            (
-                Edge::Bottom,
-                layout.border.bottom,
-                &border.border_bottom_color,
-            ),
-            (Edge::Left, layout.border.left, &border.border_left_color),
-        ] {
-            let color = color.resolve_to_absolute(&text_color).as_srgb_color();
-            if width > 0.0 && color.components[3] > 0.0 {
-                let outline = frame.border_edge_shape(edge);
-                scene.fill(Fill::NonZero, transform, color, None, &outline);
-            }
-        }
+        part.draw_outline(scene);
     }
 
     fn bar_exceeds_scrollport(&self, bar: &ClassicScrollbar) -> bool {
@@ -245,7 +252,7 @@ impl ElementCx<'_, '_> {
             );
         }
         let full_button = if bar.is_thin { 12.0 } else { 18.0 };
-        if bar.button_length < full_button / 2.0 {
+        if bar.button_length() < full_button / 2.0 {
             return;
         }
         let offset = self.device_bar_offset();

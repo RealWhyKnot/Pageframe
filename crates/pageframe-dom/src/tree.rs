@@ -107,6 +107,10 @@ impl NodeTree {
         self.custom_scrollbars.get(&id)
     }
 
+    pub(crate) fn custom_scrollbar_mut(&mut self, id: NodeId) -> Option<&mut CustomScrollbar> {
+        self.custom_scrollbars.get_mut(&id)
+    }
+
     pub(crate) fn set_custom_scrollbar(&mut self, id: NodeId, custom: Option<CustomScrollbar>) {
         match custom {
             Some(custom) => {

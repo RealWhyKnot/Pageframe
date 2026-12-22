@@ -112,6 +112,7 @@ pub enum ImageType {
     Background(usize),
     Mask(usize),
     Border(usize),
+    ScrollbarPart,
 }
 
 /// A point

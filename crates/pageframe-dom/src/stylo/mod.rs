@@ -638,6 +638,7 @@ impl selectors::Element for PageframeNode<'_> {
             NonTSPseudoClass::Defined
             | NonTSPseudoClass::Fullscreen
             | NonTSPseudoClass::CustomState(_)
+            | NonTSPseudoClass::Scrollbar(_)
             | NonTSPseudoClass::ServoNonZeroBorder
             | NonTSPseudoClass::Visited
             | NonTSPseudoClass::Autofill

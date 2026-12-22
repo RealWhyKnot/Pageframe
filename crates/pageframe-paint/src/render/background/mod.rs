@@ -174,7 +174,16 @@ impl ElementCx<'_, '_> {
         {
             self.context.poison_retained_capture();
         }
-        let image_data = self.element.background_images();
+        self.draw_background_layers(scene, outer_clipped, self.element.background_images());
+    }
+
+    pub(super) fn draw_background_layers(
+        &self,
+        scene: &mut impl PaintScene,
+        outer_clipped: bool,
+        image_data: &[Option<ImageResourceData>],
+    ) {
+        let bg_styles = &self.style.get_background();
         let layer_count = bg_styles.background_image.0.len();
 
         // The background color is clipped by the clip of the last layer in the list

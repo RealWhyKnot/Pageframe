@@ -1854,13 +1854,18 @@ impl BaseDocument {
                             ImageType::Background(_) => el.try_background_images_mut(),
                             ImageType::Mask(_) => el.try_mask_images_mut(),
                             ImageType::Border(_) => el.try_border_images_mut(),
-                            ImageType::Image => unreachable!(),
+                            ImageType::Image | ImageType::ScrollbarPart => unreachable!(),
                         }?;
                         images.get_mut(idx)
                     });
                     if let Some(Some(layer_image)) = layer_image {
                         layer_image.status = Status::Ok;
                         layer_image.image = image.clone();
+                    }
+                }
+                ImageType::ScrollbarPart => {
+                    if let Some(custom) = self.nodes.custom_scrollbar_mut(node_id) {
+                        custom.fill_image(url, image);
                     }
                 }
             }
@@ -3927,7 +3932,10 @@ fn is_style_image(msg: &DocumentEvent) -> bool {
     };
     matches!(
         kind,
-        ImageType::Background(_) | ImageType::Mask(_) | ImageType::Border(_)
+        ImageType::Background(_)
+            | ImageType::Mask(_)
+            | ImageType::Border(_)
+            | ImageType::ScrollbarPart
     )
 }
 

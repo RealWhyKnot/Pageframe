@@ -361,7 +361,9 @@ pub(crate) fn handle_pointermove<F: FnMut(DomEvent)>(
     if let DragMode::Range(state) = doc.drag_mode {
         return doc.drag_range(state, page_x, &mut dispatch_event) || changed;
     }
-    if let DragMode::ScrollbarDrag(state) = &mut doc.drag_mode {
+    if let DragMode::ScrollbarDrag(state) = &mut doc.drag_mode
+        && state.scrollbar.part == ScrollbarPart::Thumb
+    {
         let ScrollbarRef { node_id, axis, .. } = state.scrollbar;
         let pos = match axis {
             AbsoluteAxis::Horizontal => page_x,
@@ -507,9 +509,9 @@ fn press_scrollbar(
     });
     let page = (viewport * SCROLLBAR_PAGE_RATIO).max(1.0);
     let amount = match scrollbar.part {
-        ScrollbarPart::Thumb => return,
-        ScrollbarPart::StartButton => -SCROLLBAR_ARROW_STEP,
-        ScrollbarPart::EndButton => SCROLLBAR_ARROW_STEP,
+        ScrollbarPart::Bar | ScrollbarPart::Thumb => return,
+        ScrollbarPart::StartButton | ScrollbarPart::EndBackButton => -SCROLLBAR_ARROW_STEP,
+        ScrollbarPart::EndButton | ScrollbarPart::StartForwardButton => SCROLLBAR_ARROW_STEP,
         ScrollbarPart::TrackBeforeThumb => -page,
         ScrollbarPart::TrackAfterThumb => page,
     };
@@ -582,10 +584,6 @@ pub(crate) fn handle_pointerdown(
         if let Some(scrollbar) = control.and_then(crate::node::OverflowControl::scrollbar)
             && doc.scrollbar_is_live(scrollbar)
         {
-            if scrollbar.part != ScrollbarPart::Thumb {
-                press_scrollbar(doc, scrollbar, dispatch_event);
-                return;
-            }
             doc.drag_mode = DragMode::ScrollbarDrag(ScrollbarDragState {
                 scrollbar,
                 last_pos: match scrollbar.axis {
@@ -595,6 +593,7 @@ pub(crate) fn handle_pointerdown(
             });
             doc.invalidate_paint_epochs_for_node(scrollbar.node_id);
             doc.shell_provider.request_redraw();
+            press_scrollbar(doc, scrollbar, dispatch_event);
             return;
         }
     }

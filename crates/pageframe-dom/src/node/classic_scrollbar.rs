@@ -4,6 +4,7 @@ use stylo_taffy::CopyStyleGetters;
 use taffy::AbsoluteAxis;
 
 use super::{Node, ScrollbarWidth};
+use crate::custom_scrollbar::{BarMoment, CustomScrollbar};
 
 const THICKNESS: f64 = 15.0;
 const THIN_THICKNESS: f64 = 10.0;
@@ -20,9 +21,12 @@ pub const SCROLLBAR_PAGE_RATIO: f64 = 0.875;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScrollbarPart {
+    Bar,
     Thumb,
     StartButton,
     EndButton,
+    StartForwardButton,
+    EndBackButton,
     TrackBeforeThumb,
     TrackAfterThumb,
 }
@@ -33,14 +37,24 @@ pub struct ScrollbarArrow {
     pub rounding: f64,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct BarSpacing {
+    start_button: f64,
+    start_forward_button: f64,
+    end_back_button: f64,
+    end_button: f64,
+    before_track: f64,
+    after_track: f64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ClassicScrollbar {
     pub axis: AbsoluteAxis,
     pub bar: Rect,
     pub thumb: Option<Rect>,
-    pub button_length: f64,
+    spacing: BarSpacing,
     pub is_thin: bool,
-    pub is_custom: bool,
+    pub is_enabled: bool,
 }
 
 impl ClassicScrollbar {
@@ -59,24 +73,65 @@ impl ClassicScrollbar {
         }
     }
 
-    #[must_use]
-    pub fn track_length(&self) -> f64 {
-        let (start, end) = self.span();
-        (end - start - self.button_length * 2.0).max(0.0)
-    }
-
-    #[must_use]
-    pub fn button(&self, is_at_end: bool) -> Rect {
-        let (start, end) = self.span();
-        let (from, to) = if is_at_end {
-            (end - self.button_length, end)
-        } else {
-            (start, start + self.button_length)
-        };
+    fn stretch(&self, from: f64, to: f64) -> Rect {
         match self.axis {
             AbsoluteAxis::Horizontal => Rect::new(from, self.bar.y0, to, self.bar.y1),
             AbsoluteAxis::Vertical => Rect::new(self.bar.x0, from, self.bar.x1, to),
         }
+    }
+
+    fn button_edges(&self) -> (f64, f64) {
+        let (start, end) = self.span();
+        let spacing = &self.spacing;
+        (
+            start + spacing.start_button + spacing.start_forward_button,
+            end - spacing.end_button - spacing.end_back_button,
+        )
+    }
+
+    fn track_span(&self) -> (f64, f64) {
+        let (start, end) = self.button_edges();
+        let from = start + self.spacing.before_track;
+        (from, (end - self.spacing.after_track).max(from))
+    }
+
+    #[must_use]
+    pub fn track_length(&self) -> f64 {
+        let (from, to) = self.track_span();
+        to - from
+    }
+
+    #[must_use]
+    pub fn button_length(&self) -> f64 {
+        self.spacing.start_button
+    }
+
+    #[must_use]
+    pub fn track(&self) -> Rect {
+        let (from, to) = self.track_span();
+        self.stretch(from, to)
+    }
+
+    #[must_use]
+    pub fn part_rect(&self, part: ScrollbarPart) -> Option<Rect> {
+        let (start, end) = self.span();
+        let (track_start, track_end) = self.track_span();
+        let (after_start, before_end) = self.button_edges();
+        let thumb_span = self.thumb.map(|thumb| match self.axis {
+            AbsoluteAxis::Horizontal => (thumb.x0, thumb.x1),
+            AbsoluteAxis::Vertical => (thumb.y0, thumb.y1),
+        });
+        let (from, to) = match part {
+            ScrollbarPart::Bar => (start, end),
+            ScrollbarPart::Thumb => return self.thumb,
+            ScrollbarPart::StartButton => (start, start + self.spacing.start_button),
+            ScrollbarPart::StartForwardButton => (start + self.spacing.start_button, after_start),
+            ScrollbarPart::EndBackButton => (before_end, end - self.spacing.end_button),
+            ScrollbarPart::EndButton => (end - self.spacing.end_button, end),
+            ScrollbarPart::TrackBeforeThumb => (track_start, thumb_span?.0),
+            ScrollbarPart::TrackAfterThumb => (thumb_span?.1, track_end),
+        };
+        (to > from).then(|| self.stretch(from, to))
     }
 
     #[must_use]
@@ -97,12 +152,10 @@ impl ClassicScrollbar {
         } else {
             (ARROW_ROUNDING, ARROW_HALF_WIDTH)
         };
-        let squeeze = (self.button_length - BUTTON_LENGTH * self.ratio()) / 2.0;
-        let button = self.button(is_at_end);
-        let origin = match self.axis {
-            AbsoluteAxis::Horizontal => button.x0,
-            AbsoluteAxis::Vertical => button.y0,
-        } + squeeze;
+        let length = self.button_length();
+        let squeeze = (length - BUTTON_LENGTH * self.ratio()) / 2.0;
+        let (start, end) = self.span();
+        let origin = if is_at_end { end - length } else { start } + squeeze;
         let inward = if base > tip { rounding } else { -rounding };
         let apex = origin + tip + inward;
         let foot = origin + base - inward;
@@ -137,11 +190,22 @@ impl ClassicScrollbar {
             AbsoluteAxis::Horizontal => point.x,
             AbsoluteAxis::Vertical => point.y,
         };
-        if along < start + self.button_length {
+        if along < start + self.spacing.start_button {
             return Some(ScrollbarPart::StartButton);
         }
-        if along >= end - self.button_length {
+        if along >= end - self.spacing.end_button {
             return Some(ScrollbarPart::EndButton);
+        }
+        let (after_start, before_end) = self.button_edges();
+        if along < after_start {
+            return Some(ScrollbarPart::StartForwardButton);
+        }
+        if along >= before_end {
+            return Some(ScrollbarPart::EndBackButton);
+        }
+        let (track_start, track_end) = self.track_span();
+        if along < track_start || along >= track_end {
+            return Some(ScrollbarPart::Bar);
         }
         let Some(thumb) = self.thumb else {
             return Some(ScrollbarPart::TrackBeforeThumb);
@@ -157,6 +221,31 @@ impl ClassicScrollbar {
         } else {
             ScrollbarPart::Thumb
         })
+    }
+}
+
+fn custom_spacing(custom: &CustomScrollbar, moment: BarMoment, length: f64) -> BarSpacing {
+    let button = |part| custom.button_length(part, moment, length);
+    let (before_track, after_track) = custom.track_margins(moment, length);
+    let spacing = BarSpacing {
+        start_button: button(ScrollbarPart::StartButton),
+        start_forward_button: button(ScrollbarPart::StartForwardButton),
+        end_back_button: button(ScrollbarPart::EndBackButton),
+        end_button: button(ScrollbarPart::EndButton),
+        before_track,
+        after_track,
+    };
+    let buttons = spacing.start_button
+        + spacing.start_forward_button
+        + spacing.end_back_button
+        + spacing.end_button;
+    if buttons <= length {
+        return spacing;
+    }
+    BarSpacing {
+        before_track,
+        after_track,
+        ..BarSpacing::default()
     }
 }
 
@@ -231,24 +320,50 @@ impl Node {
                 Rect::new(left, port.y1 - thickness, right, port.y1)
             }
         };
-        let is_custom = self.has_custom_scrollbar();
+        let (min, max) = self.scroll_range();
+        let extent = match axis {
+            AbsoluteAxis::Horizontal => max.x - min.x,
+            AbsoluteAxis::Vertical => max.y - min.y,
+        };
         let mut scrollbar = ClassicScrollbar {
             axis,
             bar,
             thumb: None,
-            button_length: 0.0,
+            spacing: BarSpacing::default(),
             is_thin: thickness < THICKNESS,
-            is_custom,
+            is_enabled: extent > 0.5,
         };
         let (start, end) = scrollbar.span();
-        if !is_custom {
-            scrollbar.button_length = (BUTTON_LENGTH * scrollbar.ratio()).min((end - start) / 2.0);
-        }
-        scrollbar.thumb = self.classic_thumb(&scrollbar);
+        let length = end - start;
+        let custom = self.custom_scrollbar().map(|custom| {
+            let moment = BarMoment {
+                axis,
+                hovered: None,
+                pressed: None,
+                is_enabled: scrollbar.is_enabled,
+                has_corner: crossing > 0.0,
+            };
+            (custom, moment)
+        });
+        scrollbar.spacing = if let Some((custom, moment)) = &custom {
+            custom_spacing(custom, *moment, length)
+        } else {
+            let button = (BUTTON_LENGTH * scrollbar.ratio()).min(length / 2.0);
+            BarSpacing {
+                start_button: button,
+                end_button: button,
+                ..BarSpacing::default()
+            }
+        };
+        scrollbar.thumb = self.classic_thumb(&scrollbar, custom.as_ref());
         Some(scrollbar)
     }
 
-    fn classic_thumb(&self, scrollbar: &ClassicScrollbar) -> Option<Rect> {
+    fn classic_thumb(
+        &self,
+        scrollbar: &ClassicScrollbar,
+        custom: Option<&(&CustomScrollbar, BarMoment)>,
+    ) -> Option<Rect> {
         let track = scrollbar.track_length();
         let (min, max) = self.scroll_range();
         let offset = self.scroll_offset();
@@ -256,25 +371,25 @@ impl Node {
             AbsoluteAxis::Horizontal => (max.x - min.x, offset.x - min.x),
             AbsoluteAxis::Vertical => (max.y - min.y, offset.y - min.y),
         };
-        if extent <= 0.5 || track < 1.0 {
+        if !scrollbar.is_enabled || track < 1.0 {
             return None;
         }
         let ratio = scrollbar.ratio();
         let (start, end) = scrollbar.span();
         let viewport = end - start;
-        let shortest = self.custom_scrollbar().map_or_else(
+        let shortest = custom.map_or_else(
             || (MIN_THUMB_LENGTH * ratio).floor(),
-            |custom| custom.min_thumb_length(scrollbar.axis),
+            |(custom, moment)| custom.min_thumb_length(*moment, viewport),
         );
         let length = (track * viewport / (viewport + extent))
             .round()
             .max(shortest)
             .min(track);
         let progress = (scrolled / extent).clamp(0.0, 1.0);
-        let from = start + scrollbar.button_length + (progress * (track - length)).floor();
+        let from = scrollbar.track_span().0 + (progress * (track - length)).floor();
         let bar = scrollbar.bar;
         let thickness = match scrollbar.axis {
-            _ if !scrollbar.is_custom => THUMB_THICKNESS * ratio,
+            _ if custom.is_none() => THUMB_THICKNESS * ratio,
             AbsoluteAxis::Horizontal => bar.height(),
             AbsoluteAxis::Vertical => bar.width(),
         };

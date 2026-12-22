@@ -85,6 +85,10 @@ pub trait NonTSPseudoClass: Sized + ToCss {
     /// https://drafts.csswg.org/selectors-4/#useraction-pseudos
     fn is_user_action_state(&self) -> bool;
 
+    fn can_follow_pseudo_element(&self) -> bool {
+        self.is_user_action_state()
+    }
+
     fn visit<V>(&self, _visitor: &mut V) -> bool
     where
         V: SelectorVisitor,
@@ -1529,9 +1533,8 @@ impl<'a, Impl: 'a + SelectorImpl> SelectorIter<'a, Impl> {
         &mut self,
         holds: &dyn Fn(&Impl::NonTSPseudoClass) -> bool,
     ) -> bool {
-        self.all(|component| match *component {
-            Component::NonTSPseudoClass(ref state) => holds(state),
-            ref other => other.matches_for_stateless_pseudo_element(),
+        self.fold(true, |matches, component| {
+            component.matches_pseudo_element_states(holds) & matches
         })
     }
 
@@ -2217,6 +2220,30 @@ impl<Impl: SelectorImpl> Component<Impl> {
     /// Whether a given selector (to the right of a pseudo-element) should match for stateless
     /// pseudo-elements. Note that generally nothing matches for those, but since we have :not(),
     /// we still need to traverse nested selector lists.
+    fn matches_pseudo_element_states(
+        &self,
+        holds: &dyn Fn(&Impl::NonTSPseudoClass) -> bool,
+    ) -> bool {
+        let any_matches = |selectors: &SelectorList<Impl>| {
+            selectors.slice().iter().fold(false, |found, selector| {
+                selector
+                    .iter_raw_match_order()
+                    .fold(true, |matches, component| {
+                        component.matches_pseudo_element_states(holds) & matches
+                    })
+                    | found
+            })
+        };
+        match *self {
+            Component::NonTSPseudoClass(ref state) => holds(state),
+            Component::Negation(ref selectors) => !any_matches(selectors),
+            Component::Is(ref selectors) | Component::Where(ref selectors) => {
+                any_matches(selectors)
+            },
+            _ => false,
+        }
+    }
+
     fn matches_for_stateless_pseudo_element(&self) -> bool {
         match *self {
             Component::Negation(ref selectors) => !selectors.slice().iter().all(|selector| {
@@ -3790,7 +3817,7 @@ where
 
     let pseudo_class = P::parse_non_ts_pseudo_class(parser, name)?;
     if state.intersects(SelectorParsingState::AFTER_NON_ELEMENT_BACKED_PSEUDO)
-        && !pseudo_class.is_user_action_state()
+        && !pseudo_class.can_follow_pseudo_element()
     {
         return Err(ParseError::custom(SelectorParseErrorKind::InvalidState));
     }

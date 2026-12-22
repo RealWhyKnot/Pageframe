@@ -7,12 +7,17 @@ use crate::net::ResourceHandler;
 use crate::node::{Node, NodeFlags, NodeKind};
 use crate::tree::NodeTree;
 use crate::{
-    BaseDocument, net::ImageHandler, node::ImageResourceData, node::Status, util::ImageLayerKind,
+    BaseDocument,
+    net::ImageHandler,
+    node::{ElementData, ImageResourceData, Status},
+    util::{ImageLayerKind, ImageType},
 };
+use smallvec::SmallVec;
 use style::matching::StyleChange;
 use style::properties::ComputedValues;
 use style::properties::generated::longhands::position::computed_value::T as Position;
 use style::selector_parser::{PseudoElement, RestyleDamage};
+use style::servo_arc::Arc as ServoArc;
 use style::shared_lock::StylesheetGuards;
 use style::url::ComputedUrl;
 use style::values::computed::Display as StyloDisplay;
@@ -21,6 +26,7 @@ use style::values::specified::align::AlignFlags;
 use style::values::specified::box_::DisplayInside;
 use style::values::specified::box_::DisplayOutside;
 use thin_vec::ThinVec;
+use url::Url;
 
 // Pageframe-specific damage bits, in increasing order of severity above Servo's
 // `RestyleDamage::RELAYOUT` (0b1111).
@@ -681,7 +687,6 @@ impl BaseDocument {
     /// Flush a CSS image layer list (`background-image`, `mask-image` or `border-image-source`)
     /// from style to dedicated storage on the node, fetching any images which are not yet loaded.
     fn flush_image_layers_from_style(&mut self, node_id: NodeId, kind: ImageLayerKind) {
-        let doc_id = self.id();
         let Some(node) = self.nodes.get_mut(node_id) else {
             return;
         };
@@ -712,13 +717,7 @@ impl BaseDocument {
         let has_style_url = style_images
             .iter()
             .any(|img| matches!(img, StyloImage::Url(ComputedUrl::Valid(_))));
-        let elem_images = if has_style_url {
-            match kind {
-                ImageLayerKind::Background => elem.background_images_mut(),
-                ImageLayerKind::Mask => elem.mask_images_mut(),
-                ImageLayerKind::Border => elem.border_images_mut(),
-            }
-        } else {
+        if !has_style_url {
             let existing = match kind {
                 ImageLayerKind::Background => elem.try_background_images_mut(),
                 ImageLayerKind::Mask => elem.try_mask_images_mut(),
@@ -728,68 +727,80 @@ impl BaseDocument {
                 existing.clear();
             }
             return;
-        };
-
-        let len = style_images.len();
-        elem_images.resize(len, None);
-
-        for idx in 0..len {
-            let style_image = &style_images[idx];
-            let new_image = match style_image {
-                StyloImage::Url(ComputedUrl::Valid(new_url)) => {
-                    let old_image = elem_images[idx].as_ref();
-                    let old_image_url = old_image.map(|data| &data.url);
-                    if old_image_url.is_some_and(|old_url| **new_url == **old_url) {
-                        continue;
-                    }
-
-                    // Check cache first
-                    let url_str = new_url.as_str();
-                    if let Some(cached_image) = self.image_cache.get(url_str) {
-                        #[cfg(feature = "tracing")]
-                        tracing::info!("Loading image {url_str} from cache");
-                        Some(ImageResourceData {
-                            url: new_url.clone(),
-                            status: Status::Ok,
-                            image: cached_image.clone(),
-                        })
-                    } else if let Some(waiting_list) = self.pending_images.get_mut(url_str) {
-                        // Image is already being fetched, queue this node
-                        #[cfg(feature = "tracing")]
-                        tracing::info!("Image {url_str} already pending, queueing node {node_id}");
-                        waiting_list.push((node_id, kind.image_type(idx)));
-                        Some(ImageResourceData::new(new_url.clone()))
-                    } else {
-                        // Start fetch and track as pending
-                        #[cfg(feature = "tracing")]
-                        tracing::info!("Fetching image {url_str}");
-                        self.pending_images
-                            .insert(url_str.to_string(), vec![(node_id, kind.image_type(idx))]);
-
-                        self.net_provider.fetch(
-                            doc_id,
-                            crate::net::stamped_request(
-                                (**new_url).clone(),
-                                self.abort_signal.as_ref(),
-                            ),
-                            ResourceHandler::boxed(
-                                self.tx.clone(),
-                                doc_id,
-                                None, // Don't pass node_id, we'll handle via pending_images
-                                std::sync::Arc::clone(&self.shell_provider),
-                                ImageHandler::new(kind.image_type(idx)),
-                            ),
-                        );
-
-                        Some(ImageResourceData::new(new_url.clone()))
-                    }
-                }
-                _ => None,
-            };
-
-            // Element will always exist due to resize_with above
-            elem_images[idx] = new_image;
         }
+        let elem_images = stored_images(elem, kind);
+        elem_images.resize(style_images.len(), None);
+        let mut wanted: SmallVec<[(usize, ServoArc<Url>); 1]> = SmallVec::new();
+        for (stored, (idx, style_image)) in
+            elem_images.iter_mut().zip(style_images.iter().enumerate())
+        {
+            let StyloImage::Url(ComputedUrl::Valid(new_url)) = style_image else {
+                *stored = None;
+                continue;
+            };
+            if stored.as_ref().is_none_or(|old| **new_url != *old.url) {
+                wanted.push((idx, new_url.clone()));
+            }
+        }
+        for (idx, url) in wanted {
+            let image = self.style_image(node_id, url, kind.image_type(idx));
+            if let Some(elem) = self.nodes[node_id].data.downcast_element_mut() {
+                stored_images(elem, kind)[idx] = Some(image);
+            }
+        }
+    }
+
+    pub(crate) fn style_image(
+        &mut self,
+        node_id: NodeId,
+        url: ServoArc<Url>,
+        image_type: ImageType,
+    ) -> ImageResourceData {
+        let doc_id = self.id();
+        let url_str = url.as_str();
+        if let Some(cached_image) = self.image_cache.get(url_str) {
+            #[cfg(feature = "tracing")]
+            tracing::info!("Loading image {url_str} from cache");
+            let image = cached_image.clone();
+            return ImageResourceData {
+                url,
+                status: Status::Ok,
+                image,
+            };
+        }
+        if let Some(waiting_list) = self.pending_images.get_mut(url_str) {
+            #[cfg(feature = "tracing")]
+            tracing::info!("Image {url_str} already pending, queueing node {node_id}");
+            waiting_list.push((node_id, image_type));
+            return ImageResourceData::new(url);
+        }
+        #[cfg(feature = "tracing")]
+        tracing::info!("Fetching image {url_str}");
+        self.pending_images
+            .insert(url_str.to_string(), vec![(node_id, image_type)]);
+        self.net_provider.fetch(
+            doc_id,
+            crate::net::stamped_request((*url).clone(), self.abort_signal.as_ref()),
+            ResourceHandler::boxed(
+                self.tx.clone(),
+                doc_id,
+                None,
+                std::sync::Arc::clone(&self.shell_provider),
+                ImageHandler::new(image_type),
+            ),
+        );
+        ImageResourceData::new(url)
+    }
+}
+
+fn stored_images(
+    elem: &mut ElementData,
+    kind: ImageLayerKind,
+) -> &mut ThinVec<Option<ImageResourceData>> {
+    match kind {
+        ImageLayerKind::Background => elem.background_images_mut(),
+        ImageLayerKind::Mask => elem.mask_images_mut(),
+        ImageLayerKind::Border => elem.border_images_mut(),
     }
 }
 

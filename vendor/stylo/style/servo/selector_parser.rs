@@ -66,6 +66,7 @@ pub enum PseudoElement {
     WebkitScrollbarCorner,
     WebkitScrollbarThumb,
     WebkitScrollbarTrack,
+    WebkitScrollbarTrackPiece,
 
     // Private, Servo-specific implemented pseudos. Only matchable in UA sheet.
     ServoTextControlInnerContainer,
@@ -110,6 +111,7 @@ impl ToCss for PseudoElement {
             WebkitScrollbarCorner => "::-webkit-scrollbar-corner",
             WebkitScrollbarThumb => "::-webkit-scrollbar-thumb",
             WebkitScrollbarTrack => "::-webkit-scrollbar-track",
+            WebkitScrollbarTrackPiece => "::-webkit-scrollbar-track-piece",
             ServoTextControlInnerContainer => "::-servo-text-control-inner-container",
             ServoTextControlInnerEditor => "::-servo-text-control-inner-editor",
             ServoAnonymousBox => "::-servo-anonymous-box",
@@ -186,6 +188,7 @@ impl PseudoElement {
                 | Self::WebkitScrollbarCorner
                 | Self::WebkitScrollbarThumb
                 | Self::WebkitScrollbarTrack
+                | Self::WebkitScrollbarTrackPiece
         )
     }
 
@@ -292,6 +295,7 @@ impl PseudoElement {
             | PseudoElement::WebkitScrollbarCorner
             | PseudoElement::WebkitScrollbarThumb
             | PseudoElement::WebkitScrollbarTrack
+            | PseudoElement::WebkitScrollbarTrackPiece
             | PseudoElement::ServoTextControlInnerContainer
             | PseudoElement::ServoTextControlInnerEditor => PseudoElementCascadeType::Lazy,
             PseudoElement::ServoAnonymousBox
@@ -396,6 +400,22 @@ pub type Lang = Box<str>;
 #[derive(Clone, Debug, Eq, Hash, MallocSizeOf, PartialEq, ToCss, ToShmem)]
 pub struct CustomState(pub AtomIdent);
 
+#[derive(Clone, Copy, Debug, Eq, Hash, MallocSizeOf, PartialEq, ToShmem)]
+#[allow(missing_docs)]
+pub enum ScrollbarState {
+    CornerPresent,
+    Decrement,
+    DoubleButton,
+    End,
+    Horizontal,
+    Increment,
+    NoButton,
+    SingleButton,
+    Start,
+    Vertical,
+    WindowInactive,
+}
+
 /// A non tree-structural pseudo-class.
 /// See https://drafts.csswg.org/selectors-4/#structural-pseudos
 #[derive(Clone, Debug, Eq, Hash, MallocSizeOf, PartialEq, ToShmem)]
@@ -435,6 +455,7 @@ pub enum NonTSPseudoClass {
     ReadOnly,
     ReadWrite,
     Required,
+    Scrollbar(ScrollbarState),
     ServoNonZeroBorder,
     Target,
     UserInvalid,
@@ -455,6 +476,16 @@ impl ::selectors::parser::NonTSPseudoClass for NonTSPseudoClass {
             *self,
             NonTSPseudoClass::Active | NonTSPseudoClass::Hover | NonTSPseudoClass::Focus
         )
+    }
+
+    fn can_follow_pseudo_element(&self) -> bool {
+        self.is_user_action_state()
+            || matches!(
+                *self,
+                NonTSPseudoClass::Disabled
+                    | NonTSPseudoClass::Enabled
+                    | NonTSPseudoClass::Scrollbar(_)
+            )
     }
 
     fn visit<V>(&self, _: &mut V) -> bool {
@@ -515,6 +546,19 @@ impl ToCss for NonTSPseudoClass {
             Self::ReadOnly => ":read-only",
             Self::ReadWrite => ":read-write",
             Self::Required => ":required",
+            Self::Scrollbar(state) => match state {
+                ScrollbarState::CornerPresent => ":corner-present",
+                ScrollbarState::Decrement => ":decrement",
+                ScrollbarState::DoubleButton => ":double-button",
+                ScrollbarState::End => ":end",
+                ScrollbarState::Horizontal => ":horizontal",
+                ScrollbarState::Increment => ":increment",
+                ScrollbarState::NoButton => ":no-button",
+                ScrollbarState::SingleButton => ":single-button",
+                ScrollbarState::Start => ":start",
+                ScrollbarState::Vertical => ":vertical",
+                ScrollbarState::WindowInactive => ":window-inactive",
+            },
             Self::ServoNonZeroBorder => ":-servo-nonzero-border",
             Self::Target => ":target",
             Self::UserInvalid => ":user-invalid",
@@ -566,9 +610,11 @@ impl NonTSPseudoClass {
             Self::UserValid => ElementState::USER_VALID,
             Self::Valid => ElementState::VALID,
             Self::Visited => ElementState::VISITED,
-            Self::CustomState(_) | Self::Lang(_) | Self::Dir(_) | Self::ServoNonZeroBorder => {
-                ElementState::empty()
-            },
+            Self::CustomState(_)
+            | Self::Lang(_)
+            | Self::Dir(_)
+            | Self::Scrollbar(_)
+            | Self::ServoNonZeroBorder => ElementState::empty(),
         }
     }
 
@@ -658,19 +704,26 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
             "any-link" => NonTSPseudoClass::AnyLink,
             "autofill" => NonTSPseudoClass::Autofill,
             "checked" => NonTSPseudoClass::Checked,
+            "corner-present" => NonTSPseudoClass::Scrollbar(ScrollbarState::CornerPresent),
+            "decrement" => NonTSPseudoClass::Scrollbar(ScrollbarState::Decrement),
             "default" => NonTSPseudoClass::Default,
             "defined" => NonTSPseudoClass::Defined,
             "disabled" => NonTSPseudoClass::Disabled,
+            "double-button" => NonTSPseudoClass::Scrollbar(ScrollbarState::DoubleButton),
             "enabled" => NonTSPseudoClass::Enabled,
+            "end" => NonTSPseudoClass::Scrollbar(ScrollbarState::End),
             "focus" => NonTSPseudoClass::Focus,
             "focus-visible" => NonTSPseudoClass::FocusVisible,
             "focus-within" => NonTSPseudoClass::FocusWithin,
             "fullscreen" => NonTSPseudoClass::Fullscreen,
+            "horizontal" => NonTSPseudoClass::Scrollbar(ScrollbarState::Horizontal),
             "hover" => NonTSPseudoClass::Hover,
+            "increment" => NonTSPseudoClass::Scrollbar(ScrollbarState::Increment),
             "indeterminate" => NonTSPseudoClass::Indeterminate,
             "invalid" => NonTSPseudoClass::Invalid,
             "link" => NonTSPseudoClass::Link,
             "modal" => NonTSPseudoClass::Modal,
+            "no-button" => NonTSPseudoClass::Scrollbar(ScrollbarState::NoButton),
             "open" => NonTSPseudoClass::Open,
             "optional" => NonTSPseudoClass::Optional,
             "out-of-range" => NonTSPseudoClass::OutOfRange,
@@ -679,11 +732,15 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
             "read-only" => NonTSPseudoClass::ReadOnly,
             "read-write" => NonTSPseudoClass::ReadWrite,
             "required" => NonTSPseudoClass::Required,
+            "single-button" => NonTSPseudoClass::Scrollbar(ScrollbarState::SingleButton),
+            "start" => NonTSPseudoClass::Scrollbar(ScrollbarState::Start),
             "target" => NonTSPseudoClass::Target,
             "user-invalid" => NonTSPseudoClass::UserInvalid,
             "user-valid" => NonTSPseudoClass::UserValid,
             "valid" => NonTSPseudoClass::Valid,
+            "vertical" => NonTSPseudoClass::Scrollbar(ScrollbarState::Vertical),
             "visited" => NonTSPseudoClass::Visited,
+            "window-inactive" => NonTSPseudoClass::Scrollbar(ScrollbarState::WindowInactive),
             "-moz-inert" => {
                 if !self.in_user_agent_stylesheet() {
                     return Err(ParseError::custom(
@@ -765,6 +822,7 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
             "-webkit-scrollbar-corner" => WebkitScrollbarCorner,
             "-webkit-scrollbar-thumb" => WebkitScrollbarThumb,
             "-webkit-scrollbar-track" => WebkitScrollbarTrack,
+            "-webkit-scrollbar-track-piece" => WebkitScrollbarTrackPiece,
             "-servo-anonymous-box" => {
                 if !self.in_user_agent_stylesheet() {
                     return Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent))
