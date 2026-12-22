@@ -3,7 +3,7 @@ use super::balance::{balanced_line_advances, balanced_line_box};
 use super::clone_edges::{CloneEdge, clone_line_edges, reserve_clone_edges};
 use super::kept::{LineAlignment, kept_or_broken_lines};
 use crate::layout::resolve_calc_value;
-use crate::node::{BrokenLines, LineBreakInputs, LineBreakRequest, TextLayout};
+use crate::node::{BrokenLines, ClearBreak, LineBreakInputs, LineBreakRequest, TextLayout};
 use crate::stylo_to_parley;
 use pageframe_traits::node_id::NodeId;
 use parley::{BreakReason, BreakerState, LineBreakData, YieldData};
@@ -107,6 +107,22 @@ struct LineBreakLoop<'a> {
     has_active_floats: bool,
     pending_floats: Vec<PendingFloat>,
     line_start_state: Option<BreakerState>,
+    clear_breaks: Vec<ClearBreak>,
+    forced_breaks: usize,
+}
+
+impl LineBreakLoop<'_> {
+    fn clearance_after(&mut self, reason: BreakReason) -> Clear {
+        if self.clear_breaks.is_empty() || reason != BreakReason::Explicit {
+            return Clear::None;
+        }
+        let ordinal = self.forced_breaks;
+        self.forced_breaks += 1;
+        self.clear_breaks
+            .iter()
+            .find(|clear_break| clear_break.ordinal == ordinal)
+            .map_or(Clear::None, |clear_break| clear_break.clear)
+    }
 }
 
 impl LayoutPassState<'_> {
@@ -211,7 +227,7 @@ impl LayoutPassState<'_> {
         start: &LineStart,
         options: &LineLayoutOptions,
     ) -> Option<LineBreakInputs> {
-        if start.slot.segment_id.is_some() {
+        if start.slot.segment_id.is_some() || !inline_layout.clear_breaks().is_empty() {
             return None;
         }
         inline_layout.line_break_inputs(&LineBreakRequest {
@@ -256,6 +272,7 @@ impl LayoutPassState<'_> {
         );
         let is_rtl = balance.as_ref().is_some_and(|(_, is_rtl)| *is_rtl);
         let end_share = alignment_end_share(options.line_alignment.alignment, is_rtl);
+        let clear_breaks = inline_layout.clear_breaks().to_vec();
         let mut breaker = inline_layout.layout.break_lines();
         let has_active_floats = line_slot.segment_id.is_some();
         let state = breaker.state_mut();
@@ -280,6 +297,8 @@ impl LayoutPassState<'_> {
             has_active_floats,
             pending_floats: Vec::new(),
             line_start_state: has_active_floats.then(|| breaker.state().clone()),
+            clear_breaks,
+            forced_breaks: 0,
         };
 
         while let Some(yield_data) = breaker.break_next() {
@@ -368,10 +387,14 @@ impl LayoutPassState<'_> {
             loop_state.has_active_floats = true;
         }
 
-        if loop_state.has_active_floats {
+        let clear = loop_state.clearance_after(line_break_data.reason);
+        if loop_state.has_active_floats || clear != Clear::None {
             let min_y = state.line_y() / f64::from(scale);
-            loop_state.line_slot =
-                block_ctx.find_content_slot(f64_to_f32(min_y), 0.0, Clear::None, None);
+            loop_state.line_slot = block_ctx.find_content_slot(f64_to_f32(min_y), 0.0, clear, None);
+            if clear != Clear::None {
+                let bottom = &mut loop_state.line_bottoms[(loop_state.line_count_so_far - 1) % 2];
+                *bottom = bottom.max(f64::from(loop_state.line_slot.y * scale));
+            }
             loop_state.has_active_floats = loop_state.line_slot.segment_id.is_some();
             set_line_slot(state, &loop_state.line_slot, scale, options.slack);
         } else {

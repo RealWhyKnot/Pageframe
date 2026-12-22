@@ -27,12 +27,28 @@ struct TextLayoutRare {
     span_hoisted: Vec<taffy::NodeId>,
     line_budget: Option<LineBudget>,
     bidi_controls: Vec<usize>,
+    #[cfg(feature = "floats")]
+    clear_breaks: Vec<ClearBreak>,
+}
+
+#[cfg(feature = "floats")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClearBreak {
+    pub ordinal: usize,
+    pub clear: taffy::Clear,
 }
 
 impl TextLayoutRare {
     #[inline]
     fn is_empty(&self) -> bool {
-        self.span_hoisted.is_empty() && self.line_budget.is_none() && self.bidi_controls.is_empty()
+        #[cfg(feature = "floats")]
+        let clears_floats = !self.clear_breaks.is_empty();
+        #[cfg(not(feature = "floats"))]
+        let clears_floats = false;
+        self.span_hoisted.is_empty()
+            && self.line_budget.is_none()
+            && self.bidi_controls.is_empty()
+            && !clears_floats
     }
 }
 
@@ -130,6 +146,26 @@ impl TextLayout {
         let stored = &mut self.rare.get_or_insert_default().bidi_controls;
         stored.clear();
         stored.extend_from_slice(controls);
+    }
+
+    #[cfg(feature = "floats")]
+    #[must_use]
+    #[inline]
+    pub fn clear_breaks(&self) -> &[ClearBreak] {
+        self.rare
+            .as_deref()
+            .map_or(&[], |rare| rare.clear_breaks.as_slice())
+    }
+
+    #[cfg(feature = "floats")]
+    #[inline]
+    pub fn set_clear_breaks(&mut self, breaks: Vec<ClearBreak>) {
+        if !breaks.is_empty() {
+            self.rare.get_or_insert_default().clear_breaks = breaks;
+        } else if let Some(rare) = self.rare.as_deref_mut() {
+            rare.clear_breaks.clear();
+            self.prune_rare_if_empty();
+        }
     }
 
     #[must_use]

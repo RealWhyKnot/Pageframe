@@ -101,11 +101,43 @@ struct BuildState {
     bidi_contexts: Vec<(&'static str, &'static str)>,
     line: LineState,
     font_origin: Option<ServoArc<ComputedValues>>,
+    #[cfg(feature = "floats")]
+    breaks: ForcedBreaks,
+}
+
+#[cfg(feature = "floats")]
+#[derive(Default)]
+struct ForcedBreaks {
+    count: usize,
+    clearing: Vec<crate::node::ClearBreak>,
 }
 
 fn shares_font(origin: &ComputedValues, computed: &ComputedValues) -> bool {
     let (origin, computed) = (origin.get_font(), computed.get_font());
     std::ptr::eq(origin, computed) || origin == computed
+}
+
+#[cfg(feature = "floats")]
+fn break_clearance(
+    nodes: &crate::NodeTree,
+    id: NodeId,
+    style: &ComputedValues,
+) -> Option<taffy::Clear> {
+    use style::values::computed::Clear;
+    let is_rtl = || {
+        nodes[id]
+            .inline_root_ancestor()
+            .and_then(crate::Node::primary_styles)
+            .is_some_and(|style| {
+                style.clone_direction() == style::computed_values::direction::T::Rtl
+            })
+    };
+    match style.clone_clear() {
+        Clear::None => None,
+        Clear::InlineStart if is_rtl() => Some(taffy::Clear::Right),
+        Clear::InlineEnd if is_rtl() => Some(taffy::Clear::Left),
+        clear => Some(stylo_taffy::convert::clear(clear)),
+    }
 }
 
 fn push_block_break(builder: &mut TreeBuilder<TextBrush>, state: &mut BuildState) {
@@ -124,7 +156,11 @@ fn open_line(builder: &mut TreeBuilder<TextBrush>, state: &mut BuildState) {
     state.line = LineState::Open;
 }
 
-fn push_forced_break(builder: &mut TreeBuilder<TextBrush>, state: &BuildState, text: &str) {
+fn push_forced_break(builder: &mut TreeBuilder<TextBrush>, state: &mut BuildState, text: &str) {
+    #[cfg(feature = "floats")]
+    {
+        state.breaks.count += 1;
+    }
     for (_, close) in state.bidi_contexts.iter().rev() {
         builder.push_bidi_control(close);
     }
@@ -136,11 +172,15 @@ fn push_forced_break(builder: &mut TreeBuilder<TextBrush>, state: &BuildState, t
 
 fn push_text_with_breaks(
     builder: &mut TreeBuilder<TextBrush>,
-    state: &BuildState,
+    state: &mut BuildState,
     text: &str,
     preserves_breaks: bool,
 ) {
     if !preserves_breaks || state.bidi_contexts.is_empty() {
+        #[cfg(feature = "floats")]
+        if preserves_breaks {
+            state.breaks.count += text.matches('\n').count();
+        }
         builder.push_text(text);
         return;
     }
@@ -412,6 +452,8 @@ pub(crate) fn build_inline_layout_into(
             LineState::Closed
         },
         font_origin,
+        #[cfg(feature = "floats")]
+        breaks: ForcedBreaks::default(),
     };
 
     build_inline_children_and_pseudos(
@@ -436,6 +478,8 @@ pub(crate) fn build_inline_layout_into(
     }
     text_layout.has_percent_edges = state.has_percent;
     text_layout.has_clone_spans = state.has_clone;
+    #[cfg(feature = "floats")]
+    text_layout.set_clear_breaks(state.breaks.clearing);
 }
 
 fn build_inline_children_and_pseudos(
@@ -594,6 +638,15 @@ fn build_inline_element(
                 builder.push_style_modification_span(&[parley::StyleProperty::WhiteSpaceCollapse(
                     WhiteSpaceCollapse::Preserve,
                 )]);
+                #[cfg(feature = "floats")]
+                if let Some(clear) = style.and_then(|style| break_clearance(nodes, node_id, style))
+                {
+                    let ordinal = state.breaks.count;
+                    state
+                        .breaks
+                        .clearing
+                        .push(crate::node::ClearBreak { ordinal, clear });
+                }
                 push_forced_break(builder, state, "\n");
                 builder.pop_style_span();
                 text_transformer.word_break(builder);

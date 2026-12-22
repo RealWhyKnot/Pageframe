@@ -1056,6 +1056,18 @@ fn push_legacy_attr_hints(
     is_image_input: bool,
     push_style: &mut impl FnMut(PropertyDeclaration),
 ) {
+    if *tag == local_name!("br") && &**name == "clear" {
+        use style::values::specified::Clear;
+        let clear = match value.to_ascii_lowercase().as_str() {
+            "left" => Some(Clear::Left),
+            "right" => Some(Clear::Right),
+            "all" | "both" => Some(Clear::Both),
+            _ => None,
+        };
+        if let Some(clear) = clear {
+            push_style(PropertyDeclaration::Clear(clear));
+        }
+    }
     // The `border` attribute maps to the four border widths as a
     // pixel length, plus the four border styles as `solid` -- width
     // alone would compute back to zero against the default
