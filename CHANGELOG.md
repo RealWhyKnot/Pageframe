@@ -37,6 +37,7 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **paint:** Stack inset shadows in order (07c28e4)
 - **dom:** Keep control overflow inside (946a28f)
 - **dom:** Break lines after painted spans (3530635)
+- **dom:** Scroll to where boxes are moved (bb4f173)
 
 ---
 
