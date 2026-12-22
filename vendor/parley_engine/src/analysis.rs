@@ -848,6 +848,15 @@ pub(crate) fn analyze_text(
         {
             is_word = true;
         }
+        if !is_word
+            && is_grapheme_start
+            && prev_char.is_some_and(|before: char| {
+                (separates_words(ch) && !before.is_numeric())
+                    || (separates_words(before) && !ch.is_numeric())
+            })
+        {
+            is_word = true;
+        }
 
         let is_icu_line = if let Some(&l) = lb_iter.peek()
             && *l == byte_pos
@@ -1130,6 +1139,13 @@ pub(crate) fn contributes_to_shaping(general_category: GeneralCategory, script: 
     }
 
     !(general_category == GeneralCategory::Format && script != Script::Inherited)
+}
+
+/// Whether this is a full stop or colon. Browsers end words at one between letters (`example.com`
+/// is three segments), while UAX #29 rules WB6 and WB7 keep them together.
+#[inline(always)]
+fn separates_words(ch: char) -> bool {
+    matches!(ch, '.' | ':' | '\u{fe55}' | '\u{ff0e}' | '\u{ff1a}')
 }
 
 /// Whether ICU4X has a word-segmentation dictionary for this script.

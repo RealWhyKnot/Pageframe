@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use crate::BoundingBox;
-use crate::editing::Cursor;
+use crate::editing::{Cursor, WORD_MOVES_SKIP_SPACES};
 use crate::layout::{Affinity, BreakReason, Cluster, Layout, LineItem};
 use crate::style::Brush;
 
@@ -204,24 +204,34 @@ impl Selection {
         }
     }
 
-    /// Returns a new selection with the focus moved to the next word in visual
-    /// order.
+    /// Returns a new selection with the focus moved one word to the right, in
+    /// logical order along the base direction of the layout.
     ///
     /// If `extend` is `true` then the current anchor will be retained,
     /// otherwise the new selection will be collapsed.
     #[must_use]
     pub fn next_visual_word<B: Brush>(&self, layout: &Layout<B>, extend: bool) -> Self {
-        self.maybe_extend(self.focus.next_visual_word(layout), extend)
+        let focus = if layout.is_rtl() {
+            self.focus.previous_logical_word(layout)
+        } else {
+            self.focus.next_logical_word(layout, WORD_MOVES_SKIP_SPACES)
+        };
+        self.maybe_extend(focus, extend)
     }
 
-    /// Returns a new selection with the focus moved to the previous word in
-    /// visual order.
+    /// Returns a new selection with the focus moved one word to the left, in
+    /// logical order along the base direction of the layout.
     ///
     /// If `extend` is `true` then the current anchor will be retained,
     /// otherwise the new selection will be collapsed.
     #[must_use]
     pub fn previous_visual_word<B: Brush>(&self, layout: &Layout<B>, extend: bool) -> Self {
-        self.maybe_extend(self.focus.previous_visual_word(layout), extend)
+        let focus = if layout.is_rtl() {
+            self.focus.next_logical_word(layout, WORD_MOVES_SKIP_SPACES)
+        } else {
+            self.focus.previous_logical_word(layout)
+        };
+        self.maybe_extend(focus, extend)
     }
 
     /// Returns a new selection with the focus moved to the next line. The

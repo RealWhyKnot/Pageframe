@@ -5,6 +5,9 @@ use crate::BoundingBox;
 use crate::layout::{Affinity, BreakReason, Cluster, ClusterSide, Layout, Line};
 use crate::style::Brush;
 
+/// Whether moving or deleting by a word also passes the spaces after it.
+pub(crate) const WORD_MOVES_SKIP_SPACES: bool = cfg!(windows);
+
 /// Defines a position with a text layout.
 #[derive(Copy, Clone, PartialEq, Eq, Default, Debug)]
 pub struct Cursor {
@@ -168,108 +171,57 @@ impl Cursor {
         *self
     }
 
-    /// Returns a new cursor that is positioned at the next word boundary
-    /// in visual order.
-    #[must_use]
-    pub fn next_visual_word<B: Brush>(&self, layout: &Layout<B>) -> Self {
-        let mut cur = *self;
-        loop {
-            let next = cur.next_visual(layout);
-            if next == cur {
-                break;
-            }
-            cur = next;
-            let [Some(left), Some(right)] = cur.visual_clusters(layout) else {
-                break;
-            };
-            if left.is_rtl() {
-                if left.is_word_boundary() && !left.is_space_or_nbsp() {
-                    break;
-                }
-            } else if right.is_word_boundary() && !left.is_space_or_nbsp() {
-                break;
-            }
-        }
-        cur
-    }
-
-    /// Returns a new cursor that is positioned at the previous word boundary
-    /// in visual order.
-    #[must_use]
-    pub fn previous_visual_word<B: Brush>(&self, layout: &Layout<B>) -> Self {
-        let mut cur = *self;
-        loop {
-            let next = cur.previous_visual(layout);
-            if next == cur {
-                break;
-            }
-            cur = next;
-            let [Some(left), Some(right)] = cur.visual_clusters(layout) else {
-                break;
-            };
-            if left.is_rtl() {
-                if left.is_word_boundary()
-                    && (left.is_space_or_nbsp()
-                        || (right.is_word_boundary() && !right.is_space_or_nbsp()))
-                {
-                    break;
-                }
-            } else if right.is_word_boundary() && !right.is_space_or_nbsp() {
-                break;
-            }
-        }
-        cur
-    }
-
-    /// Returns a new cursor that is positioned at the next logical start of a word, skipping over
-    /// whitespace.
+    /// Returns a new cursor that is positioned past the current word in logical order.
     ///
-    /// If there's no next word, the cursor lands at the end of the text.
+    /// With `skips_spaces` the cursor also passes the spaces that follow, so it lands on the start
+    /// of the next word like Windows does, unless only spaces are left. Without it, spaces in front of a word are passed first
+    /// and the cursor lands on the end of that word. Line breaks are never skipped as spaces.
     #[must_use]
-    pub fn next_logical_word<B: Brush>(&self, layout: &Layout<B>) -> Self {
-        let [upstream, downstream] = self.logical_clusters(layout);
-        if let Some(mut cluster) = downstream.or(upstream) {
-            // `Cluster::next_logical_word` stops at the nearest next cluster marked as word
-            // boundary, which can be whitespace. We keep hopping over whitespace boundaries to land
-            // on the start of the next "actual" word.
-            loop {
-                let Some(next) = cluster.next_logical_word() else {
-                    return Self::from_byte_index(layout, usize::MAX, Affinity::Downstream);
-                };
-                cluster = next;
-                if !cluster.first_character().is_whitespace() {
-                    break;
-                }
-            }
-            // Affine towards the word we land on (e.g., in case of jumping across a soft break, the
-            // cursor is attached to the word on the next line).
-            return Self::from_byte_index(layout, cluster.text_range().start, Affinity::Downstream);
+    pub fn next_logical_word<B: Brush>(&self, layout: &Layout<B>, skips_spaces: bool) -> Self {
+        let text_end = Self::from_byte_index(layout, usize::MAX, Affinity::Downstream);
+        let [_, Some(mut cluster)] = self.logical_clusters(layout) else {
+            return *self;
+        };
+        if !skips_spaces {
+            let Some(word) = cluster.past_spaces() else {
+                return text_end;
+            };
+            cluster = word;
         }
-        *self
+        let Some(mut next) = cluster.next_logical_word() else {
+            return text_end;
+        };
+        if skips_spaces {
+            next = next.past_spaces().unwrap_or(next);
+        }
+        Self::from_byte_index(layout, next.text_range().start, Affinity::Downstream)
     }
 
     /// Returns a new cursor that is positioned at the previous logical start of a word, skipping
-    /// over whitespace.
+    /// over spaces.
     ///
-    /// If the cursor is currently inside a word, it lands at that word's logical start.
+    /// If the cursor is currently inside a word, it lands at that word's logical start. A line
+    /// break counts as a word, and spaces after it are not skipped together with it.
     #[must_use]
     pub fn previous_logical_word<B: Brush>(&self, layout: &Layout<B>) -> Self {
-        let [upstream, downstream] = self.logical_clusters(layout);
-        if let Some(mut cluster) = downstream.or(upstream) {
-            // `Cluster::previous_logical_word` stops at the nearest previous cluster marked as word
-            // boundary, which can be whitespace. We keep hopping over whitespace boundaries to land
-            // on the start of the preceding "actual" word.
-            while let Some(prev) = cluster.previous_logical_word() {
-                cluster = prev;
-                if !cluster.first_character().is_whitespace() {
-                    break;
-                }
+        let [Some(mut cluster), _] = self.logical_clusters(layout) else {
+            return *self;
+        };
+        let at = |cluster: Cluster<'_, B>| {
+            Self::from_byte_index(layout, cluster.text_range().start, Affinity::Downstream)
+        };
+        while cluster.is_inline_space() {
+            match cluster.previous_logical() {
+                Some(previous) if !previous.is_hard_line_break() => cluster = previous,
+                _ => return at(cluster),
             }
-            // Affine towards the word we land on (e.g., in case of jumping to a soft break, the
-            // cursor is attached to the word on the current line).
-            return Self::from_byte_index(layout, cluster.text_range().start, Affinity::Downstream);
         }
-        *self
+        if !cluster.is_word_boundary()
+            && let Some(start) = cluster.previous_logical_word()
+        {
+            cluster = start;
+        }
+        at(cluster)
     }
 
     /// Returns a rectangle that represents the visual geometry of the cursor

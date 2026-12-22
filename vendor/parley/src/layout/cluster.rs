@@ -231,6 +231,21 @@ impl<'a, B: Brush> Cluster<'a, B> {
         self.first_character().whitespace.is_space_or_nbsp()
     }
 
+    /// Returns this cluster or the first one after it that is not white space on the same line.
+    pub(crate) fn past_spaces(self) -> Option<Self> {
+        let mut cluster = self;
+        while cluster.first_character().is_whitespace() && !cluster.is_hard_line_break() {
+            cluster = cluster.next_logical()?;
+        }
+        Some(cluster)
+    }
+
+    /// Returns `true` if the cluster is a space, no-break space or tab.
+    pub(crate) fn is_inline_space(&self) -> bool {
+        let whitespace = self.first_character().whitespace;
+        whitespace.is_space_or_nbsp() || whitespace == Whitespace::Tab
+    }
+
     /// Returns `true` if the cluster is an emoji sequence.
     pub fn is_emoji(&self) -> bool {
         self.first_character().flags.is_emoji()
