@@ -337,6 +337,7 @@ impl BaseDocument {
             || !self.incremental_layout
             || had_deferred
             || device_changed
+            || std::mem::take(&mut self.scratch.has_moved_overflow)
             || !self.scratch.relayout_boundaries.is_empty()
             || total_damage
                 .intersects(ONLY_RELAYOUT | CONSTRUCT_BOX | CONSTRUCT_FC | CONSTRUCT_DESCENDENT);

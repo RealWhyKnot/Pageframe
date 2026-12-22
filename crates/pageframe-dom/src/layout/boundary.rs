@@ -36,7 +36,7 @@ impl BaseDocument {
         true
     }
 
-    fn placer_of(&self, node_id: NodeId) -> Option<NodeId> {
+    pub(super) fn placer_of(&self, node_id: NodeId) -> Option<NodeId> {
         let node = self.nodes.get(node_id)?;
         if node.is_out_of_flow() {
             node.oof_containing_block()
@@ -72,7 +72,7 @@ impl BaseDocument {
         false
     }
 
-    fn invalidate_layout_above(&mut self, node_id: NodeId) {
+    pub(super) fn invalidate_layout_above(&mut self, node_id: NodeId) {
         let mut current = Some(node_id);
         while let Some(id) = current {
             let Some(node) = self.nodes.get_mut(id) else {

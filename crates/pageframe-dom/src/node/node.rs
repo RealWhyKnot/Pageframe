@@ -128,10 +128,17 @@ const SHOWS_BLOCK_SCROLLBAR: u8 = 1 << 5;
 const SHOWS_INLINE_SCROLLBAR: u8 = 1 << 6;
 const PLACED_PLAINLY: u8 = 1 << 7;
 
+pub(crate) fn is_transformed(boxes: &style::properties::style_structs::Box) -> bool {
+    !boxes.transform.0.is_empty()
+        || boxes.translate != Translate::None
+        || boxes.rotate != Rotate::None
+        || boxes.scale != Scale::None
+}
+
 fn is_placed_plainly(style: &ComputedValues) -> bool {
     let boxes = style.get_box();
     boxes.position == Position::Static
-        && boxes.transform.0.is_empty()
+        && !is_transformed(boxes)
         && style.get_effects().filter.0.is_empty()
         && style.get_inherited_box().visibility == Visibility::Visible
 }
@@ -1662,6 +1669,9 @@ impl Node {
             facts |= LIMIT_KEYWORDS;
             self.tree().note_limit_keywords();
         }
+        if is_transformed(style.get_box()) {
+            self.tree().note_transforms();
+        }
         if crate::layout::has_subgrid_axis(style) {
             self.tree().note_subgrid();
         }
@@ -1759,9 +1769,14 @@ impl Node {
     }
 
     #[inline]
+    pub(crate) fn is_placed_plainly(&self) -> bool {
+        self.style_facts.load(Ordering::Relaxed) & PLACED_PLAINLY != 0
+    }
+
+    #[inline]
     #[must_use]
     pub fn is_plain_child_of(&self, painter: NodeId) -> bool {
-        self.style_facts.load(Ordering::Relaxed) & PLACED_PLAINLY != 0
+        self.is_placed_plainly()
             && self.layout_parent.get() == Some(painter)
             && self.transform().is_none()
     }

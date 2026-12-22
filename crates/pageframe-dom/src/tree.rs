@@ -60,6 +60,7 @@ pub struct NodeTree {
     custom_scrollbars: HashMap<NodeId, CustomScrollbar>,
     limit_keywords_seen: AtomicBool,
     subgrids_seen: AtomicBool,
+    transforms_seen: AtomicBool,
     pub(crate) shared_tracks: SharedTracks,
 }
 
@@ -80,6 +81,7 @@ impl NodeTree {
             custom_scrollbars: HashMap::new(),
             limit_keywords_seen: AtomicBool::new(false),
             subgrids_seen: AtomicBool::new(false),
+            transforms_seen: AtomicBool::new(false),
             shared_tracks: SharedTracks::default(),
         }
     }
@@ -91,6 +93,15 @@ impl NodeTree {
     #[inline]
     pub(crate) fn has_seen_limit_keywords(&self) -> bool {
         self.limit_keywords_seen.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn note_transforms(&self) {
+        self.transforms_seen.store(true, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub(crate) fn has_seen_transforms(&self) -> bool {
+        self.transforms_seen.load(Ordering::Relaxed)
     }
 
     pub(crate) fn note_subgrid(&self) {

@@ -520,6 +520,7 @@ pub(crate) struct DocumentScratch {
     pub(crate) rounded_scale: f32,
     pub(crate) laid_out_view: taffy::Size<f32>,
     pub(crate) laid_out_nodes: usize,
+    pub(crate) has_moved_overflow: bool,
     pub(crate) relayout_boundaries: Vec<crate::layout::boundary::RelayoutBoundary>,
 }
 

@@ -65,6 +65,7 @@ pub(crate) mod table;
 mod table_parts;
 mod table_strays;
 pub(crate) mod text_transform;
+pub(crate) mod transformed_overflow;
 pub(crate) mod viewport_bars;
 pub(crate) mod whole_shift;
 #[cfg(feature = "writing-mode")]
@@ -387,7 +388,11 @@ impl LayoutPassState<'_> {
         }
         if inputs.run_mode == RunMode::PerformLayout {
             self.limit_positioned_boxes(node_id, &output);
+            let in_flow = output.scrollable_overflow_rect;
             compute_oof_layout(self, node_id, &mut output);
+            if self.nodes.has_seen_transforms() {
+                self.count_transforms(dom_node_id(node_id), &inputs, in_flow, &mut output);
+            }
             let span_hoisted = self.nodes[dom_node_id(node_id)]
                 .element_data()
                 .and_then(|element| element.inline_layout_data.as_deref())

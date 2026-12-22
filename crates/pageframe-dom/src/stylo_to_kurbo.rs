@@ -75,7 +75,7 @@ fn to_kurbo_rect(rect: Rect<CSSPixelLength>) -> kurbo::Rect {
     )
 }
 
-fn resolve_3d_transform(
+pub(crate) fn resolve_3d_transform(
     box_styles: &BoxStyleStruct,
     reference_box: Rect<CSSPixelLength>,
 ) -> Option<Transform3D<f64>> {

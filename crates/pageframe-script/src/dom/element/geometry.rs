@@ -6,7 +6,7 @@ use boa_engine::js_string;
 use boa_engine::object::{JsObject, ObjectInitializer};
 use boa_engine::property::Attribute as PropAttribute;
 use boa_engine::{Context, JsNativeError, JsResult, JsValue};
-use pageframe_dom::VisibilityCheck;
+use pageframe_dom::{BaseDocument, VisibilityCheck};
 
 // === Geometry ===
 
@@ -75,13 +75,11 @@ pub(super) fn offset_top(
     offset_value(this, context, |rect| rect.y)
 }
 
-/// `clientWidth`/`clientHeight`. For the root element (in no-quirks mode, which
-/// is all Pageframe supports) these are the viewport dimensions minus scrollbars.
-fn client_size(
+fn box_size(
     this: &JsValue,
     context: &mut Context,
     axis: impl FnOnce(&pageframe_dom::Node) -> f32,
-    viewport_axis: impl FnOnce((f32, f32)) -> f32,
+    viewport_axis: impl FnOnce(&BaseDocument) -> f32,
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
@@ -91,10 +89,7 @@ fn client_size(
         return Ok(JsValue::from(0.0));
     };
     let value = if node_id == doc.root_element().id {
-        {
-            let size = doc.visible_viewport_size();
-            viewport_axis((size.width, size.height))
-        }
+        viewport_axis(&doc)
     } else {
         axis(node)
     };
@@ -106,12 +101,9 @@ pub(super) fn client_width(
     _: &[JsValue],
     context: &mut Context,
 ) -> JsResult<JsValue> {
-    client_size(
-        this,
-        context,
-        pageframe_dom::Node::client_width,
-        |(width, _)| width,
-    )
+    box_size(this, context, pageframe_dom::Node::client_width, |doc| {
+        doc.visible_viewport_size().width
+    })
 }
 
 /// `offsetParent`: the nearest positioned ancestor (or `body`/table cell), as
@@ -159,12 +151,9 @@ pub(super) fn client_height(
     _: &[JsValue],
     context: &mut Context,
 ) -> JsResult<JsValue> {
-    client_size(
-        this,
-        context,
-        pageframe_dom::Node::client_height,
-        |(_, height)| height,
-    )
+    box_size(this, context, pageframe_dom::Node::client_height, |doc| {
+        doc.visible_viewport_size().height
+    })
 }
 
 pub(super) fn scroll_width(
@@ -172,7 +161,9 @@ pub(super) fn scroll_width(
     _: &[JsValue],
     context: &mut Context,
 ) -> JsResult<JsValue> {
-    layout_value(this, context, |node| node.scroll_width().round())
+    box_size(this, context, pageframe_dom::Node::scroll_width, |doc| {
+        doc.viewport_scroll_size().width
+    })
 }
 
 pub(super) fn scroll_height(
@@ -180,7 +171,9 @@ pub(super) fn scroll_height(
     _: &[JsValue],
     context: &mut Context,
 ) -> JsResult<JsValue> {
-    layout_value(this, context, |node| node.scroll_height().round())
+    box_size(this, context, pageframe_dom::Node::scroll_height, |doc| {
+        doc.viewport_scroll_size().height
+    })
 }
 
 /// Build a `DOMRect`-shaped object

@@ -11,6 +11,7 @@ use stylo_taffy::CopyStyleGetters;
 use web_time::{SystemTime, UNIX_EPOCH};
 
 use crate::BaseDocument;
+use crate::layout::transformed_overflow::{Placement, own_reach};
 use crate::util::Point;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -154,28 +155,12 @@ fn page_reach(node: &crate::Node) -> Option<taffy::Size<f32>> {
         return None;
     }
     let layout = node.final_layout();
-    let (overflow_x, overflow_y) = (style.clone_overflow_x(), style.clone_overflow_y());
-    let reach = |overflow, size: f32, content: f32| {
-        if overflow == Overflow::Visible {
-            size.max(content)
-        } else {
-            size
-        }
-    };
-    let content = layout.scrollable_overflow_rect;
-    let width = reach(
-        overflow_x,
-        layout.size.width,
-        layout.border.left + content.right(),
-    );
-    let height = reach(
-        overflow_y,
-        layout.size.height,
-        layout.border.top + content.bottom(),
-    );
+    let reach = Placement::of(node, layout.size).bounds_of(own_reach(node, layout));
+    let end =
+        |start: f32, reach: f64| start + num_traits::ToPrimitive::to_f32(&reach).unwrap_or(0.0);
     Some(taffy::Size {
-        width: layout.location.x + width,
-        height: layout.location.y + height,
+        width: end(layout.location.x, reach.x1),
+        height: end(layout.location.y, reach.y1),
     })
 }
 
@@ -564,6 +549,16 @@ impl BaseDocument {
             (width - f64::from(bars.width)).max(0.0),
             (height - f64::from(bars.height)).max(0.0),
         )
+    }
+
+    #[must_use]
+    pub fn viewport_scroll_size(&self) -> taffy::Size<f32> {
+        let content = self.viewport_content_size();
+        let visible = self.visible_viewport_size();
+        taffy::Size {
+            width: content.width.max(visible.width),
+            height: content.height.max(visible.height),
+        }
     }
 
     pub(crate) fn viewport_content_size(&self) -> taffy::Size<f32> {

@@ -132,6 +132,14 @@ impl BaseDocument {
             self.relayout_viewport_body(node_id);
         }
 
+        if own_damage.contains(RestyleDamage::RECALCULATE_OVERFLOW)
+            && self.nodes.has_seen_transforms()
+            && self.a_transform_moves_overflow(node_id)
+        {
+            self.scratch.has_moved_overflow = true;
+            self.invalidate_layout_above(node_id);
+        }
+
         let mut damage_from_children = RestyleDamage::empty();
         let children = std::mem::take(&mut self.nodes[node_id].children);
         for child in &children {
