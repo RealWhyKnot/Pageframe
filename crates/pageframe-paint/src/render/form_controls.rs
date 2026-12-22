@@ -41,6 +41,7 @@ const TRACK_BORDER: Color = Color::from_rgba8(0x76, 0x76, 0x76, 0x80);
 const DISABLED_SLIDER: Color = Color::from_rgba8(0xcb, 0xcb, 0xcb, 0xff);
 const DISABLED_TRACK_FILL: Color = Color::from_rgba8(0xfa, 0xfa, 0xfa, 0xff);
 const DISABLED_TRACK_BORDER: Color = Color::from_rgba8(0x76, 0x76, 0x76, 0x4d);
+const DARK_DISABLED_TRACK_FILL: Color = Color::from_rgba8(0x36, 0x36, 0x36, 0xff);
 const PROGRESS_RADIUS: f64 = 40.0;
 const PROGRESS_ACTIVITY_BLOCKS: f64 = 5.0;
 const METER_RADIUS: f64 = 20.0;
@@ -48,6 +49,9 @@ const METER_BORDER: Color = Color::from_rgba8(0x76, 0x76, 0x76, 0x4d);
 const METER_OPTIMUM: Color = Color::from_rgba8(0x10, 0x7c, 0x10, 0xff);
 const METER_SUBOPTIMUM: Color = Color::from_rgba8(0xff, 0xb9, 0x00, 0xff);
 const METER_EVEN_LESS_GOOD: Color = Color::from_rgba8(0xd8, 0x3b, 0x01, 0xff);
+const DARK_METER_OPTIMUM: Color = Color::from_rgba8(0x74, 0xb3, 0x74, 0xff);
+const DARK_METER_SUBOPTIMUM: Color = Color::from_rgba8(0xf2, 0xc8, 0x12, 0xff);
+const DARK_METER_EVEN_LESS_GOOD: Color = Color::from_rgba8(0xe9, 0x85, 0x48, 0xff);
 
 struct ControlColors {
     accent: Color,
@@ -133,15 +137,25 @@ impl ElementCx<'_, '_> {
     }
 
     fn draw_range(&self, scene: &mut impl PaintScene) {
-        let (track_fill, value_fill, track_border) = if self.node.is_disabled() {
-            (DISABLED_TRACK_FILL, DISABLED_SLIDER, DISABLED_TRACK_BORDER)
-        } else {
-            (
-                TRACK_FILL,
-                self.control_accent(DEFAULT_ACCENT),
-                TRACK_BORDER,
-            )
-        };
+        let (track_fill, value_fill, track_border) =
+            match (self.node.is_disabled(), self.dark_controls()) {
+                (true, false) => (DISABLED_TRACK_FILL, DISABLED_SLIDER, DISABLED_TRACK_BORDER),
+                (true, true) => (
+                    DARK_DISABLED_TRACK_FILL,
+                    DARK_DISABLED_ACCENT,
+                    DARK_DISABLED_BORDER,
+                ),
+                (false, false) => (
+                    TRACK_FILL,
+                    self.control_accent(DEFAULT_ACCENT),
+                    TRACK_BORDER,
+                ),
+                (false, true) => (
+                    DARK_FOREGROUND,
+                    self.control_accent(DARK_ACCENT),
+                    DARK_BORDER,
+                ),
+            };
         let border_box = self.frame.border_box;
         let content = self.frame.content_box;
         let half_track = SLIDER_TRACK_THICKNESS * self.scale / 2.0;
@@ -214,11 +228,16 @@ impl ElementCx<'_, '_> {
             .min(track.width() / 2.0)
             .min(track.height() / 2.0);
         let shape = track.to_rounded_rect(radius);
-        scene.fill(Fill::NonZero, self.transform, TRACK_FILL, None, &shape);
+        let (track_fill, track_border, default_accent) = if self.dark_controls() {
+            (DARK_FOREGROUND, DARK_BORDER, DARK_ACCENT)
+        } else {
+            (TRACK_FILL, TRACK_BORDER, DEFAULT_ACCENT)
+        };
+        scene.fill(Fill::NonZero, self.transform, track_fill, None, &shape);
         let accent = if self.node.is_disabled() {
             DISABLED_ACCENT
         } else {
-            self.control_accent(DEFAULT_ACCENT)
+            self.control_accent(default_accent)
         };
         let position = self.element.progress_position();
         let length = match position {
@@ -246,7 +265,7 @@ impl ElementCx<'_, '_> {
         scene.stroke(
             &Stroke::new(border_width),
             self.transform,
-            TRACK_BORDER,
+            track_border,
             None,
             &outline,
         );
@@ -274,10 +293,16 @@ impl ElementCx<'_, '_> {
             .min(bar.height() / (2.0 * radius))
             .min(1.0);
         let outer_radius = radius * fit;
+        let is_dark = self.dark_controls();
+        let (track_fill, track_border) = if is_dark {
+            (DARK_FOREGROUND, DARK_BORDER)
+        } else {
+            (TRACK_FILL, METER_BORDER)
+        };
         scene.fill(
             Fill::NonZero,
             self.transform,
-            TRACK_FILL,
+            track_fill,
             None,
             &bar.to_rounded_rect(outer_radius),
         );
@@ -287,15 +312,18 @@ impl ElementCx<'_, '_> {
         scene.stroke(
             &Stroke::new(border),
             self.transform,
-            METER_BORDER,
+            track_border,
             None,
             &ring,
         );
         let (ratio, region) = self.element.meter_gauge();
-        let fill = match region {
-            GaugeRegion::Optimum => METER_OPTIMUM,
-            GaugeRegion::Suboptimum => METER_SUBOPTIMUM,
-            GaugeRegion::EvenLessGood => METER_EVEN_LESS_GOOD,
+        let fill = match (region, is_dark) {
+            (GaugeRegion::Optimum, false) => METER_OPTIMUM,
+            (GaugeRegion::Suboptimum, false) => METER_SUBOPTIMUM,
+            (GaugeRegion::EvenLessGood, false) => METER_EVEN_LESS_GOOD,
+            (GaugeRegion::Optimum, true) => DARK_METER_OPTIMUM,
+            (GaugeRegion::Suboptimum, true) => DARK_METER_SUBOPTIMUM,
+            (GaugeRegion::EvenLessGood, true) => DARK_METER_EVEN_LESS_GOOD,
         };
         let inner = bar.inset(-border);
         if inner.width() > 0.0 && inner.height() > 0.0 {

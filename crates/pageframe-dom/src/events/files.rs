@@ -134,13 +134,13 @@ impl BaseDocument {
 
     fn update_files(&mut self, id: NodeId, files: Vec<PathBuf>) {
         let label = match files.as_slice() {
-            [] => "No File Selected".into(),
+            [] => "No file chosen".into(),
             [file] => file
                 .file_name()
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned(),
-            many => format!("{} Files Selected", many.len()),
+            many => format!("{} files", many.len()),
         };
         if let Some(element) = self.nodes[id].element_data_mut() {
             element.special_data = if files.is_empty() {

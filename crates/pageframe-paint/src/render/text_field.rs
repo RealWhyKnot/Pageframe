@@ -17,6 +17,11 @@ const DISABLED_BACKGROUND: Color = Color::from_rgba8(0xf8, 0xf8, 0xf8, 0xff);
 const BUTTON_FACE: Color = Color::from_rgba8(0xef, 0xef, 0xef, 0xff);
 const DISABLED_BUTTON_FACE: Color = Color::from_rgba8(216, 216, 216, 112);
 const DISABLED_BUTTON_BORDER: Color = Color::from_rgba8(153, 153, 153, 117);
+const DARK_BORDER: Color = Color::from_rgba8(0x85, 0x85, 0x85, 0xff);
+const DARK_DISABLED_BORDER: Color = Color::from_rgba8(0x62, 0x62, 0x62, 0xff);
+const DARK_BACKGROUND: Color = Color::from_rgba8(0x3b, 0x3b, 0x3b, 0xff);
+const DARK_BUTTON_FACE: Color = Color::from_rgba8(0x6b, 0x6b, 0x6b, 0xff);
+const DARK_DISABLED_BUTTON_FACE: Color = Color::from_rgba8(0x36, 0x36, 0x36, 0xff);
 const FOCUS_RING_OUTER: Color = Color::WHITE;
 const BORDER_WIDTH: f64 = 1.0;
 const BORDER_RADIUS: f64 = 2.0;
@@ -66,24 +71,37 @@ impl ElementCx<'_, '_> {
         };
         let width = zoomed_width(BORDER_WIDTH, self.scale);
         let radius = native_radius(self.scale);
-        let (background, border) = match (kind, self.node.is_disabled()) {
-            (NativeFrame::TextField, false) => (Color::WHITE, BORDER),
-            (NativeFrame::TextField, true) => (DISABLED_BACKGROUND, DISABLED_BORDER),
-            (NativeFrame::Button, false) => (BUTTON_FACE, BORDER),
-            (NativeFrame::Button, true) => (DISABLED_BUTTON_FACE, DISABLED_BUTTON_BORDER),
-            (NativeFrame::Dropdown, _) => {
+        let is_dark = self.dark_controls();
+        let (background, border) = match (kind, self.node.is_disabled(), is_dark) {
+            (NativeFrame::TextField, false, false) => (Color::WHITE, BORDER),
+            (NativeFrame::TextField, true, false) => (DISABLED_BACKGROUND, DISABLED_BORDER),
+            (NativeFrame::TextField, false, true) => (DARK_BACKGROUND, DARK_BORDER),
+            (NativeFrame::TextField, true, true) => (DARK_BACKGROUND, DARK_DISABLED_BORDER),
+            (NativeFrame::Button, false, false) => (BUTTON_FACE, BORDER),
+            (NativeFrame::Button, true, false) => (DISABLED_BUTTON_FACE, DISABLED_BUTTON_BORDER),
+            (NativeFrame::Button, false, true) => (DARK_BUTTON_FACE, DARK_BUTTON_FACE),
+            (NativeFrame::Button, true, true) => {
+                (DARK_DISABLED_BUTTON_FACE, DARK_DISABLED_BUTTON_FACE)
+            }
+            (NativeFrame::Dropdown, is_disabled, _) => {
                 let current = self.style.clone_color();
+                let border = self
+                    .style
+                    .get_border()
+                    .border_top_color
+                    .resolve_to_absolute(&current)
+                    .as_srgb_color();
                 (
                     self.style
                         .get_background()
                         .background_color
                         .resolve_to_absolute(&current)
                         .as_srgb_color(),
-                    self.style
-                        .get_border()
-                        .border_top_color
-                        .resolve_to_absolute(&current)
-                        .as_srgb_color(),
+                    if is_disabled && is_dark {
+                        DARK_DISABLED_BORDER
+                    } else {
+                        border
+                    },
                 )
             }
         };

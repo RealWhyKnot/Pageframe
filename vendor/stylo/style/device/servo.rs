@@ -369,9 +369,7 @@ impl Device {
             return supports_dark_mode;
         }
 
-        // If either both or none are supported, then use the preferred color scheme
-        // to determine whether the user wants dark mode.
-        return self.color_scheme() == PrefersColorScheme::Dark;
+        return supports_dark_mode && self.color_scheme() == PrefersColorScheme::Dark;
     }
 
     pub(crate) fn system_color(

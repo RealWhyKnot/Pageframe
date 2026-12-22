@@ -60,16 +60,17 @@ input[type="hidden" i] {
 input,
 textarea {
     appearance: auto;
-    background-color: white;
+    background-color: light-dark(white, #3b3b3b);
+    color: light-dark(black, white);
 }
 
 input {
-    border: 2px inset #767676;
+    border: 2px inset light-dark(#767676, #858585);
     padding: 1px 2px;
 }
 
 textarea {
-    border: 1px solid #767676;
+    border: 1px solid light-dark(#767676, #858585);
     padding: 2px;
     overflow: auto;
     resize: both;
@@ -100,11 +101,11 @@ input[type="color" i] {
     box-sizing: border-box;
     width: 50px;
     height: 27px;
-    border: 1px solid #767676;
+    border: 1px solid light-dark(#767676, #858585);
     border-radius: 2px;
     padding: 1px 2px;
-    background-color: #efefef;
-    color: black;
+    background-color: light-dark(#efefef, #6b6b6b);
+    color: light-dark(black, white);
 }
 
 input[type="color" i]:disabled {
@@ -116,7 +117,8 @@ input[type="range" i] {
     padding: initial;
     border: initial;
     margin: 2px;
-    color: #101010;
+    background-color: transparent;
+    color: light-dark(#101010, white);
 }
 
 input[type="range" i]:disabled {
@@ -164,7 +166,7 @@ input:is([type="date" i], [type="datetime-local" i], [type="month" i], [type="ti
 }
 
 input:is([type="date" i], [type="datetime-local" i], [type="month" i], [type="time" i], [type="week" i]):disabled {
-    color: #545454;
+    color: light-dark(#545454, #aaaaaa);
 }
 
 /* https://html.spec.whatwg.org/multipage/rendering.html#form-controls */
@@ -197,9 +199,9 @@ select {
     justify-content: center;
     box-sizing: border-box;
     min-width: 22px;
-    border: 1px solid rgb(118, 118, 118);
-    background-color: white;
-    color: black;
+    border: 1px solid light-dark(#767676, #858585);
+    background-color: light-dark(white, #3b3b3b);
+    color: light-dark(black, white);
     font: 13.3333px Arial;
     white-space: nowrap;
     overflow: clip;
@@ -208,9 +210,9 @@ select {
 }
 
 select:disabled {
-    color: rgb(109, 109, 109);
+    color: light-dark(#6d6d6d, #aaaaaa);
     border-color: rgba(118, 118, 118, 0.3);
-    background-color: rgb(248, 248, 248);
+    background-color: light-dark(rgb(248, 248, 248), #3b3b3b);
     opacity: 0.7;
 }
 
@@ -291,11 +293,11 @@ select:is([multiple]:not([size="1"]), [size]:not([size="0"], [size="1"])) {
     min-width: 0;
     vertical-align: text-bottom;
     border-radius: 2px;
-    overflow: hidden auto;
+    overflow: hidden scroll;
 }
 
 select:is([multiple]:not([size="1"]), [size]:not([size="0"], [size="1"])):disabled {
-    background-color: white;
+    background-color: light-dark(white, #3b3b3b);
 }
 
 select:is([multiple]:not([size="1"]), [size]:not([size="0"], [size="1"])) option {
@@ -329,8 +331,8 @@ select:is([multiple]:not([size="1"]), [size]:not([size="0"], [size="1"])) optgro
 }
 
 select:is([multiple]:not([size="1"]), [size]:not([size="0"], [size="1"])) option:checked {
-    background-color: rgb(206, 206, 206);
-    color: rgb(16, 16, 16);
+    background-color: light-dark(rgb(206, 206, 206), #545454);
+    color: light-dark(rgb(16, 16, 16), white);
 }
 
 select:is([multiple]:not([size="1"]), [size]:not([size="0"], [size="1"])):focus option:checked {
@@ -341,7 +343,7 @@ select:is([multiple]:not([size="1"]), [size]:not([size="0"], [size="1"])):focus 
 select:is([multiple]:not([size="1"]), [size]:not([size="0"], [size="1"])):disabled option:checked,
 select:is([multiple]:not([size="1"]), [size]:not([size="0"], [size="1"])) option[disabled],
 select:is([multiple]:not([size="1"]), [size]:not([size="0"], [size="1"])) optgroup[disabled] > option {
-    color: rgb(109, 109, 109);
+    color: light-dark(#6d6d6d, #aaaaaa);
 }
 
 input:focus,
@@ -356,10 +358,10 @@ input[type="submit"],
 input[type="reset"],
 input[type="button"] {
     appearance: auto;
-    border: 2px outset black;
+    border: 2px outset light-dark(black, white);
     padding: 1px 6px;
-    color: black;
-    background-color: rgb(240, 240, 240);
+    color: light-dark(black, white);
+    background-color: light-dark(rgb(240, 240, 240), #6b6b6b);
     box-sizing: border-box;
     text-align: center;
     display: inline-block;
@@ -367,14 +369,14 @@ input[type="button"] {
 
 input:disabled,
 textarea:disabled {
-    color: rgb(84, 84, 84);
+    color: light-dark(rgb(84, 84, 84), #aaaaaa);
 }
 
 button:disabled,
 input:is([type="submit" i], [type="reset" i], [type="button" i]):disabled {
-    color: rgba(16, 16, 16, 0.3);
-    border-color: rgba(118, 118, 118, 0.3);
-    background-color: rgba(239, 239, 239, 0.3);
+    color: light-dark(rgba(16, 16, 16, 0.3), rgba(255, 255, 255, 0.3));
+    border-color: light-dark(rgba(118, 118, 118, 0.3), rgba(195, 195, 195, 0.3));
+    background-color: light-dark(rgba(239, 239, 239, 0.3), rgba(19, 1, 1, 0.3));
 }
 
 /* Button-flavored inputs clip their contents to the border box and never
@@ -389,10 +391,23 @@ input[type="button"] {
     white-space: pre;
 }
 
-input[type="file"] {
+input[type="file" i] {
     border: none;
     padding: 0;
+    inline-size: round(up, 34ch, 1px);
+    overflow: hidden;
     background-color: transparent;
+    color: black;
+    text-align: start;
+    white-space: nowrap;
+}
+
+input[type="file" i]:disabled {
+    color: light-dark(#545454, #aaaaaa);
+}
+
+input[type="file" i] > button {
+    margin-inline-end: 4px;
 }
 
 /* https://html.spec.whatwg.org/#the-fieldset-and-legend-elements */
@@ -400,7 +415,7 @@ fieldset {
     display: block;
     margin-inline-start: 2px;
     margin-inline-end: 2px;
-    border: 2px groove #f0f0f0;
+    border: 2px groove light-dark(#f0f0f0, #6b6b6b);
     padding-block-start: 0.35em;
     padding-block-end: 0.625em;
     padding-inline-start: 0.75em;
