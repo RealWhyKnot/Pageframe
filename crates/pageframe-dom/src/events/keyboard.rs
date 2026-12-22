@@ -1,4 +1,4 @@
-use crate::events::focus::generate_focus_events;
+use crate::events::focus::{commit_text, generate_focus_events};
 use crate::text_field::CaretReveal;
 use crate::{BaseDocument, node::GeneratedTextInputEvent, util::ACTION_MOD};
 use crate::{ScrollBehavior, ScrollLogicalPosition};
@@ -212,6 +212,7 @@ pub(crate) fn handle_key_or_input_event<F: FnMut(DomEvent)>(
         let read_only = element_data.has_attr(local_name!("readonly"));
         let maxlength = element_data.text_maxlength();
         if let Some(input_data) = element_data.text_input_data_mut() {
+            let before = input_data.value_to_remember();
             let mut font_ctx = doc
                 .font_ctx
                 .lock()
@@ -239,6 +240,7 @@ pub(crate) fn handle_key_or_input_event<F: FnMut(DomEvent)>(
             drop(font_ctx);
 
             input_data.sync_password_deletion();
+            input_data.remember_edit(generated_event.as_ref(), before);
 
             if let Some(generated_event) = generated_event {
                 doc.apply_generated_text_input_event(node_id, &generated_event, dispatch_event);
@@ -307,6 +309,7 @@ impl BaseDocument {
             }
             GeneratedTextInputEvent::Select => self.shell_provider.request_redraw(),
             GeneratedTextInputEvent::Submit => {
+                commit_text(self, node_id, &mut dispatch_event);
                 // TODO: Generate submit event that can be handled by script
                 implicit_form_submission(self, node_id);
             }

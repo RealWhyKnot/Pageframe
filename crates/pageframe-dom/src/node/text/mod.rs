@@ -219,6 +219,7 @@ pub struct TextInputData {
     pub content_box_subpixel_offset: taffy::Point<f32>,
     pub password: Option<String>,
     pub placeholder: Option<Placeholder>,
+    pub(crate) before_edit: Option<String>,
 }
 
 pub struct Placeholder {
@@ -243,6 +244,7 @@ impl TextInputData {
             content_box_subpixel_offset: taffy::Point::ZERO,
             password: None,
             placeholder: None,
+            before_edit: None,
         }
     }
 
@@ -305,6 +307,25 @@ impl TextInputData {
         match &self.password {
             Some(password) => password,
             None => self.editor.raw_text(),
+        }
+    }
+
+    pub(crate) fn value_to_remember(&self) -> Option<String> {
+        self.before_edit.is_none().then(|| self.value().to_owned())
+    }
+
+    pub(crate) fn remember_edit(
+        &mut self,
+        event: Option<&GeneratedTextInputEvent>,
+        before: Option<String>,
+    ) {
+        if before.is_some()
+            && matches!(
+                event,
+                Some(GeneratedTextInputEvent::Input | GeneratedTextInputEvent::PreEditChange)
+            )
+        {
+            self.before_edit = before;
         }
     }
 

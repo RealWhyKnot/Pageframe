@@ -25,6 +25,7 @@ pub(crate) fn handle_ime_event<F: FnMut(DomEvent)>(
                 Some((el.text_input_data_mut()?, max))
             });
         if let Some((input_data, maxlength)) = text_input_data {
+            let before = input_data.value_to_remember();
             let generated_event = input_data.apply_ime_event(
                 &mut doc
                     .font_ctx
@@ -34,6 +35,7 @@ pub(crate) fn handle_ime_event<F: FnMut(DomEvent)>(
                 event,
                 maxlength,
             );
+            input_data.remember_edit(generated_event.as_ref(), before);
 
             if let Some(generated_event) = generated_event {
                 doc.apply_generated_text_input_event(node_id, &generated_event, dispatch_event);

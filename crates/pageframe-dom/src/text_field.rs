@@ -110,6 +110,16 @@ fn move_by_page(
 }
 
 impl BaseDocument {
+    pub fn take_edited_text(&mut self, node_id: NodeId) -> Option<String> {
+        let input = self
+            .nodes
+            .get_mut(node_id)?
+            .element_data_mut()?
+            .text_input_data_mut()?;
+        let before = input.before_edit.take()?;
+        (before != input.value()).then(|| input.value().to_owned())
+    }
+
     pub(crate) fn relayout_text_field(&mut self, node_id: NodeId) {
         if let Some(node) = self.nodes.get_mut(node_id)
             && multiline_input(node).is_some()
