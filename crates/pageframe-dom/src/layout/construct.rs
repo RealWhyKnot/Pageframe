@@ -1250,10 +1250,13 @@ fn placeholder_computed_style(
     Some(pseudo.unwrap_or_else(|| ServoArc::clone(&styles)))
 }
 
-pub(crate) fn refresh_placeholder_styles(doc: &mut BaseDocument) {
-    let mut hosts = std::mem::take(&mut doc.pending_placeholder_hosts);
+pub(crate) fn refresh_pseudo_styles(doc: &mut BaseDocument) {
+    let mut hosts = std::mem::take(&mut doc.pending_pseudo_hosts);
     hosts.sort_unstable();
     hosts.dedup();
+    for &host in &hosts {
+        doc.refresh_custom_scrollbar(host);
+    }
     for host in hosts {
         let Some(stored) = doc
             .nodes

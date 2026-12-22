@@ -40,6 +40,7 @@ pub struct ClassicScrollbar {
     pub thumb: Option<Rect>,
     pub button_length: f64,
     pub is_thin: bool,
+    pub is_custom: bool,
 }
 
 impl ClassicScrollbar {
@@ -181,6 +182,9 @@ impl Node {
         if overflow != Overflow::Scroll && !(overflow == Overflow::Auto && is_shown) {
             return None;
         }
+        if let Some(custom) = self.custom_scrollbar() {
+            return Some(custom.thickness(axis)).filter(|thickness| *thickness > 0.0);
+        }
         match style.clone_scrollbar_width() {
             ScrollbarWidth::Auto => Some(THICKNESS),
             ScrollbarWidth::Thin => Some(THIN_THICKNESS),
@@ -227,15 +231,19 @@ impl Node {
                 Rect::new(left, port.y1 - thickness, right, port.y1)
             }
         };
+        let is_custom = self.has_custom_scrollbar();
         let mut scrollbar = ClassicScrollbar {
             axis,
             bar,
             thumb: None,
             button_length: 0.0,
             is_thin: thickness < THICKNESS,
+            is_custom,
         };
         let (start, end) = scrollbar.span();
-        scrollbar.button_length = (BUTTON_LENGTH * scrollbar.ratio()).min((end - start) / 2.0);
+        if !is_custom {
+            scrollbar.button_length = (BUTTON_LENGTH * scrollbar.ratio()).min((end - start) / 2.0);
+        }
         scrollbar.thumb = self.classic_thumb(&scrollbar);
         Some(scrollbar)
     }
@@ -254,14 +262,22 @@ impl Node {
         let ratio = scrollbar.ratio();
         let (start, end) = scrollbar.span();
         let viewport = end - start;
+        let shortest = self.custom_scrollbar().map_or_else(
+            || (MIN_THUMB_LENGTH * ratio).floor(),
+            |custom| custom.min_thumb_length(scrollbar.axis),
+        );
         let length = (track * viewport / (viewport + extent))
             .round()
-            .max((MIN_THUMB_LENGTH * ratio).floor())
+            .max(shortest)
             .min(track);
         let progress = (scrolled / extent).clamp(0.0, 1.0);
         let from = start + scrollbar.button_length + (progress * (track - length)).floor();
-        let thickness = THUMB_THICKNESS * ratio;
         let bar = scrollbar.bar;
+        let thickness = match scrollbar.axis {
+            _ if !scrollbar.is_custom => THUMB_THICKNESS * ratio,
+            AbsoluteAxis::Horizontal => bar.height(),
+            AbsoluteAxis::Vertical => bar.width(),
+        };
         Some(match scrollbar.axis {
             AbsoluteAxis::Horizontal => {
                 let top = bar.y0 + (bar.height() - thickness) / 2.0;

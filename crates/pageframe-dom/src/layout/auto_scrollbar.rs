@@ -76,6 +76,7 @@ impl LayoutPassState<'_> {
             let grown = ShownScrollbars {
                 block: shown.block || needed.block,
                 inline: shown.inline || needed.inline,
+                custom: shown.custom,
             };
             if grown == shown {
                 break;
@@ -149,14 +150,18 @@ impl LayoutPassState<'_> {
         let inline =
             auto.inline && used.x.is_scroll_container() && inline_extent > OVERFLOW_TOLERANCE;
         let unshown = stylo_taffy::layout_unit_px(
-            stylo_taffy::gutter::total(&computed, ShownScrollbars::default()),
+            stylo_taffy::gutter::total(&computed, shown.hidden()),
             style.device_scale,
         );
         let fits_without_bars = block_extent - bar <= OVERFLOW_TOLERANCE
             && inline_extent - (gutter - unshown) <= OVERFLOW_TOLERANCE;
         if pass == SettlePass::Initial && auto.block && auto.inline && fits_without_bars {
-            return Some(ShownScrollbars::default());
+            return Some(shown.hidden());
         }
-        Some(ShownScrollbars { block, inline })
+        Some(ShownScrollbars {
+            block,
+            inline,
+            custom: shown.custom,
+        })
     }
 }

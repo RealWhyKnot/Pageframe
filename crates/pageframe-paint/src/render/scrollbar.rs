@@ -1,12 +1,19 @@
 use super::ElementCx;
+use super::box_geometry::create_css_rect;
 use crate::color::{Color, ToColorColor as _};
+use crate::kurbo_css::Edge;
 use kurbo::{Arc, BezPath, Point, Rect, Vec2};
+use num_traits::ToPrimitive as _;
 use pageframe_dom::node::{
     ClassicScrollbar, ScrollbarArrow, ScrollbarColor, ScrollbarPart, ScrollbarRef,
 };
+use pageframe_dom::{CopyStyleGetters as _, CustomScrollbar};
 use pageframe_render::PaintScene;
 use peniko::Fill;
-use taffy::AbsoluteAxis;
+use style::properties::ComputedValues;
+use style::properties::generated::longhands::background_clip::single_value::computed_value::T as BackgroundClip;
+use style::values::computed::{BorderSideWidth, BorderStyle};
+use taffy::{AbsoluteAxis, Layout};
 
 const HOVER_CONTRAST: f32 = 1.8;
 const ARC_TOLERANCE: f64 = 0.01;
@@ -35,16 +42,104 @@ impl ElementCx<'_, '_> {
         if needs_clip {
             scene.push_clip_layer(Fill::NonZero, self.transform, &clip);
         }
-        let palette = self.scrollbar_palette();
-        for bar in bars.iter().flatten() {
-            self.draw_classic_scrollbar(scene, bar, &palette);
-        }
-        if let Some(corner) = self.node.scrollbar_corner() {
-            let corner = self.device_bar_rect(corner);
-            scene.fill(Fill::NonZero, self.transform, palette.track, None, &corner);
+        if let Some(custom) = self.node.custom_scrollbar() {
+            self.draw_custom_scrollbars(scene, custom, &bars);
+        } else {
+            let palette = self.scrollbar_palette();
+            for bar in bars.iter().flatten() {
+                self.draw_classic_scrollbar(scene, bar, &palette);
+            }
+            if let Some(corner) = self.node.scrollbar_corner() {
+                let corner = self.device_bar_rect(corner);
+                scene.fill(Fill::NonZero, self.transform, palette.track, None, &corner);
+            }
         }
         if needs_clip {
             scene.pop_layer();
+        }
+    }
+
+    fn draw_custom_scrollbars(
+        &self,
+        scene: &mut impl PaintScene,
+        custom: &CustomScrollbar,
+        bars: &[Option<ClassicScrollbar>; 2],
+    ) {
+        for bar in bars.iter().flatten() {
+            self.draw_bar_part(scene, &custom.bar, bar.bar);
+            if let Some(track) = &custom.track {
+                self.draw_bar_part(scene, track, bar.bar);
+            }
+            if let Some((style, thumb)) = custom.thumb.as_ref().zip(bar.thumb) {
+                self.draw_bar_part(scene, style, thumb);
+            }
+        }
+        if let Some(corner) = self.node.scrollbar_corner() {
+            self.draw_bar_part(scene, &custom.bar, corner);
+            if let Some(style) = &custom.corner {
+                self.draw_bar_part(scene, style, corner);
+            }
+        }
+    }
+
+    fn draw_bar_part(&self, scene: &mut impl PaintScene, style: &ComputedValues, part: Rect) {
+        let place = self.device_bar_rect(part);
+        if place.width() <= 0.0 || place.height() <= 0.0 || style.clone_display().is_none() {
+            return;
+        }
+        let border = style.get_border();
+        let line = |kind: BorderStyle, width: &BorderSideWidth| {
+            if matches!(kind, BorderStyle::None | BorderStyle::Hidden) {
+                0.0
+            } else {
+                width.0.to_f32_px()
+            }
+        };
+        let css_px = |device: f64| (device / self.scale).to_f32().unwrap_or(0.0);
+        let layout = Layout {
+            size: taffy::Size {
+                width: css_px(place.width()),
+                height: css_px(place.height()),
+            },
+            border: taffy::Rect {
+                left: line(border.border_left_style, &border.border_left_width),
+                right: line(border.border_right_style, &border.border_right_width),
+                top: line(border.border_top_style, &border.border_top_width),
+                bottom: line(border.border_bottom_style, &border.border_bottom_width),
+            },
+            ..Layout::new()
+        };
+        let frame = create_css_rect(style, &layout, self.scale);
+        let transform = self.transform.pre_translate(place.origin().to_vec2());
+        let text_color = style.clone_color();
+        let background = style.get_background();
+        let shape = match background.background_clip.0.first() {
+            Some(BackgroundClip::PaddingBox) => frame.padding_box_shape(),
+            Some(BackgroundClip::ContentBox) => frame.content_box_shape(),
+            _ => frame.border_box_shape(),
+        };
+        let fill = background
+            .background_color
+            .resolve_to_absolute(&text_color)
+            .as_srgb_color();
+        if fill.components[3] > 0.0 {
+            scene.fill(Fill::NonZero, transform, fill, None, &shape);
+        }
+        for (edge, width, color) in [
+            (Edge::Top, layout.border.top, &border.border_top_color),
+            (Edge::Right, layout.border.right, &border.border_right_color),
+            (
+                Edge::Bottom,
+                layout.border.bottom,
+                &border.border_bottom_color,
+            ),
+            (Edge::Left, layout.border.left, &border.border_left_color),
+        ] {
+            let color = color.resolve_to_absolute(&text_color).as_srgb_color();
+            if width > 0.0 && color.components[3] > 0.0 {
+                let outline = frame.border_edge_shape(edge);
+                scene.fill(Fill::NonZero, transform, color, None, &outline);
+            }
         }
     }
 

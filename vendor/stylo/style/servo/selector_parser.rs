@@ -61,6 +61,11 @@ pub enum PseudoElement {
     SliderThumb,
     SliderTrack,
     MozProgressBar,
+    WebkitScrollbar,
+    WebkitScrollbarButton,
+    WebkitScrollbarCorner,
+    WebkitScrollbarThumb,
+    WebkitScrollbarTrack,
 
     // Private, Servo-specific implemented pseudos. Only matchable in UA sheet.
     ServoTextControlInnerContainer,
@@ -100,6 +105,11 @@ impl ToCss for PseudoElement {
             SliderTrack => "::slider-track",
             SliderThumb => "::slider-thumb",
             MozProgressBar => "::-moz-progress-bar",
+            WebkitScrollbar => "::-webkit-scrollbar",
+            WebkitScrollbarButton => "::-webkit-scrollbar-button",
+            WebkitScrollbarCorner => "::-webkit-scrollbar-corner",
+            WebkitScrollbarThumb => "::-webkit-scrollbar-thumb",
+            WebkitScrollbarTrack => "::-webkit-scrollbar-track",
             ServoTextControlInnerContainer => "::-servo-text-control-inner-container",
             ServoTextControlInnerEditor => "::-servo-text-control-inner-editor",
             ServoAnonymousBox => "::-servo-anonymous-box",
@@ -260,6 +270,11 @@ impl PseudoElement {
             | PseudoElement::SliderThumb
             | PseudoElement::SliderTrack
             | PseudoElement::MozProgressBar
+            | PseudoElement::WebkitScrollbar
+            | PseudoElement::WebkitScrollbarButton
+            | PseudoElement::WebkitScrollbarCorner
+            | PseudoElement::WebkitScrollbarThumb
+            | PseudoElement::WebkitScrollbarTrack
             | PseudoElement::ServoTextControlInnerContainer
             | PseudoElement::ServoTextControlInnerEditor => PseudoElementCascadeType::Lazy,
             PseudoElement::ServoAnonymousBox
@@ -728,6 +743,11 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
             "slider-thumb" => SliderThumb,
             "slider-track" => SliderTrack,
             "-moz-progress-bar" => MozProgressBar,
+            "-webkit-scrollbar" => WebkitScrollbar,
+            "-webkit-scrollbar-button" => WebkitScrollbarButton,
+            "-webkit-scrollbar-corner" => WebkitScrollbarCorner,
+            "-webkit-scrollbar-thumb" => WebkitScrollbarThumb,
+            "-webkit-scrollbar-track" => WebkitScrollbarTrack,
             "-servo-anonymous-box" => {
                 if !self.in_user_agent_stylesheet() {
                     return Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent))

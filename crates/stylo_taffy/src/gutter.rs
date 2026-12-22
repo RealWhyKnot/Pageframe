@@ -8,10 +8,48 @@ use style::values::specified::box_::{Overflow, ScrollbarGutter};
 use style::values::specified::ui::ScrollbarWidth;
 use taffy::CompactLength;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BarSizes {
+    width_bits: u32,
+    height_bits: u32,
+}
+
+impl BarSizes {
+    #[must_use]
+    pub fn new(width: f32, height: f32) -> Self {
+        Self {
+            width_bits: width.max(0.0).to_bits(),
+            height_bits: height.max(0.0).to_bits(),
+        }
+    }
+
+    #[must_use]
+    pub fn width(self) -> f32 {
+        f32::from_bits(self.width_bits)
+    }
+
+    #[must_use]
+    pub fn height(self) -> f32 {
+        f32::from_bits(self.height_bits)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ShownScrollbars {
     pub block: bool,
     pub inline: bool,
+    pub custom: Option<BarSizes>,
+}
+
+impl ShownScrollbars {
+    #[must_use]
+    pub const fn hidden(self) -> Self {
+        Self {
+            block: false,
+            inline: false,
+            custom: self.custom,
+        }
+    }
 }
 
 #[must_use]
@@ -28,6 +66,7 @@ pub fn auto_scrollbars(style: &ComputedValues) -> ShownScrollbars {
     ShownScrollbars {
         block: style.clone_overflow_y() == Overflow::Auto,
         inline: style.clone_overflow_x() == Overflow::Auto,
+        custom: None,
     }
 }
 
@@ -37,6 +76,18 @@ fn thickness(style: &ComputedValues) -> f32 {
         ScrollbarWidth::Thin => 10.0,
         ScrollbarWidth::None => 0.0,
     }
+}
+
+fn block_thickness(style: &ComputedValues, shown: ShownScrollbars) -> f32 {
+    shown
+        .custom
+        .map_or_else(|| thickness(style), BarSizes::width)
+}
+
+fn inline_thickness(style: &ComputedValues, shown: ShownScrollbars) -> f32 {
+    shown
+        .custom
+        .map_or_else(|| thickness(style), BarSizes::height)
 }
 
 #[must_use]
@@ -49,8 +100,8 @@ pub fn inline_bar(style: &ComputedValues, shown: ShownScrollbars) -> f32 {
         return 0.0;
     }
     match style.clone_overflow_x() {
-        Overflow::Scroll => thickness(style),
-        Overflow::Auto if shown.inline => thickness(style),
+        Overflow::Scroll => inline_thickness(style, shown),
+        Overflow::Auto if shown.inline => inline_thickness(style, shown),
         _ => 0.0,
     }
 }
@@ -68,7 +119,7 @@ fn reserved(style: &ComputedValues, shown: ShownScrollbars) -> f32 {
     if !is_stable && !has_scrollbar {
         return 0.0;
     }
-    thickness(style)
+    block_thickness(style, shown)
 }
 
 #[must_use]
@@ -136,7 +187,13 @@ fn taffy_block_gutter(style: &ComputedValues, shown: ShownScrollbars) -> f32 {
 
 #[must_use]
 pub fn taffy_width(style: &ComputedValues, shown: ShownScrollbars) -> f32 {
-    taffy_block_gutter(style, shown).max(inline_bar(style, shown))
+    let block = taffy_block_gutter(style, shown);
+    let inline = inline_bar(style, shown);
+    if block > 0.0 && inline > 0.0 {
+        block.min(inline)
+    } else {
+        block.max(inline)
+    }
 }
 
 #[must_use]
@@ -157,6 +214,17 @@ fn padding_px(style: &ComputedValues, shown: ShownScrollbars) -> taffy::Rect<f32
         bottom: 0.0,
     };
     let gutter = width(style, shown);
+    if shown.custom.is_some() {
+        let reserved = taffy_width(style, shown);
+        let block = taffy_block_gutter(style, shown);
+        let inline = inline_bar(style, shown);
+        if block > reserved {
+            extra.right += block - reserved;
+        }
+        if inline > reserved {
+            extra.bottom += inline - reserved;
+        }
+    }
     if gutter <= 0.0 {
         return extra;
     }

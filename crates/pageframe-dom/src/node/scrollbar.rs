@@ -83,7 +83,11 @@ impl Node {
         let Some((overflow_x, overflow_y)) = self.used_overflow() else {
             return false;
         };
-        if self.scrollbar_width() == ScrollbarWidth::None {
+        if self.scrollbar_width() == ScrollbarWidth::None
+            || self
+                .custom_scrollbar()
+                .is_some_and(|custom| custom.thickness(axis) <= 0.0)
+        {
             return false;
         }
         let (overflow, scroll_extent) = match axis {

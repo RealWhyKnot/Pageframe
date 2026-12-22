@@ -80,6 +80,7 @@ pub struct TaffyStyloStyle<T: Deref<Target = ComputedValues>> {
     /// Extra node-derived flags that are not part of the stylo style
     pub flags: StyleFlags,
     pub collapsed_border: Option<taffy::Rect<f32>>,
+    pub custom_bars: Option<crate::gutter::BarSizes>,
     pub device_scale: f32,
     /// The writing mode of the algorithm laying this box out, whose inline/block axes the Taffy
     /// getters are expressed in (see [`crate::writing_mode`]). Defaults to the style's own.
@@ -120,6 +121,7 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
             style,
             flags,
             collapsed_border: None,
+            custom_bars: None,
             device_scale: 0.0,
             #[cfg(feature = "writing-mode")]
             layout_wm,
@@ -141,6 +143,7 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
             style,
             flags,
             collapsed_border: None,
+            custom_bars: None,
             device_scale: 0.0,
             #[cfg(feature = "writing-mode")]
             layout_wm,
@@ -203,6 +206,7 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
         crate::gutter::ShownScrollbars {
             block: self.flags.contains(StyleFlags::SHOWS_BLOCK_SCROLLBAR),
             inline: self.flags.contains(StyleFlags::SHOWS_INLINE_SCROLLBAR),
+            custom: self.custom_bars,
         }
     }
 

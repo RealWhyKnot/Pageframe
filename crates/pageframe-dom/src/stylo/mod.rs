@@ -217,7 +217,7 @@ impl crate::document::BaseDocument {
 
         let (
             nodes_needing_style_image_flush,
-            placeholder_hosts,
+            pseudo_hosts,
             container_nodes,
             generated_text_changed,
         ) = {
@@ -252,7 +252,7 @@ impl crate::document::BaseDocument {
             let token = RecalcStyle::pre_traverse(root, &context);
 
             let mut nodes_needing_style_image_flush = Vec::new();
-            let mut placeholder_hosts = Vec::new();
+            let mut pseudo_hosts = Vec::new();
             let mut container_nodes = Vec::new();
             let mut generated_text_changed = false;
             if token.should_traverse() {
@@ -279,9 +279,9 @@ impl crate::document::BaseDocument {
                         .get_mut()
                         .unwrap_or_else(PoisonError::into_inner),
                 );
-                placeholder_hosts = std::mem::take(
+                pseudo_hosts = std::mem::take(
                     style_traverser
-                        .placeholder_hosts
+                        .pseudo_hosts
                         .get_mut()
                         .unwrap_or_else(PoisonError::into_inner),
                 );
@@ -295,13 +295,13 @@ impl crate::document::BaseDocument {
             }
             (
                 nodes_needing_style_image_flush,
-                placeholder_hosts,
+                pseudo_hosts,
                 container_nodes,
                 generated_text_changed,
             )
         };
         self.generated_content_dirty |= generated_text_changed;
-        self.pending_placeholder_hosts.extend(placeholder_hosts);
+        self.pending_pseudo_hosts.extend(pseudo_hosts);
         self.pending_style_image_nodes
             .extend(nodes_needing_style_image_flush);
         self.container_nodes.extend(container_nodes);
@@ -1662,7 +1662,7 @@ pub(crate) struct RecalcStyle<'a> {
     /// dedicated storage on the node (see `flush_image_layers_from_style`)
     /// because their style changed during this traversal.
     nodes_needing_style_image_flush: Mutex<Vec<NodeId>>,
-    placeholder_hosts: Mutex<Vec<NodeId>>,
+    pseudo_hosts: Mutex<Vec<NodeId>>,
     container_nodes: Mutex<Vec<NodeId>>,
     generated_text_changed: AtomicBool,
 }
@@ -1672,7 +1672,7 @@ impl<'a> RecalcStyle<'a> {
         RecalcStyle {
             context,
             nodes_needing_style_image_flush: Mutex::new(Vec::new()),
-            placeholder_hosts: Mutex::new(Vec::new()),
+            pseudo_hosts: Mutex::new(Vec::new()),
             container_nodes: Mutex::new(Vec::new()),
             generated_text_changed: AtomicBool::new(false),
         }
@@ -1692,12 +1692,17 @@ impl<'dom> DomTraversal<PageframeNode<'dom>> for RecalcStyle<'_> {
             recalc_style_at(self, context, el, &mut data, note_child);
 
             sync_pseudo_element_styles(el, &data, &self.nodes_needing_style_image_flush);
-            if el
+            let has_placeholder = el
                 .element_data()
                 .and_then(|element| element.text_input_data())
-                .is_some_and(|input| input.placeholder.is_some())
+                .is_some_and(|input| input.placeholder.is_some());
+            if has_placeholder
+                || data
+                    .styles
+                    .get_primary()
+                    .is_some_and(|style| crate::custom_scrollbar::may_style_scrollbars(el, style))
             {
-                self.placeholder_hosts
+                self.pseudo_hosts
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .push(el.id);

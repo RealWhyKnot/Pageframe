@@ -10,6 +10,7 @@ use style::context::QuirksMode;
 use style::shared_lock::SharedRwLock;
 
 use crate::Node;
+use crate::custom_scrollbar::CustomScrollbar;
 use crate::web_animations::AnimationRule;
 
 slotmap::new_key_type! {
@@ -51,6 +52,7 @@ pub struct NodeTree {
     device_scale: f32,
     quirks_mode: QuirksMode,
     web_animation_rules: HashMap<NodeId, AnimationRule>,
+    custom_scrollbars: HashMap<NodeId, CustomScrollbar>,
     limit_keywords_seen: AtomicBool,
 }
 
@@ -66,6 +68,7 @@ impl NodeTree {
             device_scale: 1.0,
             quirks_mode: QuirksMode::NoQuirks,
             web_animation_rules: HashMap::new(),
+            custom_scrollbars: HashMap::new(),
             limit_keywords_seen: AtomicBool::new(false),
         }
     }
@@ -96,6 +99,21 @@ impl NodeTree {
                 && let Some(child) = self.get(child_id)
             {
                 child.sibling_index.store(index, Ordering::Relaxed);
+            }
+        }
+    }
+
+    pub(crate) fn custom_scrollbar(&self, id: NodeId) -> Option<&CustomScrollbar> {
+        self.custom_scrollbars.get(&id)
+    }
+
+    pub(crate) fn set_custom_scrollbar(&mut self, id: NodeId, custom: Option<CustomScrollbar>) {
+        match custom {
+            Some(custom) => {
+                self.custom_scrollbars.insert(id, custom);
+            }
+            None => {
+                self.custom_scrollbars.remove(&id);
             }
         }
     }
@@ -212,6 +230,9 @@ impl NodeTree {
     pub(crate) fn remove(&mut self, id: NodeId) -> Option<Node> {
         if !self.web_animation_rules.is_empty() {
             self.web_animation_rules.remove(&id);
+        }
+        if !self.custom_scrollbars.is_empty() {
+            self.custom_scrollbars.remove(&id);
         }
         self.map.remove(to_key(id))
     }

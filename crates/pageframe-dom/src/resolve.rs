@@ -108,7 +108,7 @@ use crate::{
         construct::{
             ConstructionTask, ConstructionTaskData, ConstructionTaskResult,
             ConstructionTaskResultData, LayoutChildren, collect_layout_children,
-            refresh_placeholder_styles,
+            refresh_pseudo_styles,
         },
         damage::{ALL_DAMAGE, CONSTRUCT_BOX, CONSTRUCT_DESCENDENT, CONSTRUCT_FC, ONLY_RELAYOUT},
         inline::build_inline_layout_into,
@@ -131,7 +131,7 @@ impl BaseDocument {
             || !self.inserted_subtrees.is_empty()
             || !self.deferred_construction_nodes.is_empty()
             || !self.pending_style_image_nodes.is_empty()
-            || !self.pending_placeholder_hosts.is_empty()
+            || !self.pending_pseudo_hosts.is_empty()
         {
             return false;
         }
@@ -217,7 +217,7 @@ impl BaseDocument {
                 break;
             }
             self.resolve_stylist(current_time_for_animations);
-            refresh_placeholder_styles(self);
+            refresh_pseudo_styles(self);
             if self.generated_content_dirty {
                 self.resolve_generated_content();
                 self.generated_content_dirty = false;
@@ -297,7 +297,7 @@ impl BaseDocument {
             self.clear_focus();
             self.resolve_stylist(current_time_for_animations);
         }
-        refresh_placeholder_styles(self);
+        refresh_pseudo_styles(self);
         if self.generated_content_dirty || !self.incremental_layout {
             self.resolve_generated_content();
             self.generated_content_dirty = false;

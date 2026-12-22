@@ -46,6 +46,7 @@ mod constructed_sheets;
 /// CSSOM stylesheet access (`document.styleSheets`, `CSSStyleSheet`, `CSSRule`)
 mod cssom;
 mod cssom_attributes;
+mod custom_scrollbar;
 mod debug;
 mod dialog;
 mod dir_auto;
@@ -111,6 +112,7 @@ mod web_animations;
 pub use clip_path::ResolvedClipPath;
 pub use constructed_sheets::{ConstructedSheetId, ConstructedSheetOptions, StylesheetKey};
 pub use cssom::{CssRuleInfo, CssomError};
+pub use custom_scrollbar::CustomScrollbar;
 pub use form_validation::{PatternCheck, ValidityFlags};
 pub use inline_style::InlineStyle;
 pub use popover::{FocusReturn, PopoverAction, PopoverMode};

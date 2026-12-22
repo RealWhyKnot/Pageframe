@@ -1,4 +1,5 @@
 use crate::Document;
+use crate::custom_scrollbar::CustomScrollbar;
 use crate::document::{ScrollOffsets, ScrollerBox};
 use crate::layout::paint_tree::{HitPhase, HoistedPaintChild, StackingContext};
 use bitflags::bitflags;
@@ -69,6 +70,7 @@ bitflags! {
         const IN_TOP_LAYER = 0b0010_0000;
         const HAS_INLINE_ON_ATTR = 0b0100_0000;
         const SKIPPED_CONTENTS = 0b1000_0000;
+        const CUSTOM_SCROLLBAR = 0b0001_0000_0000;
     }
 }
 
@@ -1554,6 +1556,7 @@ impl Node {
         #[cfg(not(feature = "writing-mode"))]
         let mut style = stylo_taffy::TaffyStyloStyle::new(styles, flags);
         style.collapsed_border = collapsed_border;
+        style.custom_bars = self.custom_scrollbar().map(|custom| custom.sizes);
         style.device_scale = self.tree().device_scale();
         style
     }
@@ -1702,7 +1705,25 @@ impl Node {
         stylo_taffy::gutter::ShownScrollbars {
             block: self.shows_block_scrollbar(),
             inline: self.shows_inline_scrollbar(),
+            custom: self.custom_scrollbar().map(|custom| custom.sizes),
         }
+    }
+
+    #[inline]
+    pub(crate) fn has_custom_scrollbar(&self) -> bool {
+        self.flags.contains(NodeFlags::CUSTOM_SCROLLBAR)
+    }
+
+    pub(crate) fn note_custom_scrollbar(&mut self, is_custom: bool) {
+        self.flags.set(NodeFlags::CUSTOM_SCROLLBAR, is_custom);
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn custom_scrollbar(&self) -> Option<&CustomScrollbar> {
+        self.has_custom_scrollbar()
+            .then(|| self.tree().custom_scrollbar(self.id))
+            .flatten()
     }
 
     pub(crate) fn set_shown_scrollbars(&self, shown: stylo_taffy::gutter::ShownScrollbars) {

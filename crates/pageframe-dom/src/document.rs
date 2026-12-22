@@ -468,7 +468,7 @@ pub struct BaseDocument {
     /// dedicated storage on the node because their style changed (populated by
     /// the style traversal and by pseudo-element box construction).
     pub(crate) pending_style_image_nodes: Vec<NodeId>,
-    pub(crate) pending_placeholder_hosts: Vec<NodeId>,
+    pub(crate) pending_pseudo_hosts: Vec<NodeId>,
 
     // Tracks in-flight "critical" resources (e.g. stylesheets linked from the `<head>`),
     // keyed by request id
@@ -737,7 +737,7 @@ impl BaseDocument {
             pending_images: HashMap::new(),
             pending_image_urls: HashMap::new(),
             pending_style_image_nodes: Vec::new(),
-            pending_placeholder_hosts: Vec::new(),
+            pending_pseudo_hosts: Vec::new(),
             pending_critical_resources: HashSet::new(),
             page_hidden: false,
             local_files: core.providers.local_files,
