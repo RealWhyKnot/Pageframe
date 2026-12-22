@@ -406,12 +406,26 @@ const LINE_BREAK_OVERRIDE_FN: fn(parley::LineBreakContext) -> Option<bool> = lin
 
 pub(crate) static LINE_BREAK_OVERRIDE: &parley::LineBreakOverrideFn = &LINE_BREAK_OVERRIDE_FN;
 
+fn is_hebrew_letter(ch: char) -> bool {
+    matches!(ch, '\u{5d0}'..='\u{5ea}')
+}
+
 fn line_break_override(context: parley::LineBreakContext) -> Option<bool> {
     if INLINE_BREAK.contains(context.before) {
         return Some(context.after != ' ' && !INLINE_BREAK.contains(context.after));
     }
     if is_inline_spacer(context.before) || is_inline_spacer(context.after) {
         return None;
+    }
+    if context.before_before.is_some_and(is_hebrew_letter) {
+        let breaks = match context.before {
+            '\u{ad}' => context.after.is_alphanumeric(),
+            '-' | '\u{2010}' => is_hebrew_letter(context.after),
+            _ => false,
+        };
+        if breaks {
+            return Some(true);
+        }
     }
     parley::CHROMIUM_LINE_BREAK_OVERRIDE(context)
 }

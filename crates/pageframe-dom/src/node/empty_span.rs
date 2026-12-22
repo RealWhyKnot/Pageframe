@@ -111,6 +111,7 @@ fn caret_x(layout: &Layout<TextBrush>, at: &EmptyLine<'_, '_>, span: &EmptySpan)
     let mut space_after = None;
     for positioned in at.line.items() {
         match positioned {
+            PositionedLayoutItem::GlyphRun(glyph_run) if glyph_run.is_hyphen() => {}
             PositionedLayoutItem::GlyphRun(glyph_run) => {
                 let mut cursor_x = glyph_run.offset();
                 for cluster in glyph_run.run().visual_clusters() {

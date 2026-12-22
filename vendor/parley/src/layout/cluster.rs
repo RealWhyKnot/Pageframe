@@ -90,8 +90,10 @@ impl<'a, B: Brush> Cluster<'a, B> {
                     LineItem::Run(run) => {
                         let is_last_run = run.index as usize == last_run_index;
                         let run_advance = run.advance();
+                        let (gap_before, gap_after) = line.hyphen_gaps(run.index as usize);
+                        offset += gap_before;
                         if x > offset + run_advance && (exact || !is_last_run) {
-                            offset += run_advance;
+                            offset += run_advance + gap_after;
                             continue;
                         }
                         for cluster in run.visual_clusters() {
@@ -449,8 +451,10 @@ impl<'a, B: Brush> Cluster<'a, B> {
             let item = line.item(run_index)?;
             match item {
                 LineItem::Run(run) => {
+                    let (gap_before, gap_after) = line.hyphen_gaps(run_index);
+                    offset += gap_before;
                     if run_index != self.run.index as usize {
-                        offset += run.advance();
+                        offset += run.advance() + gap_after;
                     } else {
                         for cluster in run.visual_clusters() {
                             if cluster.grapheme.char_range().start

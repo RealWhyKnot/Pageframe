@@ -39,6 +39,16 @@ impl Analyzer {
     }
 }
 
+/// CSS `hyphens`, without automatic hyphenation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Hyphens {
+    /// Lines can break at soft hyphens (U+00AD), which are then drawn as a hyphen.
+    #[default]
+    Manual,
+    /// Soft hyphens are ignored.
+    None,
+}
+
 /// Configuration of line break opportunities for a range of text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct LineBreakConfig {
@@ -52,6 +62,8 @@ pub struct LineBreakConfig {
     /// breaks before small kana and some punctuation under [`LineBreak::Normal`] and
     /// [`LineBreak::Loose`].
     pub language: Option<Language>,
+    /// CSS `hyphens`.
+    pub hyphens: Hyphens,
 }
 
 /// Options controlling [`Analyzer::analyze`].

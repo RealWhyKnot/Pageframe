@@ -570,6 +570,8 @@ impl Selection {
                     match item {
                         LineItem::Run(run) => {
                             have_seen_any_runs = true;
+                            let (gap_before, gap_after) = line.hyphen_gaps(run.index as usize);
+                            box_advance += f64::from(gap_before);
                             for cluster in run.visual_clusters() {
                                 let advance = cluster.advance() as f64 + box_advance;
                                 box_advance = 0.0;
@@ -587,6 +589,7 @@ impl Selection {
                                     start_x = cur_x;
                                 }
                             }
+                            box_advance += f64::from(gap_after);
                         }
                         LineItem::InlineBox(inline_box) => {
                             box_advance += inline_box.width as f64;

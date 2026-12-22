@@ -32,7 +32,7 @@ use parley_data::Properties;
 
 use crate::bidi;
 use crate::break_overrides::LineBreakContext;
-use crate::{AnalysisOptions, Analyzer, LineBreakConfig};
+use crate::{AnalysisOptions, Analyzer, Hyphens, LineBreakConfig};
 
 /// The result of [`Analyzer::analyze`].
 #[derive(Debug, Default)]
@@ -290,6 +290,7 @@ impl CharInfo {
     const EMOJI_PRESENTATION_SHIFT: u16 = 10;
     const EMOJI_MODIFIER_SHIFT: u16 = 11;
     const EMOJI_MODIFIER_BASE_SHIFT: u16 = 12;
+    const SOFT_HYPHEN_SHIFT: u16 = 13;
 
     const VARIATION_SELECTOR_MASK: u16 = 1 << Self::VARIATION_SELECTOR_SHIFT;
     const REGION_INDICATOR_MASK: u16 = 1 << Self::REGION_INDICATOR_SHIFT;
@@ -304,6 +305,7 @@ impl CharInfo {
     const EMOJI_PRESENTATION_MASK: u16 = 1 << Self::EMOJI_PRESENTATION_SHIFT;
     const EMOJI_MODIFIER_MASK: u16 = 1 << Self::EMOJI_MODIFIER_SHIFT;
     const EMOJI_MODIFIER_BASE_MASK: u16 = 1 << Self::EMOJI_MODIFIER_BASE_SHIFT;
+    const SOFT_HYPHEN_MASK: u16 = 1 << Self::SOFT_HYPHEN_SHIFT;
 
     fn new(
         script: Script,
@@ -320,6 +322,7 @@ impl CharInfo {
         is_emoji_presentation: bool,
         is_emoji_modifier: bool,
         is_emoji_modifier_base: bool,
+        is_soft_hyphen: bool,
     ) -> Self {
         Self {
             script,
@@ -335,7 +338,8 @@ impl CharInfo {
                 | (is_emoji as u16) << Self::EMOJI_SHIFT
                 | (is_emoji_presentation as u16) << Self::EMOJI_PRESENTATION_SHIFT
                 | (is_emoji_modifier as u16) << Self::EMOJI_MODIFIER_SHIFT
-                | (is_emoji_modifier_base as u16) << Self::EMOJI_MODIFIER_BASE_SHIFT,
+                | (is_emoji_modifier_base as u16) << Self::EMOJI_MODIFIER_BASE_SHIFT
+                | (is_soft_hyphen as u16) << Self::SOFT_HYPHEN_SHIFT,
         }
     }
 
@@ -401,6 +405,12 @@ impl CharInfo {
     #[inline(always)]
     pub fn is_emoji_modifier_base(self) -> bool {
         self.flags & Self::EMOJI_MODIFIER_BASE_MASK != 0
+    }
+
+    /// Whether this character is a soft hyphen that lines can break at (see [`Hyphens`]).
+    #[inline(always)]
+    pub fn is_soft_hyphen(self) -> bool {
+        self.flags & Self::SOFT_HYPHEN_MASK != 0
     }
 
     /// Whether this character contributes glyphs to shaping (`false` for control characters and
@@ -703,6 +713,14 @@ pub(crate) fn analyze_text(
         })
         .map(|(range, config)| (range, config.line_break == LineBreak::Loose))
         .peekable();
+    let mut no_hyphens_iter = options
+        .line_break
+        .iter()
+        .filter(|(_, config)| config.hyphens == Hyphens::None)
+        .map(|(range, _)| range)
+        .peekable();
+    // Whether the preceding character is a soft hyphen that lines cannot break at.
+    let mut prev_is_ignored_hyphen = false;
     let mut prev_class = None;
     let boundary_iter = text.char_indices().map(|(byte_pos, ch)| {
         // advance any stale word boundary positions
@@ -825,6 +843,18 @@ pub(crate) fn analyze_text(
             prev_class = Some(class);
         }
 
+        while no_hyphens_iter
+            .peek()
+            .is_some_and(|range| range.end <= byte_pos)
+        {
+            _ = no_hyphens_iter.next();
+        }
+        let is_ignored_hyphen = ch == '\u{00ad}'
+            && no_hyphens_iter
+                .peek()
+                .is_some_and(|range| range.contains(&byte_pos));
+        let after_ignored_hyphen = core::mem::replace(&mut prev_is_ignored_hyphen, is_ignored_hyphen);
+
         let is_mandatory_linebreak = properties.is_mandatory_linebreak();
 
         // We never have a soft wrap opportunity before a mandatory break (following UAX #14 LB6),
@@ -853,8 +883,8 @@ pub(crate) fn analyze_text(
                     opportunity = forced;
                 }
             }
-            if !is_break_anywhere && break_all {
-                opportunity = true;
+            if !is_break_anywhere {
+                opportunity = (opportunity && !after_ignored_hyphen) || break_all;
             }
             opportunity
         };
@@ -869,13 +899,22 @@ pub(crate) fn analyze_text(
             is_grapheme_start,
             ch,
             properties,
+            ch == '\u{00ad}' && !is_ignored_hyphen,
         )
     });
 
     let mut needs_bidi_resolution = false;
 
     analysis.info.reserve(text.len());
-    for (is_soft_wrap_opportunity, is_word, is_grapheme_start, ch, properties) in boundary_iter {
+    for (
+        is_soft_wrap_opportunity,
+        is_word,
+        is_grapheme_start,
+        ch,
+        properties,
+        is_soft_hyphen,
+    ) in boundary_iter
+    {
         let script = properties.script();
         let grapheme_cluster_break = properties.grapheme_cluster_break();
         let bidi_class = properties.bidi_class();
@@ -914,6 +953,7 @@ pub(crate) fn analyze_text(
             properties.is_emoji_presentation(),
             properties.is_emoji_modifier(),
             properties.is_emoji_modifier_base(),
+            is_soft_hyphen,
         ));
     }
 

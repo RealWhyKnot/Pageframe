@@ -532,6 +532,36 @@ impl ShapedText {
         &self.fonts
     }
 
+    /// The glyph the given run's font draws for a hyphen and its advance, if the run contains a
+    /// soft hyphen.
+    pub fn hyphen_glyph(&self, run: &ShapedRun) -> Option<(u32, f32)> {
+        use skrifa::MetadataProvider;
+
+        let characters = run.characters_range.start as usize..run.characters_range.end as usize;
+        if !self.characters[characters]
+            .iter()
+            .any(|character| character.flags.is_soft_hyphen())
+        {
+            return None;
+        }
+        let font = &self.fonts[run.font_index].font;
+        let font_ref = skrifa::FontRef::from_index(font.data.as_ref(), font.index).ok()?;
+        let charmap = font_ref.charmap();
+        let glyph = charmap.map('\u{2010}').or_else(|| charmap.map('-'))?;
+        let coords: Vec<_> = self.normalized_coords()
+            [run.normalized_coords_range.clone()]
+        .iter()
+        .map(|coord| skrifa::raw::types::F2Dot14::from_bits(coord.to_bits()))
+        .collect();
+        let advance = font_ref
+            .glyph_metrics(
+                skrifa::instance::Size::new(run.font_size),
+                skrifa::instance::LocationRef::new(&coords),
+            )
+            .advance_width(glyph)?;
+        Some((glyph.to_u32(), advance))
+    }
+
     /// The normalized font coordinates used by runs in this shaped text.
     ///
     /// [`ShapedRun::normalized_coords_range`] splits this into per-run slices.
@@ -659,6 +689,7 @@ impl ShapedTextScratch {
                     ch,
                     info.is_word_boundary(),
                     info.is_soft_wrap_opportunity(),
+                    info.is_soft_hyphen(),
                 ),
                 grapheme_start: info.is_grapheme_start(),
             });

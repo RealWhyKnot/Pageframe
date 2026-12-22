@@ -133,6 +133,9 @@ pub(super) fn push_spacer_holes(
     snap_origin: Option<f64>,
     holes: &mut SmallVec<[(f64, f64); 2]>,
 ) {
+    if glyph_run.is_hyphen() {
+        return;
+    }
     let is_spacer = |ch: &char| pageframe_dom::util::is_inline_spacer(*ch);
     let leading = run_text.chars().take_while(is_spacer).count();
     let trailing = run_text.chars().rev().take_while(is_spacer).count();

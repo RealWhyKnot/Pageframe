@@ -18,6 +18,7 @@ pub(crate) mod stylo {
     pub(crate) use style::properties::style_structs::Font;
     pub(crate) use style::values::computed::AlignmentBaseline;
     pub(crate) use style::values::computed::BaselineShift;
+    pub(crate) use style::values::computed::Hyphens;
     pub(crate) use style::values::computed::LineBreak;
     pub(crate) use style::values::computed::OverflowWrap;
     pub(crate) use style::values::computed::WordBreak;
@@ -541,6 +542,7 @@ struct SpanScalars {
     white_space_collapse: parley::WhiteSpaceCollapse,
     tab_size: parley::TabSize,
     upright_glyphs: parley::UprightGlyphs,
+    hyphens: parley::Hyphens,
 }
 
 fn span_scalars(style: &stylo::ComputedValues) -> SpanScalars {
@@ -604,6 +606,10 @@ fn span_scalars(style: &stylo::ComputedValues) -> SpanScalars {
         white_space_collapse: white_space_collapse(itext_styles.white_space_collapse),
         tab_size: tab_size(itext_styles.tab_size),
         upright_glyphs: upright_glyphs(style.writing_mode),
+        hyphens: match itext_styles.hyphens {
+            stylo::Hyphens::Manual | stylo::Hyphens::Auto => parley::Hyphens::Manual,
+            stylo::Hyphens::None => parley::Hyphens::None,
+        },
     }
 }
 
@@ -648,6 +654,7 @@ pub(crate) fn style(
         tab_size: scalars.tab_size,
         upright_glyphs: scalars.upright_glyphs,
         inline_edge: None,
+        hyphens: scalars.hyphens,
         overflow_wrap: scalars.overflow_wrap,
         word_break: scalars.word_break,
         line_break: scalars.line_break,
@@ -671,7 +678,7 @@ pub(crate) fn style(
     }
 }
 
-const SPAN_MODIFICATION_LEN: usize = 25;
+const SPAN_MODIFICATION_LEN: usize = 26;
 
 pub(crate) fn style_modification(
     span_id: NodeId,
@@ -706,6 +713,7 @@ pub(crate) fn style_modification(
         Prop::TabSize(scalars.tab_size),
         Prop::UprightGlyphs(scalars.upright_glyphs),
         Prop::InlineEdge(None),
+        Prop::Hyphens(scalars.hyphens),
     ]
 }
 

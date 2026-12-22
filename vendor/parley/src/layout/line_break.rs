@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use core_maths::CoreFloat;
 use parlance::BidiLevel;
 
-use crate::layout::data::{AlignedSubtreeOffset, run_box_metrics, tab_advance};
+use crate::layout::data::{AlignedSubtreeOffset, LineHyphen, run_box_metrics, tab_advance};
 use crate::layout::inline_edges::place_inline_edges;
 use crate::layout::spacing::{EffectiveSpacing, Justification, is_word_separator};
 use crate::layout::style_metrics::{
@@ -102,6 +102,9 @@ struct LineState {
     /// These are the line's justification opportunities, before subtracting those that end up in
     /// the line's hanging whitespace.
     num_word_separators: u32,
+
+    /// The glyph and advance of the hyphen drawn if the line breaks here, right after a soft hyphen.
+    hyphen: Option<(u32, f32)>,
 }
 
 impl LineState {
@@ -110,6 +113,7 @@ impl LineState {
         self.x = 0.0;
         self.box_metrics.reset();
         self.num_word_separators = 0;
+        self.hyphen = None;
     }
 }
 
@@ -761,6 +765,11 @@ impl BreakerState {
         self.cluster_idx = atom.shaped_clusters_range().end;
         self.line.x = next_x;
         self.line.num_word_separators += u32::from(is_word_separator);
+        self.line.hyphen = data.runs[self.run_idx].hyphen.filter(|_| {
+            atom.characters()
+                .last()
+                .is_some_and(|character| character.flags.is_soft_hyphen())
+        });
         self.line.box_metrics.add_text(
             self.item_idx,
             self.run_idx,
@@ -800,6 +809,7 @@ impl BreakerState {
         self.item_idx += 1;
         self.line.items.end += 1;
         self.line.x = next_x;
+        self.line.hyphen = None;
         if inline_box.vertical_align.is_line_relative() {
             self.line.box_metrics.add_line_relative_inline_box(
                 inline_box.vertical_align,
@@ -1366,7 +1376,13 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                         } else if is_soft_wrap_opportunity && text_wrap_mode == TextWrapMode::Wrap {
                             // We don't record boundaries when the advance is 0. As we do not want overflowing content to cause extra consecutive
                             // line breaks. We should accept the overflowing fragment in that scenario.
-                            if self.state.line.x != 0.0 {
+                            let hyphen_fits = self
+                                .state
+                                .line
+                                .hyphen
+                                .is_none_or(|(_, advance)| self.state.line.x + advance <= fit_advance)
+                                || self.state.prev_boundary.is_none();
+                            if self.state.line.x != 0.0 && hyphen_fits {
                                 self.state.mark_line_break_opportunity();
                                 // break_opportunity = true;
                             }
@@ -1938,7 +1954,10 @@ fn commit_line<B: Brush>(
         removed.push(range);
     });
     removed.reverse();
-    let advance = state.x - removed_advance;
+    let hyphen = state
+        .hyphen
+        .filter(|_| break_reason == BreakReason::Regular);
+    let advance = state.x - removed_advance + hyphen.map_or(0.0, |(_, advance)| advance);
 
     // Compute first and last run index
     let is_text_run = |item: &LayoutItem| item.kind == LayoutItemKind::TextRun;
@@ -2078,12 +2097,27 @@ fn commit_line<B: Brush>(
         needs_reorder,
     );
 
+    let hyphen = hyphen.and_then(|(glyph, advance)| {
+        let item = lines.line_items[start_item_idx..end_item_idx]
+            .iter()
+            .position(|item| {
+                item.kind == LayoutItemKind::TextRun
+                    && item.shaped_cluster_range.end == state.clusters.end
+            })?;
+        Some(LineHyphen {
+            glyph,
+            advance,
+            item: item as u32,
+        })
+    });
+
     lines.lines.push(LineData {
         item_range: start_item_idx..end_item_idx,
         text_range: text_start..text_end,
         max_advance,
         break_reason,
         num_justification_opportunities,
+        hyphen,
         justification: Justification {
             justification_end_cluster,
             ..Justification::NONE

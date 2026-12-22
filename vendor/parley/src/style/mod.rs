@@ -21,6 +21,7 @@ pub use font::{
 };
 pub use fontique::Language;
 pub use parlance::{LineBreak, OverflowWrap, TextWrapMode, WordBreak};
+pub use parley_engine::Hyphens;
 pub use parley_engine::UprightGlyphs;
 pub use styleset::StyleSet;
 
@@ -316,6 +317,7 @@ pub enum StyleProperty<'a, B: Brush> {
     TabSize(TabSize),
     UprightGlyphs(UprightGlyphs),
     InlineEdge(Option<InlineEdge>),
+    Hyphens(Hyphens),
 }
 
 /// Unresolved styles.
@@ -376,6 +378,7 @@ pub struct TextStyle<'family, 'settings, B: Brush> {
     pub tab_size: TabSize,
     pub upright_glyphs: UprightGlyphs,
     pub inline_edge: Option<InlineEdge>,
+    pub hyphens: Hyphens,
 }
 
 impl<B: Brush> Default for TextStyle<'static, 'static, B> {
@@ -410,6 +413,7 @@ impl<B: Brush> Default for TextStyle<'static, 'static, B> {
             tab_size: TabSize::default(),
             upright_glyphs: UprightGlyphs::None,
             inline_edge: None,
+            hyphens: Hyphens::default(),
         }
     }
 }

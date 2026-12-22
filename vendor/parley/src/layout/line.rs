@@ -3,7 +3,7 @@
 
 use crate::layout::Style;
 use crate::layout::data::BreakReason;
-use crate::layout::data::{LayoutItemKind, LineData};
+use crate::layout::data::{LayoutItemKind, LineData, LineHyphen};
 use crate::layout::layout::Layout;
 use crate::layout::rtl_rounding::RtlRounding;
 use crate::layout::run::Run;
@@ -30,6 +30,20 @@ impl<'a, B: Brush> Line<'a, B> {
 
     pub fn break_reason(&self) -> BreakReason {
         self.data.break_reason
+    }
+
+    /// The advance of the hyphen drawn to the left and to the right of the given line item.
+    pub(crate) fn hyphen_gaps(&self, item_index: usize) -> (f32, f32) {
+        match (self.data.hyphen, self.item(item_index)) {
+            (Some(hyphen), Some(LineItem::Run(run))) if hyphen.item as usize == item_index => {
+                if run.is_rtl() {
+                    (hyphen.advance, 0.0)
+                } else {
+                    (0.0, hyphen.advance)
+                }
+            }
+            _ => (0.0, 0.0),
+        }
     }
 
     /// Returns the range of text for the line.
@@ -313,6 +327,9 @@ pub struct GlyphRun<'a, B: Brush> {
     baseline: f32,
     advance: f32,
     rounding: RtlRounding,
+    /// Set if this glyph run is the hyphen of a line that breaks at a soft hyphen. It then has no
+    /// clusters.
+    hyphen: Option<LineHyphen>,
 }
 
 impl<'a, B: Brush> GlyphRun<'a, B> {
@@ -350,19 +367,38 @@ impl<'a, B: Brush> GlyphRun<'a, B> {
         self.advance
     }
 
+    /// Whether this is the hyphen drawn where a line breaks at a soft hyphen.
+    ///
+    /// It belongs to [`Self::run`], but has no text or clusters of its own.
+    pub fn is_hyphen(&self) -> bool {
+        self.hyphen.is_some()
+    }
+
     pub fn text_range(&self) -> Range<usize> {
+        if self.is_hyphen() {
+            let end = self.run.text_range().end;
+            return end..end;
+        }
         let slice = self.run.full_slice().narrow(self.shaped_clusters.clone());
         slice.text_byte_range(slice.char_range())
     }
 
     /// Returns an iterator over the glyphs in the run.
     pub fn glyphs(&'a self) -> impl Iterator<Item = Glyph> + 'a + Clone {
-        let mut glyphs = self.run.glyphs_in(self.shaped_clusters.clone());
+        let mut glyphs =
+            (!self.is_hyphen()).then(|| self.run.glyphs_in(self.shaped_clusters.clone()));
         core::iter::from_fn(move || {
+            let glyphs = glyphs.as_mut()?;
             let mut glyph = glyphs.next()?;
             glyph.x -= self.rounding.offset(glyphs.rtl_cluster_index());
             Some(glyph)
         })
+        .chain(self.hyphen.map(|hyphen| Glyph {
+            id: hyphen.glyph,
+            x: 0.0,
+            y: 0.0,
+            advance: hyphen.advance,
+        }))
     }
 
     /// Returns an iterator over the fully positioned glyphs in the run.
@@ -455,6 +491,39 @@ struct GlyphRunIter<'a, B: Brush> {
     visual_clusters: Range<u32>,
 }
 
+impl<'a, B: Brush> GlyphRunIter<'a, B> {
+    /// The line's hyphen, if it belongs to the run at `item_index` and is drawn on that side of it.
+    fn take_hyphen(
+        &mut self,
+        run: Run<'a, B>,
+        item_index: usize,
+        is_before: bool,
+    ) -> Option<PositionedLayoutItem<'a, B>> {
+        let hyphen = self
+            .line
+            .data
+            .hyphen
+            .filter(|hyphen| hyphen.item as usize == item_index && run.is_rtl() == is_before)?;
+        let slice = run.line_slice();
+        let end = slice.shaped_clusters_range().end;
+        let style_index = slice.characters().last()?.style_index;
+        let offset = self.offset;
+        self.offset += hyphen.advance;
+        Some(PositionedLayoutItem::GlyphRun(GlyphRun {
+            run,
+            style_index,
+            shaped_clusters: end..end,
+            offset: offset
+                + self.line.data.metrics.inline_min_coord
+                + self.line.data.metrics.offset,
+            baseline: self.line.style_baseline(style_index),
+            advance: hyphen.advance,
+            rounding: RtlRounding::default(),
+            hyphen: Some(hyphen),
+        }))
+    }
+}
+
 impl<'a, B: Brush> Iterator for GlyphRunIter<'a, B> {
     type Item = PositionedLayoutItem<'a, B>;
 
@@ -497,6 +566,12 @@ impl<'a, B: Brush> Iterator for GlyphRunIter<'a, B> {
                     // TODO: style indices are taken from the atom's first character, matching
                     // `Cluster::style_index`. We could get the style index from `parley_engine`'s
                     // `ShapedCluster` instead, which would be somewhat finer-grained.
+                    if self.atoms.is_none() {
+                        self.atoms = Some(AtomIter::new(run));
+                        if let Some(hyphen) = self.take_hyphen(run, self.item_index, true) {
+                            return Some(hyphen);
+                        }
+                    }
                     let atoms = self.atoms.get_or_insert_with(|| AtomIter::new(run));
 
                     // Styles are uniform within an atom, so glyph runs always end on atom
@@ -554,11 +629,15 @@ impl<'a, B: Brush> Iterator for GlyphRunIter<'a, B> {
                             baseline: self.line.style_baseline(style_index),
                             advance,
                             rounding,
+                            hyphen: None,
                         }));
                     }
                     // Any atoms left have no glyphs and thus nothing to yield.
                     self.atoms = None;
                     self.item_index += 1;
+                    if let Some(hyphen) = self.take_hyphen(run, self.item_index - 1, false) {
+                        return Some(hyphen);
+                    }
                 }
             }
         }

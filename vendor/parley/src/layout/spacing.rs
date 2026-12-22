@@ -96,12 +96,13 @@ impl Spacing {
         self.word == 0. && self.letter == 0.
     }
 
-    /// The gaps around an atom whose first character has the given whitespace class.
+    /// The gaps around an atom, given its first character's whitespace class and whether that
+    /// character [takes no letter spacing](parley_engine::shape::CharacterFlags::is_unspaced).
     ///
     /// This is [`EffectiveSpacing::gaps`] under [`Justification::NONE`].
     #[inline(always)]
-    pub(crate) fn gaps(self, whitespace: Whitespace) -> Gaps {
-        if whitespace == Whitespace::Newline {
+    pub(crate) fn gaps(self, whitespace: Whitespace, is_unspaced: bool) -> Gaps {
+        if whitespace == Whitespace::Newline || is_unspaced {
             return Gaps::ZERO;
         }
 
@@ -172,8 +173,9 @@ impl EffectiveSpacing {
     /// The gaps around `atom`.
     #[inline(always)]
     pub(crate) fn gaps(self, atom: &Atom<'_>) -> Gaps {
-        let whitespace = atom.characters()[0].whitespace;
-        let mut gaps = self.spacing.gaps(whitespace);
+        let first = &atom.characters()[0];
+        let whitespace = first.whitespace;
+        let mut gaps = self.spacing.gaps(whitespace, first.flags.is_unspaced());
 
         if is_word_separator(whitespace)
             && atom.shaped_clusters_range().end <= self.justification.justification_end_cluster

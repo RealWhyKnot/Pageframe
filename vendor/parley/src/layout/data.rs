@@ -46,6 +46,8 @@ pub(crate) struct RunData {
     /// a grapheme.
     pub(crate) has_mixed_style_atoms: bool,
     pub(crate) tab_space: f32,
+    /// The glyph and advance of the hyphen drawn where a line breaks at a soft hyphen.
+    pub(crate) hyphen: Option<(u32, f32)>,
     pub(crate) inline_edge: Option<crate::InlineEdge>,
 }
 
@@ -101,6 +103,15 @@ pub enum BreakReason {
     Emergency,
 }
 
+/// The hyphen drawn at the logical end of a line that breaks at a soft hyphen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct LineHyphen {
+    pub(crate) glyph: u32,
+    pub(crate) advance: f32,
+    /// The line item the hyphen belongs to, as an index into the line's items.
+    pub(crate) item: u32,
+}
+
 #[derive(Clone, Default, Debug, PartialEq)]
 pub(crate) struct LineData {
     /// Range of the source text.
@@ -115,6 +126,8 @@ pub(crate) struct LineData {
     pub(crate) max_advance: f32,
     /// The number of justification opportunities on the line.
     pub(crate) num_justification_opportunities: u32,
+    /// The hyphen ending the line, if it breaks at a soft hyphen.
+    pub(crate) hyphen: Option<LineHyphen>,
     pub(crate) justification: Justification,
     /// This line's entries in [`LayoutData::aligned_subtree_offsets`].
     ///
@@ -565,6 +578,7 @@ impl<B: Brush> LayoutData<B> {
             run_box,
             has_mixed_style_atoms,
             tab_space,
+            hyphen: self.shaped_text.hyphen_glyph(shaped_run),
             inline_edge: run_style.inline_edge,
         };
 
@@ -633,6 +647,8 @@ struct ContentWidthsMeasurer {
     part_start: f32,
     snap_extra: f32,
     closed_parts: Vec<(f32, f32)>,
+    /// The advance a hyphen adds if the line breaks here, right after a soft hyphen.
+    hyphen_advance: f32,
 }
 
 #[derive(Default)]
@@ -742,6 +758,7 @@ impl ContentWidthsMeasurer {
             part_start: first_line_indent,
             snap_extra: 0.,
             closed_parts: Vec::new(),
+            hyphen_advance: 0.0,
             min_width: 0.,
             max_width: 0.,
             running_min_width: first_line_indent,
@@ -766,7 +783,9 @@ impl ContentWidthsMeasurer {
         if !line_has_content || self.running_min_width < 0.0 {
             return;
         }
-        self.min_width = self.min_width.max(self.min_line_width());
+        self.min_width = self
+            .min_width
+            .max(self.min_line_width() + self.hyphen_advance);
         self.start_min_line(self.soft_indent);
     }
 
@@ -940,7 +959,11 @@ impl ContentWidthsMeasurer {
                     continue;
                 }
                 if SPACED {
-                    gap = run.spacing.gaps(whitespace).after;
+                    let is_unspaced = slice
+                        .characters_in(cluster.chars_range())
+                        .first()
+                        .is_some_and(|character| character.flags.is_unspaced());
+                    gap = run.spacing.gaps(whitespace, is_unspaced).after;
                 }
             } else if skip_atom {
                 // The next line starts after the whole newline atom.
@@ -948,6 +971,17 @@ impl ContentWidthsMeasurer {
                 continue;
             }
 
+            self.hyphen_advance = match run.hyphen {
+                Some((_, advance))
+                    if slice
+                        .characters_in(cluster.chars_range())
+                        .iter()
+                        .any(|character| character.flags.is_soft_hyphen()) =>
+                {
+                    advance
+                }
+                _ => 0.0,
+            };
             let global = self.cluster_base.saturating_add(i);
             let remainder = self.item_remainder_at(global);
             let mut advance = cluster.advance - self.line_growth_at(global);
@@ -1067,6 +1101,7 @@ impl ContentWidthsMeasurer {
         if wraps || previous_mode == TextWrapMode::Wrap {
             self.soft_break(self.line_has_content);
         }
+        self.hyphen_advance = 0.0;
         // Inline boxes don't hang.
         self.inline_end_space_min = InlineEndSpace::default();
         self.inline_end_space_max = InlineEndSpace::default();

@@ -251,6 +251,21 @@ impl ShapedCluster {
     }
 }
 
+/// Soft hyphens, zero-width spaces and bidi controls.
+#[inline(always)]
+fn is_unspaced(character: char) -> bool {
+    matches!(
+        character,
+        '\u{00ad}'
+            | '\u{061c}'
+            | '\u{200b}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}'
+    )
+}
+
 /// Properties of a [`Character`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct CharacterFlags(u8);
@@ -266,9 +281,18 @@ impl CharacterFlags {
     const WORD_BOUNDARY: u8 = 1 << 3;
     /// Whether there is a soft wrap opportunity before the character.
     const SOFT_WRAP_OPPORTUNITY: u8 = 1 << 4;
+    /// Whether the character is a soft hyphen that lines can break at.
+    const SOFT_HYPHEN: u8 = 1 << 5;
+    /// Whether the character is invisible and takes no letter spacing.
+    const UNSPACED: u8 = 1 << 6;
 
     #[inline(always)]
-    pub fn new(source_char: char, is_word_boundary: bool, is_soft_wrap_opportunity: bool) -> Self {
+    pub fn new(
+        source_char: char,
+        is_word_boundary: bool,
+        is_soft_wrap_opportunity: bool,
+        is_soft_hyphen: bool,
+    ) -> Self {
         // TODO: Defer to ICU4X properties (see: https://docs.rs/icu/latest/icu/properties/props/struct.Emoji.html).
         let is_emoji = matches!(source_char as u32, 0x1F600..=0x1F64F | 0x1F300..=0x1F5FF | 0x1F680..=0x1F6FF | 0x2600..=0x26FF | 0x2700..=0x27BF);
         #[expect(
@@ -288,6 +312,12 @@ impl CharacterFlags {
                     Self::SOFT_WRAP_OPPORTUNITY
                 } else {
                     0
+                }
+                | if is_soft_hyphen { Self::SOFT_HYPHEN } else { 0 }
+                | if is_unspaced(source_char) {
+                    Self::UNSPACED
+                } else {
+                    0
                 },
         )
     }
@@ -300,6 +330,18 @@ impl CharacterFlags {
     #[inline(always)]
     pub fn is_soft_wrap_opportunity(self) -> bool {
         self.0 & Self::SOFT_WRAP_OPPORTUNITY != 0
+    }
+
+    /// Whether the character is a soft hyphen, drawn as a hyphen when a line breaks after it.
+    #[inline(always)]
+    pub fn is_soft_hyphen(self) -> bool {
+        self.0 & Self::SOFT_HYPHEN != 0
+    }
+
+    /// Whether the character is invisible and takes no letter spacing.
+    #[inline(always)]
+    pub fn is_unspaced(self) -> bool {
+        self.0 & Self::UNSPACED != 0
     }
 
     /// Returns if there is a word boundary before the character.
@@ -343,7 +385,7 @@ mod tests {
             for (is_word_boundary, is_soft_wrap_opportunity) in
                 [(false, false), (true, false), (false, true), (true, true)]
             {
-                let flags = CharacterFlags::new(ch, is_word_boundary, is_soft_wrap_opportunity);
+                let flags = CharacterFlags::new(ch, is_word_boundary, is_soft_wrap_opportunity, false);
                 assert_eq!(flags.len_utf8(), len, "{ch:?}");
                 assert_eq!(flags.is_emoji(), emoji, "{ch:?}");
                 assert_eq!(flags.is_word_boundary(), is_word_boundary, "{ch:?}");
@@ -358,7 +400,7 @@ mod tests {
                 text_byte_start: 3,
                 style_index: 7,
                 whitespace: Whitespace::from_char(ch),
-                flags: CharacterFlags::new(ch, false, false),
+                flags: CharacterFlags::new(ch, false, false, false),
                 grapheme_start: true,
             };
             assert_eq!(character.text_byte_range(), 3..3 + len, "{ch:?}");
