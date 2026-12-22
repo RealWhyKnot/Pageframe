@@ -906,7 +906,6 @@ pub fn grid_template_tracks(
     scale: f32,
 ) -> Vec<taffy::GridTemplateComponent<Atom>> {
     match input {
-        // TODO: Implement subgrid
         stylo::GenericGridTemplateComponent::None
         | stylo::GenericGridTemplateComponent::Subgrid(_) => Vec::new(),
         stylo::GenericGridTemplateComponent::TrackList(list) => list
@@ -948,7 +947,6 @@ pub fn grid_template_line_names(
     input: &stylo::GridTemplateComponent,
 ) -> Option<crate::wrapper::StyloLineNameIter<'_>> {
     match input {
-        // TODO: Implement subgrid
         stylo::GenericGridTemplateComponent::None
         | stylo::GenericGridTemplateComponent::Subgrid(_) => None,
         stylo::GenericGridTemplateComponent::TrackList(list) => {

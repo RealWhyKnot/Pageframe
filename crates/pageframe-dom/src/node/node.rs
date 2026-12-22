@@ -1662,6 +1662,9 @@ impl Node {
             facts |= LIMIT_KEYWORDS;
             self.tree().note_limit_keywords();
         }
+        if crate::layout::has_subgrid_axis(style) {
+            self.tree().note_subgrid();
+        }
         if stylo_taffy::holds_size_limits(style) {
             facts |= HELD_LIMITS;
         }

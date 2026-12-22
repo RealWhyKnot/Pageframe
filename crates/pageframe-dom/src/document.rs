@@ -107,6 +107,7 @@ pub(crate) fn init_stylo_prefs() {
         style_config::set_pref!("layout.css.has-selector.enabled", true);
         style_config::set_pref!("layout.css.nth-child-of.enabled", true);
         style_config::set_pref!("layout.css.container-queries.enabled", true);
+        style_config::set_pref!("layout.css.grid-template-subgrid-value.enabled", true);
         #[cfg(feature = "writing-mode")]
         {
             style_config::set_pref!("layout.css.writing-mode.enabled", true);

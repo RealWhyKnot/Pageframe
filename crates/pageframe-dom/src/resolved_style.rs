@@ -19,8 +19,8 @@ use style::servo_arc::Arc as ServoArc;
 use style::stylesheets::supports_rule::parse_condition_or_declaration;
 use style::stylesheets::{CssRuleType, Origin, OriginSet, UrlExtraData};
 use style::stylist::RegisterCustomPropertyResult;
+use style::values::computed::LengthPercentage;
 use style::values::computed::length::CSSPixelLength;
-use style::values::computed::{GridTemplateAreas, GridTemplateComponent, LengthPercentage};
 use style::values::generics::position::{Inset as GenericInset, PreferredRatio};
 use style::values::resolved;
 use style::values::specified::BorderSideWidth;
@@ -34,6 +34,7 @@ use url::Url;
 use crate::BaseDocument;
 use crate::layout::replaced::is_replaced_element;
 use crate::local_name;
+use crate::resolved_grid::resolved_grid_value;
 
 /// Serialize a used length (in CSS pixels) the way stylo serializes computed lengths
 pub(crate) fn format_px(px: f32) -> String {
@@ -359,7 +360,7 @@ impl BaseDocument {
             "grid-template-columns" | "grid-template-rows" | "grid-template"
                 if display.inside() == DisplayInside::Grid =>
             {
-                resolved_grid_style_value(ctx.node, ctx.styles, property_name, ctx.zoom)
+                resolved_grid_value(ctx.node, ctx.styles, property_name, ctx.zoom)
             }
             "width" | "height" | "margin-top" | "margin-right" | "margin-bottom"
             | "margin-left" | "padding-top" | "padding-right" | "padding-bottom"
@@ -643,51 +644,6 @@ struct UsedValueCtx<'a> {
     generates_box: bool,
     has_layout_box: bool,
     zoom: f32,
-}
-
-fn resolved_grid_style_value(
-    node: &crate::Node,
-    styles: &ComputedValues,
-    property_name: &str,
-    zoom: f32,
-) -> Option<String> {
-    let info = node
-        .element_data()
-        .and_then(|data| match data.detailed_layout_info() {
-            taffy::DetailedLayoutInfo::Grid(info) => Some(info),
-            taffy::DetailedLayoutInfo::None => None,
-        })?;
-    if property_name == "grid-template-columns" {
-        return Some(info.grid_template_columns(zoom));
-    }
-    if property_name == "grid-template-rows" {
-        return Some(info.grid_template_rows(zoom));
-    }
-    // Browsers serialize the `grid-template` shorthand from the computed
-    // track lists, except that a `none` track list on a grid container
-    // is replaced by the used (implicit) track sizes.
-    let pos_styles = styles.get_position();
-    let rows_are_none = matches!(pos_styles.grid_template_rows, GridTemplateComponent::None);
-    let columns_are_none = matches!(
-        pos_styles.grid_template_columns,
-        GridTemplateComponent::None
-    );
-    if (rows_are_none || columns_are_none)
-        && matches!(pos_styles.grid_template_areas, GridTemplateAreas::None)
-    {
-        let rows = if rows_are_none {
-            info.grid_template_rows(zoom)
-        } else {
-            pos_styles.grid_template_rows.to_css_string()
-        };
-        let columns = if columns_are_none {
-            info.grid_template_columns(zoom)
-        } else {
-            pos_styles.grid_template_columns.to_css_string()
-        };
-        return Some(format!("{rows} / {columns}"));
-    }
-    None
 }
 
 fn resolved_transform_value(node: &crate::Node, styles: &ComputedValues) -> Option<String> {

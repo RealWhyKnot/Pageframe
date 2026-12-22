@@ -12,6 +12,7 @@ use style::shared_lock::SharedRwLock;
 
 use crate::Node;
 use crate::custom_scrollbar::CustomScrollbar;
+use crate::layout::SharedTracks;
 use crate::layout::viewport_bars::ViewportBars;
 use crate::web_animations::AnimationRule;
 
@@ -58,6 +59,8 @@ pub struct NodeTree {
     web_animation_rules: HashMap<NodeId, AnimationRule>,
     custom_scrollbars: HashMap<NodeId, CustomScrollbar>,
     limit_keywords_seen: AtomicBool,
+    subgrids_seen: AtomicBool,
+    pub(crate) shared_tracks: SharedTracks,
 }
 
 impl NodeTree {
@@ -76,6 +79,8 @@ impl NodeTree {
             web_animation_rules: HashMap::new(),
             custom_scrollbars: HashMap::new(),
             limit_keywords_seen: AtomicBool::new(false),
+            subgrids_seen: AtomicBool::new(false),
+            shared_tracks: SharedTracks::default(),
         }
     }
 
@@ -86,6 +91,15 @@ impl NodeTree {
     #[inline]
     pub(crate) fn has_seen_limit_keywords(&self) -> bool {
         self.limit_keywords_seen.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn note_subgrid(&self) {
+        self.subgrids_seen.store(true, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub(crate) fn has_seen_subgrids(&self) -> bool {
+        self.subgrids_seen.load(Ordering::Relaxed)
     }
 
     #[inline]
@@ -279,6 +293,7 @@ impl NodeTree {
         if !self.web_animation_rules.is_empty() {
             self.web_animation_rules.remove(&id);
         }
+        self.shared_tracks.forget(id);
         if !self.custom_scrollbars.is_empty() {
             self.custom_scrollbars.remove(&id);
         }

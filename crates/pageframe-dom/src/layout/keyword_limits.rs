@@ -7,8 +7,7 @@ use stylo_taffy::{StyleFlags, TaffyStyloStyle};
 use taffy::tree::{LayoutInput, LayoutOutput};
 use taffy::{
     AvailableSpace, BoxSizing, CoreStyle as _, Line, MaybeResolve as _, NodeId, OofCandidate,
-    RequestedAxis, ResolveOrZero as _, RunMode, Size, SizingMode, compute_grid_layout,
-    compute_oof_layout,
+    RequestedAxis, ResolveOrZero as _, RunMode, Size, SizingMode, compute_oof_layout,
 };
 
 use super::intrinsic_bounds::{AxisKeywords, IntrinsicKeywords, Keyword};
@@ -166,7 +165,7 @@ impl LayoutPassState<'_> {
         };
         if self.limit_children(node_id, space) {
             self.limit_item_heights(node_id, inputs, |state, node_id, inputs| {
-                compute_grid_layout(state, node_id, inputs)
+                state.lay_out_grid(node_id, inputs)
             });
         }
     }
@@ -270,7 +269,17 @@ impl LayoutPassState<'_> {
         if !node.has_limit_keywords() {
             return None;
         }
-        self.keywords_in_layout_axes(node)
+        let mut keywords = self.keywords_in_layout_axes(node)?;
+        if self.nodes.has_seen_subgrids() {
+            let shared = node.subgrid_axes();
+            if shared.columns {
+                keywords.width = AxisKeywords::default();
+            }
+            if shared.rows {
+                keywords.height = AxisKeywords::default();
+            }
+        }
+        Some(keywords)
     }
 
     fn has_one_column(&self, node_id: NodeId) -> bool {

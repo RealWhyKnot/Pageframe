@@ -1203,7 +1203,6 @@ impl<T: Deref<Target = ComputedValues>> taffy::GridContainerStyle for TaffyStylo
     #[inline]
     fn grid_template_rows(&self) -> Option<Self::TemplateTrackList<'_>> {
         match self.template_rows_source() {
-            // TODO: Implement subgrid
             stylo::GenericGridTemplateComponent::None
             | stylo::GenericGridTemplateComponent::Subgrid(_) => None,
             stylo::GenericGridTemplateComponent::TrackList(list) => Some(TemplateTracks {
@@ -1216,7 +1215,6 @@ impl<T: Deref<Target = ComputedValues>> taffy::GridContainerStyle for TaffyStylo
     #[inline]
     fn grid_template_columns(&self) -> Option<Self::TemplateTrackList<'_>> {
         match self.template_columns_source() {
-            // TODO: Implement subgrid
             stylo::GenericGridTemplateComponent::None
             | stylo::GenericGridTemplateComponent::Subgrid(_) => None,
             stylo::GenericGridTemplateComponent::TrackList(list) => Some(TemplateTracks {
@@ -1267,7 +1265,6 @@ impl<T: Deref<Target = ComputedValues>> taffy::GridContainerStyle for TaffyStylo
 
     fn grid_template_column_names(&self) -> Option<Self::TemplateLineNames<'_>> {
         match self.template_columns_source() {
-            // TODO: Implement subgrid
             stylo::GenericGridTemplateComponent::None
             | stylo::GenericGridTemplateComponent::Subgrid(_) => None,
             stylo::GenericGridTemplateComponent::TrackList(list) => {
@@ -1278,7 +1275,6 @@ impl<T: Deref<Target = ComputedValues>> taffy::GridContainerStyle for TaffyStylo
 
     fn grid_template_row_names(&self) -> Option<Self::TemplateLineNames<'_>> {
         match self.template_rows_source() {
-            // TODO: Implement subgrid
             stylo::GenericGridTemplateComponent::None
             | stylo::GenericGridTemplateComponent::Subgrid(_) => None,
             stylo::GenericGridTemplateComponent::TrackList(list) => {

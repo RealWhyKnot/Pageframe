@@ -47,6 +47,7 @@ mod intrinsic_bounds;
 pub(crate) use auto_scrollbar::auto_scrollbars;
 pub(crate) use control_fit::may_shape_block_box;
 pub(crate) use intrinsic_bounds::has_limit_keywords;
+pub(crate) use subgrid::{SharedTracks, has_subgrid_axis, subgrid_line_names};
 mod keyword_limits;
 pub(crate) mod line_clamp;
 pub(crate) mod list;
@@ -59,6 +60,7 @@ pub(crate) mod ruby;
 mod shared_floats;
 pub(crate) mod skipped_contents;
 mod speculative;
+mod subgrid;
 pub(crate) mod table;
 mod table_parts;
 mod table_strays;
@@ -896,7 +898,7 @@ impl LayoutPassState<'_> {
             }
             Display::Grid => {
                 self.limit_grid_items(node_id, &inputs);
-                compute_grid_layout(self, node_id, inputs)
+                self.lay_out_grid(node_id, inputs)
             }
             Display::None => {
                 self.clear_hoisted_children(node_id);
@@ -1284,6 +1286,7 @@ impl LayoutPartialTree for LayoutPassState<'_> {
         inputs: taffy::LayoutInput,
     ) -> taffy::LayoutOutput {
         let inputs = self.with_content_height_left_indefinite(node_id, inputs);
+        self.forget_dropped_tracks(node_id);
         compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
             match tree.measure_by_laying_out(node_id, inputs) {
                 Some(measured) => measured,
