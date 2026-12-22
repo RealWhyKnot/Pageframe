@@ -189,6 +189,17 @@ impl PageframeDomPainter<'_, '_> {
             || self.capture_state.get().is_some()
     }
 
+    pub(super) fn screen_transform(&self, transform: Affine) -> Affine {
+        if self.capture_state.get().is_some() {
+            transform
+        } else {
+            Affine::translate(Vec2 {
+                x: -self.initial_x,
+                y: -self.initial_y,
+            }) * transform
+        }
+    }
+
     pub(super) fn bounds_on_screen(&self, node: &Node, transform: Affine) -> (Affine, Rect) {
         let size = node.final_layout().size;
         let border_box = Rect::new(
@@ -197,14 +208,7 @@ impl PageframeDomPainter<'_, '_> {
             f64::from(size.width) * self.scale,
             f64::from(size.height) * self.scale,
         );
-        let screen_transform = if self.capture_state.get().is_some() {
-            transform
-        } else {
-            Affine::translate(Vec2 {
-                x: -self.initial_x,
-                y: -self.initial_y,
-            }) * transform
-        };
+        let screen_transform = self.screen_transform(transform);
         let ink = node.scrollable_overflow().union(border_box);
         (screen_transform, screen_transform.transform_rect_bbox(ink))
     }

@@ -57,6 +57,7 @@ pub struct NodeBoxTree {
     pub oof_containing_block: Option<NodeId>,
     pub anonymous_blocks: ThinVec<NodeId>,
     pub paint_children: Option<ThinVec<NodeId>>,
+    pub paint_groups: super::PaintGroups,
     pub stacking_context: Option<Box<StackingContext>>,
     pub sc_contribution_cache: ThinVec<HoistedPaintChild>,
 }

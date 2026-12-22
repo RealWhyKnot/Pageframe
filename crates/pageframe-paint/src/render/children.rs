@@ -24,6 +24,15 @@ impl ElementCx<'_, '_> {
         is_culled_or_unrepresentable(screen_bbox, clip_rect)
     }
 
+    fn is_group_far(&self, group: Rect, parent_transform: Affine, clip_rect: Rect) -> bool {
+        !self.context.visits_unseen_boxes()
+            && !self
+                .context
+                .screen_transform(parent_transform)
+                .transform_rect_bbox(group)
+                .overlaps(clip_rect)
+    }
+
     fn child_transform(&self, child: &Node, parent_style_transform: Affine) -> Affine {
         if child.taffy_position() == taffy::Position::Fixed
             && Some(self.node.id) == self.context.root_element_id
@@ -107,12 +116,15 @@ impl ElementCx<'_, '_> {
             })
             .unwrap_or_default();
 
-        if let Some(children) = self.node.paint_children() {
-            for child_id in children {
+        let groups = self.node.paint_groups_near(self.scale, |group| {
+            self.is_group_far(group, parent_style_transform, clip_rect)
+        });
+        for group in groups {
+            for &child_id in group {
                 if clamped_boxes.contains(&child_id.as_u64()) {
                     continue;
                 }
-                let child = &self.context.dom.as_ref().tree()[*child_id];
+                let child = &self.context.dom.as_ref().tree()[child_id];
                 if self.is_out_of_view(child, parent_style_transform, clip_rect)
                     || self.is_float_under_text(child)
                 {
@@ -123,7 +135,7 @@ impl ElementCx<'_, '_> {
                         self.context.deferred_paints.borrow_mut().push(
                             DeferredPaint::InlineLayer {
                                 root: root.id,
-                                layer: *child_id,
+                                layer: child_id,
                                 transform: self.child_transform(root, parent_style_transform),
                             },
                         );
@@ -142,14 +154,14 @@ impl ElementCx<'_, '_> {
                         .deferred_paints
                         .borrow_mut()
                         .push(DeferredPaint::Element {
-                            node_id: *child_id,
+                            node_id: child_id,
                             transform: child_transform,
                             clip_rect,
                             level,
                         });
                 } else {
                     with_deep_stack(|| {
-                        self.render_node(scene, *child_id, child_transform, clip_rect);
+                        self.render_node(scene, child_id, child_transform, clip_rect);
                     });
                 }
             }

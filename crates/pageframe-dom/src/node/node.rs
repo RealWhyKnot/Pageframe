@@ -602,7 +602,11 @@ impl Node {
     #[inline]
     pub fn set_paint_children(&mut self, children: Option<ThinVec<NodeId>>) {
         match children {
-            Some(children) => self.box_tree_mut().paint_children = Some(children),
+            Some(children) => {
+                let tree = self.box_tree_mut();
+                tree.paint_children = Some(children);
+                tree.paint_groups.forget();
+            }
             None => {
                 if let Some(tree) = self.try_box_tree_mut() {
                     tree.paint_children = None;
@@ -1678,7 +1682,10 @@ impl Node {
                 facts |= shown & SHOWS_INLINE_SCROLLBAR;
             }
         }
-        self.style_facts.store(facts, Ordering::Relaxed);
+        let previous = self.style_facts.swap(facts, Ordering::Relaxed);
+        if (previous ^ facts) & PLACED_PLAINLY != 0 {
+            self.tree().note_placement_change();
+        }
     }
 
     #[inline]
@@ -2342,7 +2349,15 @@ impl Node {
     ) -> Option<(HitResult, HitPhase)> {
         let is_inline_root = self.flags.is_inline_root();
         let mut deferred: Option<(HitPhase, HitResult)> = None;
-        for child_id in self.paint_children().into_iter().flatten().rev() {
+        let scale = probe.scale;
+        let span = probe.span(pos.x, pos.y).map(|edge| f64::from(edge) * scale);
+        let groups = self.paint_groups_near(scale, |group| {
+            span.right < group.x0
+                || span.left > group.x1
+                || span.bottom < group.y0
+                || span.top > group.y1
+        });
+        for child_id in groups.rev().flat_map(|group| group.iter().rev()) {
             let Some(child) = self.tree().get(*child_id) else {
                 continue;
             };

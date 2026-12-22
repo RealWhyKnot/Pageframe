@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use pageframe_traits::node_id::NodeId;
 use slotmap::{Key as _, KeyData, SlotMap};
 use style::context::QuirksMode;
+use style::selector_parser::RestyleDamage;
 use style::shared_lock::SharedRwLock;
 
 use crate::Node;
@@ -46,6 +47,7 @@ pub struct NodeTree {
     /// stamp of 0 is never current.
     geometry_generation: AtomicU64,
     box_generation: u64,
+    placement_generation: AtomicU64,
     /// Scroll offset of the viewport (the root element scrolls the viewport,
     /// so its offset lives here rather than on the node).
     viewport_scroll: crate::Point<f64>,
@@ -65,6 +67,7 @@ impl NodeTree {
             guard,
             geometry_generation: AtomicU64::new(1),
             box_generation: 1,
+            placement_generation: AtomicU64::new(1),
             viewport_scroll: crate::Point::ZERO,
             viewport_size: taffy::Size::ZERO,
             viewport_bars: ViewportBars::NONE,
@@ -222,8 +225,20 @@ impl NodeTree {
         self.box_generation
     }
 
-    pub(crate) fn note_box_changes(&mut self, has_changed: bool) {
+    pub(crate) fn note_box_changes(&mut self, needs_layout: bool, damage: RestyleDamage) {
+        let has_changed = needs_layout || !damage.is_empty();
         self.box_generation = self.box_generation.wrapping_add(u64::from(has_changed));
+        if needs_layout || !(damage - RestyleDamage::REPAINT).is_empty() {
+            self.note_placement_change();
+        }
+    }
+
+    pub(crate) fn placement_generation(&self) -> u64 {
+        self.placement_generation.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn note_placement_change(&self) {
+        self.placement_generation.fetch_add(1, Ordering::Relaxed);
     }
 
     pub(crate) fn bump_geometry_generation(&self) {
