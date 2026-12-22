@@ -504,7 +504,11 @@ where
             },
         }
 
-        if !iter.matches_for_stateless_pseudo_element() {
+        let states_match = match context.pseudo_element_state_fn {
+            Some(holds) => iter.matches_pseudo_element_states(holds),
+            None => iter.matches_for_stateless_pseudo_element(),
+        };
+        if !states_match {
             return KleeneValue::False;
         }
 

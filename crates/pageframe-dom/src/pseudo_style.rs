@@ -5,7 +5,7 @@ use selectors::matching::{
 use style::applicable_declarations::ApplicableDeclarationList;
 use style::context::CascadeInputs;
 use style::properties::{AnimationDeclarations, ComputedValues, PropertyDeclarationId, PropertyId};
-use style::selector_parser::{PseudoElement, SelectorImpl};
+use style::selector_parser::{NonTSPseudoClass, PseudoElement, SelectorImpl};
 use style::servo_arc::Arc as ServoArc;
 use style::shared_lock::StylesheetGuards;
 use style::stylist::RuleInclusion;
@@ -116,7 +116,7 @@ impl BaseDocument {
         }
         let read_guard = self.guard.read();
         let guards = StylesheetGuards::same(&read_guard);
-        let inputs = self.matched_pseudo_inputs(node, stylo_pseudo, originating, &guards);
+        let inputs = self.matched_pseudo_inputs(node, stylo_pseudo, originating, &[], &guards);
         Some(self.stylist.compute_pseudo_element_style_with_inputs(
             inputs,
             &stylo_pseudo,
@@ -126,14 +126,16 @@ impl BaseDocument {
         ))
     }
 
-    fn matched_pseudo_inputs(
+    pub(crate) fn matched_pseudo_inputs(
         &self,
         node: &Node,
         pseudo: PseudoElement,
         originating: &ComputedValues,
+        states: &[NonTSPseudoClass],
         guards: &StylesheetGuards,
     ) -> CascadeInputs {
         let mut selector_caches = SelectorCaches::default();
+        let holds = |state: &NonTSPseudoClass| states.contains(state);
         let mut context = MatchingContext::<SelectorImpl>::new(
             MatchingMode::ForStatelessPseudoElement,
             None,
@@ -143,6 +145,7 @@ impl BaseDocument {
             MatchingForInvalidation::No,
         );
         context.extra_data.originating_element_style = Some(originating);
+        context.pseudo_element_state_fn = Some(&holds);
         let mut declarations = ApplicableDeclarationList::new();
         self.stylist.push_applicable_declarations(
             node,

@@ -657,6 +657,9 @@ impl selectors::Element for PageframeNode<'_> {
         pe: &PseudoElement,
         _context: &mut MatchingContext<Self::Impl>,
     ) -> bool {
+        if pe.is_scrollbar_part() {
+            return false;
+        }
         let pseudo = match self
             .try_stylo_element_data()
             .and_then(crate::node::StyloData::get)

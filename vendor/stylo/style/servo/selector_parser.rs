@@ -126,6 +126,10 @@ impl ::selectors::parser::PseudoElement for PseudoElement {
     fn parses_as_element_backed(&self) -> bool {
         matches!(self, Self::DetailsContent)
     }
+
+    fn accepts_state_pseudo_classes(&self) -> bool {
+        self.is_scrollbar_part()
+    }
 }
 
 /// The number of eager pseudo-elements. Keep this in sync with cascade_type.
@@ -170,6 +174,19 @@ impl PseudoElement {
     #[inline]
     pub fn is_unknown_webkit_pseudo_element(&self) -> bool {
         false
+    }
+
+    #[allow(missing_docs)]
+    #[inline]
+    pub fn is_scrollbar_part(&self) -> bool {
+        matches!(
+            self,
+            Self::WebkitScrollbar
+                | Self::WebkitScrollbarButton
+                | Self::WebkitScrollbarCorner
+                | Self::WebkitScrollbarThumb
+                | Self::WebkitScrollbarTrack
+        )
     }
 
     /// Whether this pseudo-element is the ::marker pseudo.

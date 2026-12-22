@@ -1525,6 +1525,16 @@ impl<'a, Impl: 'a + SelectorImpl> SelectorIter<'a, Impl> {
         self.matches_for_stateless_pseudo_element_internal(first)
     }
 
+    pub(crate) fn matches_pseudo_element_states(
+        &mut self,
+        holds: &dyn Fn(&Impl::NonTSPseudoClass) -> bool,
+    ) -> bool {
+        self.all(|component| match *component {
+            Component::NonTSPseudoClass(ref state) => holds(state),
+            ref other => other.matches_for_stateless_pseudo_element(),
+        })
+    }
+
     #[inline(never)]
     fn matches_for_stateless_pseudo_element_internal(&mut self, first: &Component<Impl>) -> bool {
         if !first.matches_for_stateless_pseudo_element() {

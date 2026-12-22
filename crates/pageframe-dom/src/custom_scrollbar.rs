@@ -1,6 +1,8 @@
 use pageframe_traits::node_id::NodeId;
+use style::context::CascadeInputs;
 use style::properties::ComputedValues;
-use style::selector_parser::PseudoElement;
+use style::rule_tree::StrongRuleNode;
+use style::selector_parser::{NonTSPseudoClass, PseudoElement};
 use style::servo_arc::Arc as ServoArc;
 use style::shared_lock::StylesheetGuards;
 use style::stylist::RuleInclusion;
@@ -21,11 +23,31 @@ pub struct CustomScrollbar {
     pub bar: ServoArc<ComputedValues>,
     pub track: Option<ServoArc<ComputedValues>>,
     pub thumb: Option<ServoArc<ComputedValues>>,
+    hovered_thumb: Option<ServoArc<ComputedValues>>,
+    pressed_thumb: Option<ServoArc<ComputedValues>>,
     pub corner: Option<ServoArc<ComputedValues>>,
     pub(crate) sizes: BarSizes,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThumbState {
+    Idle,
+    Hovered,
+    Pressed,
+}
+
 impl CustomScrollbar {
+    #[must_use]
+    pub fn thumb_style(&self, state: ThumbState) -> Option<&ServoArc<ComputedValues>> {
+        let hovered = self.hovered_thumb.as_ref();
+        match state {
+            ThumbState::Idle => None,
+            ThumbState::Hovered => hovered,
+            ThumbState::Pressed => self.pressed_thumb.as_ref().or(hovered),
+        }
+        .or(self.thumb.as_ref())
+    }
+
     pub(crate) fn thickness(&self, axis: AbsoluteAxis) -> f64 {
         f64::from(match axis {
             AbsoluteAxis::Vertical => self.sizes.width(),
@@ -54,6 +76,8 @@ impl CustomScrollbar {
         ServoArc::ptr_eq(&self.bar, &other.bar)
             && same(&self.track, &other.track)
             && same(&self.thumb, &other.thumb)
+            && same(&self.hovered_thumb, &other.hovered_thumb)
+            && same(&self.pressed_thumb, &other.pressed_thumb)
             && same(&self.corner, &other.corner)
     }
 }
@@ -124,7 +148,33 @@ impl BaseDocument {
             let side = |size: &Size| length_px(size).unwrap_or(DEFAULT_THICKNESS);
             BarSizes::new(side(&position.width), side(&position.height))
         };
+        let thumb_rules = |states: &[NonTSPseudoClass]| {
+            self.matched_pseudo_inputs(
+                node,
+                PseudoElement::WebkitScrollbarThumb,
+                &styles,
+                states,
+                &guards,
+            )
+        };
+        let idle = thumb_rules(&[]);
+        let hovered = thumb_rules(&[NonTSPseudoClass::Hover]);
+        let pressed = thumb_rules(&[NonTSPseudoClass::Hover, NonTSPseudoClass::Active]);
+        let restyled = |inputs: CascadeInputs, base: &Option<StrongRuleNode>| {
+            (inputs.rules != *base).then(|| {
+                self.stylist.compute_pseudo_element_style_with_inputs(
+                    inputs,
+                    &PseudoElement::WebkitScrollbarThumb,
+                    &guards,
+                    Some(&styles),
+                    Some(node),
+                )
+            })
+        };
+        let hovered_rules = hovered.rules.clone();
         Some(CustomScrollbar {
+            hovered_thumb: restyled(hovered, &idle.rules),
+            pressed_thumb: restyled(pressed, &hovered_rules),
             track: matched(PseudoElement::WebkitScrollbarTrack),
             thumb: matched(PseudoElement::WebkitScrollbarThumb),
             corner: matched(PseudoElement::WebkitScrollbarCorner),

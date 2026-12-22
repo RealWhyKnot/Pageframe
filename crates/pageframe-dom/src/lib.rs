@@ -112,7 +112,7 @@ mod web_animations;
 pub use clip_path::ResolvedClipPath;
 pub use constructed_sheets::{ConstructedSheetId, ConstructedSheetOptions, StylesheetKey};
 pub use cssom::{CssRuleInfo, CssomError};
-pub use custom_scrollbar::CustomScrollbar;
+pub use custom_scrollbar::{CustomScrollbar, ThumbState};
 pub use form_validation::{PatternCheck, ValidityFlags};
 pub use inline_style::InlineStyle;
 pub use popover::{FocusReturn, PopoverAction, PopoverMode};

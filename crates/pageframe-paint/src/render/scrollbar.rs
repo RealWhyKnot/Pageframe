@@ -7,7 +7,7 @@ use num_traits::ToPrimitive as _;
 use pageframe_dom::node::{
     ClassicScrollbar, ScrollbarArrow, ScrollbarColor, ScrollbarPart, ScrollbarRef,
 };
-use pageframe_dom::{CopyStyleGetters as _, CustomScrollbar};
+use pageframe_dom::{CopyStyleGetters as _, CustomScrollbar, ThumbState};
 use pageframe_render::PaintScene;
 use peniko::Fill;
 use style::properties::ComputedValues;
@@ -70,7 +70,19 @@ impl ElementCx<'_, '_> {
             if let Some(track) = &custom.track {
                 self.draw_bar_part(scene, track, bar.bar);
             }
-            if let Some((style, thumb)) = custom.thumb.as_ref().zip(bar.thumb) {
+            let this = Some(ScrollbarRef {
+                node_id: self.node.id,
+                axis: bar.axis,
+                part: ScrollbarPart::Thumb,
+            });
+            let state = if self.context.scrollbar_drag_target == this {
+                ThumbState::Pressed
+            } else if self.context.hovered_scrollbar == this {
+                ThumbState::Hovered
+            } else {
+                ThumbState::Idle
+            };
+            if let Some((style, thumb)) = custom.thumb_style(state).zip(bar.thumb) {
                 self.draw_bar_part(scene, style, thumb);
             }
         }
