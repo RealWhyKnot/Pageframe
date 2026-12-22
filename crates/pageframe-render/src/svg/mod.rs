@@ -1,7 +1,10 @@
 // Copyright 2023 the Vello Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+mod clip;
 mod error;
+mod mask;
+mod pattern;
 mod render;
 mod util;
 
@@ -45,13 +48,7 @@ pub fn render_svg_tree_with<Scene: PaintScene, Handler: FnMut(&mut Scene, &usvg:
     transform: Affine,
     error_handler: &mut Handler,
 ) {
-    render::render_group(
-        scene,
-        svg.root(),
-        Affine::IDENTITY,
-        transform,
-        error_handler,
-    );
+    render::render_nodes(scene, svg.root(), transform, error_handler);
 }
 
 #[cfg(test)]
@@ -75,7 +72,7 @@ mod tests {
             .commands
             .iter()
             .find_map(|command| match command {
-                RenderCommand::PushLayer(layer) => Some(layer.fill),
+                RenderCommand::PushClipLayer(clip) => Some(clip.fill),
                 _ => None,
             })
             .expect("SVG should produce a clipping layer")

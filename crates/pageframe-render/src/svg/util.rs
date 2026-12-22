@@ -40,6 +40,22 @@ pub(super) fn to_stroke(stroke: &usvg::Stroke) -> Stroke {
     conv_stroke
 }
 
+pub(super) const fn to_fill(rule: usvg::FillRule) -> Fill {
+    match rule {
+        usvg::FillRule::NonZero => Fill::NonZero,
+        usvg::FillRule::EvenOdd => Fill::EvenOdd,
+    }
+}
+
+pub(super) fn stroked_outline(outline: &BezPath, style: &Stroke) -> BezPath {
+    kurbo::stroke(
+        outline.elements().iter().copied(),
+        style,
+        &kurbo::StrokeOpts::default(),
+        0.05,
+    )
+}
+
 pub(super) fn to_blend(blend_mode: usvg::BlendMode) -> BlendMode {
     let mix = match blend_mode {
         usvg::BlendMode::Normal => Mix::Normal,

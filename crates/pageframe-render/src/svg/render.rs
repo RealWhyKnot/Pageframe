@@ -1,235 +1,213 @@
 // Copyright 2024 the Vello Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-use super::util;
+use super::{clip, mask, pattern, util};
 use crate::PaintScene;
-use kurbo::{Affine, BezPath};
+use kurbo::{Affine, BezPath, Rect};
 use peniko::{BlendMode, Fill};
 use usvg::{Node, Path};
 
-pub(super) fn render_group<Scene: PaintScene, Handler: FnMut(&mut Scene, &usvg::Node)>(
+const ISOLATED_OPAQUE: f32 = 1.0 - f32::EPSILON;
+
+pub(super) fn render_nodes<Scene: PaintScene, Handler: FnMut(&mut Scene, &Node)>(
     scene: &mut Scene,
     group: &usvg::Group,
     transform: Affine,
-    global_transform: Affine,
     error_handler: &mut Handler,
 ) {
     for node in group.children() {
-        let node_transform = transform * util::to_affine(&node.abs_transform());
         match node {
-            usvg::Node::Group(child_group) => {
-                render_usvg_group(
-                    scene,
-                    child_group,
-                    node_transform,
-                    global_transform,
-                    error_handler,
-                );
+            Node::Group(child_group) => {
+                render_group(scene, child_group, transform, error_handler);
             }
-            usvg::Node::Path(path) => {
-                if !path.is_visible() {
-                    continue;
-                }
-                let local_path = util::to_bez_path(path);
-                let final_transform = global_transform * node_transform;
-                match path.paint_order() {
-                    usvg::PaintOrder::FillAndStroke => {
-                        fill(
-                            scene,
-                            error_handler,
-                            path,
-                            final_transform,
-                            &local_path,
-                            node,
-                        );
-                        stroke(
-                            scene,
-                            error_handler,
-                            path,
-                            final_transform,
-                            &local_path,
-                            node,
-                        );
-                    }
-                    usvg::PaintOrder::StrokeAndFill => {
-                        stroke(
-                            scene,
-                            error_handler,
-                            path,
-                            final_transform,
-                            &local_path,
-                            node,
-                        );
-                        fill(
-                            scene,
-                            error_handler,
-                            path,
-                            final_transform,
-                            &local_path,
-                            node,
-                        );
-                    }
+            Node::Path(path) => {
+                if path.is_visible() {
+                    render_path(scene, path, transform, node, error_handler);
                 }
             }
-            usvg::Node::Image(img) => {
-                if !img.is_visible() {
-                    continue;
-                }
-                match img.kind() {
-                    usvg::ImageKind::JPEG(_)
-                    | usvg::ImageKind::PNG(_)
-                    | usvg::ImageKind::GIF(_)
-                    | usvg::ImageKind::WEBP(_) => {
-                        let Ok(decoded_image) = util::decode_raw_raster_image(img.kind()) else {
-                            error_handler(scene, node);
-                            continue;
-                        };
-                        let image = util::into_image(decoded_image, img.rendering_mode());
-                        let image_ts = global_transform * util::to_affine(&img.abs_transform());
-                        scene.draw_image(image.as_ref(), image_ts);
-                    }
-                    usvg::ImageKind::SVG(svg) => {
-                        render_group(
-                            scene,
-                            svg.root(),
-                            node_transform,
-                            global_transform,
-                            error_handler,
-                        );
-                    }
+            Node::Image(image) => {
+                if image.is_visible() {
+                    render_image(scene, image, transform, node, error_handler);
                 }
             }
-            usvg::Node::Text(text) => {
-                render_group(
-                    scene,
-                    text.flattened(),
-                    Affine::IDENTITY,
-                    global_transform,
-                    error_handler,
-                );
+            Node::Text(text) => {
+                render_nodes(scene, text.flattened(), transform, error_handler);
             }
         }
     }
 }
 
-fn render_usvg_group<Scene: PaintScene, Handler: FnMut(&mut Scene, &usvg::Node)>(
+fn render_image<Scene: PaintScene, Handler: FnMut(&mut Scene, &Node)>(
     scene: &mut Scene,
-    group: &usvg::Group,
+    image: &usvg::Image,
     transform: Affine,
-    global_transform: Affine,
+    node: &Node,
     error_handler: &mut Handler,
 ) {
+    if let usvg::ImageKind::SVG(svg) = image.kind() {
+        render_nodes(scene, svg.root(), transform, error_handler);
+    } else if let Ok(decoded_image) = util::decode_raw_raster_image(image.kind()) {
+        let brush = util::into_image(decoded_image, image.rendering_mode());
+        scene.draw_image(brush.as_ref(), transform);
+    } else {
+        error_handler(scene, node);
+    }
+}
+
+fn render_group<Scene: PaintScene, Handler: FnMut(&mut Scene, &Node)>(
+    scene: &mut Scene,
+    group: &usvg::Group,
+    parent_transform: Affine,
+    error_handler: &mut Handler,
+) {
+    let transform = parent_transform * util::to_affine(&group.transform());
     let alpha = group.opacity().get();
-    let is_fully_opaque = alpha >= 1.0;
     let blend = util::to_blend(group.blend_mode());
-    let clip_path = group
-        .clip_path()
-        .and_then(|path| path.root().children().first());
-
-    let did_push_layer = match clip_path {
-        Some(usvg::Node::Path(clip_path)) => {
-            let local_path = util::to_bez_path(clip_path);
-            scene.push_layer(
-                match clip_path.fill().map(usvg::Fill::rule) {
-                    Some(usvg::FillRule::EvenOdd) => Fill::EvenOdd,
-                    _ => Fill::NonZero,
-                },
-                blend,
-                alpha,
-                global_transform * transform,
-                &local_path,
-                None,
-                None,
-            );
-            true
-        }
-        _ if blend != BlendMode::default() || !is_fully_opaque => {
-            let Some(bounding_box) = group.layer_bounding_box() else {
-                return;
-            };
-            let rect = kurbo::Rect::from_origin_size(
-                (f64::from(bounding_box.x()), f64::from(bounding_box.y())),
-                (
-                    f64::from(bounding_box.width()),
-                    f64::from(bounding_box.height()),
-                ),
-            );
-            let rect = (global_transform * transform)
-                .transform_rect_bbox(rect)
-                .inflate(2.0, 2.0);
-            scene.push_layer(
-                Fill::NonZero,
-                blend,
-                alpha,
-                Affine::IDENTITY,
-                &rect,
-                None,
-                None,
-            );
-            true
-        }
-        _ => false,
+    let outlines = group.clip_path().map(clip::outlines);
+    let shape_clips = match &outlines {
+        Some(Some(outlines)) => outlines.as_slice(),
+        _ => &[],
     };
+    let drawn_clip = group.clip_path().filter(|_| matches!(outlines, Some(None)));
+    let composites = drawn_clip.is_some() || group.mask().is_some();
+    let layered = composites || blend != BlendMode::default() || alpha < 1.0;
 
-    render_group(
-        scene,
-        group,
+    if !layered {
+        for outline in shape_clips {
+            scene.push_clip_layer(outline.fill, transform * outline.transform, &outline.path);
+        }
+        render_nodes(scene, group, transform, error_handler);
+        for _ in shape_clips {
+            scene.pop_layer();
+        }
+        return;
+    }
+
+    let Some(bounds) = layer_bounds(group, transform) else {
+        return;
+    };
+    for outline in shape_clips {
+        scene.push_clip_layer(outline.fill, transform * outline.transform, &outline.path);
+    }
+    let alpha = if composites {
+        alpha.min(ISOLATED_OPAQUE)
+    } else {
+        alpha
+    };
+    scene.push_layer(
+        Fill::NonZero,
+        blend,
+        alpha,
         Affine::IDENTITY,
-        global_transform,
-        error_handler,
+        &bounds,
+        None,
+        None,
     );
-
-    if did_push_layer {
+    render_nodes(scene, group, transform, error_handler);
+    if let Some(clip_path) = drawn_clip {
+        clip::keep_inside(scene, clip_path, transform, bounds, error_handler);
+    }
+    if let Some(mask) = group.mask() {
+        mask::keep_masked(scene, mask, transform, bounds, error_handler);
+    }
+    scene.pop_layer();
+    for _ in shape_clips {
         scene.pop_layer();
     }
 }
 
-fn fill<Scene: PaintScene, Handler: FnMut(&mut Scene, &usvg::Node)>(
+fn layer_bounds(group: &usvg::Group, transform: Affine) -> Option<Rect> {
+    let bounding_box = group.layer_bounding_box()?;
+    let rect = Rect::new(
+        f64::from(bounding_box.left()),
+        f64::from(bounding_box.top()),
+        f64::from(bounding_box.right()),
+        f64::from(bounding_box.bottom()),
+    );
+    Some(transform.transform_rect_bbox(rect).inflate(2.0, 2.0))
+}
+
+fn render_path<Scene: PaintScene, Handler: FnMut(&mut Scene, &Node)>(
     scene: &mut Scene,
-    error_handler: &mut Handler,
     path: &Path,
     transform: Affine,
-    local_path: &BezPath,
     node: &Node,
+    error_handler: &mut Handler,
 ) {
-    if let Some(fill) = path.fill() {
-        if let Some((paint, brush_transform)) = util::to_brush(fill.paint(), fill.opacity()) {
-            scene.fill(
-                match fill.rule() {
-                    usvg::FillRule::NonZero => Fill::NonZero,
-                    usvg::FillRule::EvenOdd => Fill::EvenOdd,
-                },
-                transform,
-                paint.as_ref(),
-                Some(brush_transform),
-                local_path,
-            );
-        } else {
-            error_handler(scene, node);
-        }
+    let outline = util::to_bez_path(path);
+    let strokes_first = path.paint_order() == usvg::PaintOrder::StrokeAndFill;
+    if strokes_first {
+        stroke(scene, path, transform, &outline, node, error_handler);
+    }
+    fill(scene, path, transform, &outline, node, error_handler);
+    if !strokes_first {
+        stroke(scene, path, transform, &outline, node, error_handler);
     }
 }
 
-fn stroke<Scene: PaintScene, Handler: FnMut(&mut Scene, &usvg::Node)>(
+fn fill<Scene: PaintScene, Handler: FnMut(&mut Scene, &Node)>(
     scene: &mut Scene,
-    error_handler: &mut Handler,
     path: &Path,
     transform: Affine,
-    local_path: &BezPath,
+    outline: &BezPath,
     node: &Node,
+    error_handler: &mut Handler,
 ) {
-    if let Some(stroke) = path.stroke() {
-        if let Some((paint, brush_transform)) = util::to_brush(stroke.paint(), stroke.opacity()) {
-            let conv_stroke = util::to_stroke(stroke);
-            scene.stroke(
-                &conv_stroke,
-                transform,
-                paint.as_ref(),
-                Some(brush_transform),
-                local_path,
-            );
-        } else {
+    let Some(fill) = path.fill() else {
+        return;
+    };
+    let rule = util::to_fill(fill.rule());
+    if let usvg::Paint::Pattern(tile) = fill.paint() {
+        let area = pattern::Area {
+            shape: outline,
+            rule,
+            transform,
+            opacity: fill.opacity().get(),
+        };
+        if !pattern::paint(scene, tile, &area, error_handler) {
             error_handler(scene, node);
         }
+    } else if let Some((paint, brush_transform)) = util::to_brush(fill.paint(), fill.opacity()) {
+        scene.fill(
+            rule,
+            transform,
+            paint.as_ref(),
+            Some(brush_transform),
+            outline,
+        );
+    }
+}
+
+fn stroke<Scene: PaintScene, Handler: FnMut(&mut Scene, &Node)>(
+    scene: &mut Scene,
+    path: &Path,
+    transform: Affine,
+    outline: &BezPath,
+    node: &Node,
+    error_handler: &mut Handler,
+) {
+    let Some(stroke) = path.stroke() else {
+        return;
+    };
+    let style = util::to_stroke(stroke);
+    if let usvg::Paint::Pattern(tile) = stroke.paint() {
+        let area = pattern::Area {
+            shape: &util::stroked_outline(outline, &style),
+            rule: Fill::NonZero,
+            transform,
+            opacity: stroke.opacity().get(),
+        };
+        if !pattern::paint(scene, tile, &area, error_handler) {
+            error_handler(scene, node);
+        }
+    } else if let Some((paint, brush_transform)) = util::to_brush(stroke.paint(), stroke.opacity())
+    {
+        scene.stroke(
+            &style,
+            transform,
+            paint.as_ref(),
+            Some(brush_transform),
+            outline,
+        );
     }
 }
