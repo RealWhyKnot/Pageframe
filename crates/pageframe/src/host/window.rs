@@ -5,7 +5,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use pageframe_dom::Document;
-use pageframe_paint::paint_scene;
+use pageframe_paint::{paint_canvas, paint_scene};
 #[cfg(not(feature = "gpu"))]
 use pageframe_render::VelloCpuWindowRenderer as Renderer;
 #[cfg(feature = "gpu")]
@@ -206,12 +206,15 @@ impl<Window: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static> Pagefra
             #[cfg(feature = "gpu")]
             {
                 status = self.renderer.render_frame(|scene| {
+                    paint_canvas(scene, &inner, width, height);
                     paint_scene(scene, &mut inner, scale, width, height, 0, 0);
                 });
             }
             #[cfg(not(feature = "gpu"))]
-            self.renderer
-                .render(|scene| paint_scene(scene, &mut inner, scale, width, height, 0, 0));
+            self.renderer.render(|scene| {
+                paint_canvas(scene, &inner, width, height);
+                paint_scene(scene, &mut inner, scale, width, height, 0, 0);
+            });
             inner.is_animating()
         };
         #[cfg(feature = "gpu")]

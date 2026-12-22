@@ -3,11 +3,12 @@ use super::pixels::device_space;
 use crate::color::{Color, ToColorColor as _, contrast_ratio};
 use kurbo::{Affine, BezPath, Cap, Join, Rect, Stroke};
 use pageframe_dom::CopyStyleGetters as _;
-use pageframe_dom::{GaugeRegion, local_name};
+use pageframe_dom::{BaseDocument, GaugeRegion, local_name};
 use pageframe_render::PaintScene;
 use pageframe_traits::shell::ColorScheme;
 use peniko::Fill;
 use style::dom::TElement as _;
+use style::properties::ComputedValues;
 use style::values::computed::Appearance;
 use style::values::generics::color::ColorOrAuto;
 use style::values::specified::color::ColorSchemeFlags;
@@ -19,6 +20,7 @@ const BORDER: Color = Color::from_rgba8(0x76, 0x76, 0x76, 0xff);
 const DISABLED_ACCENT: Color = Color::from_rgba8(0xd1, 0xd1, 0xd1, 0xff);
 const DISABLED_BACKGROUND: Color = Color::from_rgba8(0xf8, 0xf8, 0xf8, 0xff);
 const DISABLED_CHECKMARK: Color = Color::from_rgba8(0xed, 0xed, 0xed, 0xff);
+const DARK_CANVAS: Color = Color::from_rgba8(0x12, 0x12, 0x12, 0xff);
 const DARK_FOREGROUND: Color = Color::from_rgba8(0x3b, 0x3b, 0x3b, 0xff);
 const DARK_ACCENT: Color = Color::from_rgba8(0x99, 0xc8, 0xff, 0xff);
 const DARK_BORDER: Color = Color::from_rgba8(0x85, 0x85, 0x85, 0xff);
@@ -59,6 +61,19 @@ struct ControlColors {
     background: Color,
     checked_foreground: Color,
     checked_background: Color,
+}
+
+fn uses_dark_scheme(dom: &BaseDocument, style: &ComputedValues) -> bool {
+    let schemes = style.get_inherited_ui().color_scheme_bits();
+    schemes.contains(ColorSchemeFlags::DARK)
+        && (!schemes.contains(ColorSchemeFlags::LIGHT)
+            || dom.viewport().color_scheme == ColorScheme::Dark)
+}
+
+pub(crate) fn dark_canvas(dom: &BaseDocument) -> Option<Color> {
+    let root = dom.try_root_element()?;
+    let style = root.primary_styles()?;
+    uses_dark_scheme(dom, &style).then_some(DARK_CANVAS)
 }
 
 impl ElementCx<'_, '_> {
@@ -376,11 +391,9 @@ impl ElementCx<'_, '_> {
     }
 
     pub(super) fn dark_controls(&self) -> bool {
-        let schemes = self.style.get_inherited_ui().color_scheme_bits();
-        schemes.contains(ColorSchemeFlags::DARK)
-            && (!schemes.contains(ColorSchemeFlags::LIGHT)
-                || self.context.dom.viewport().color_scheme == ColorScheme::Dark)
+        uses_dark_scheme(self.context.dom, &self.style)
     }
+
     fn control_colors(&self) -> ControlColors {
         let dark = self.dark_controls();
         if self.node.is_disabled() {

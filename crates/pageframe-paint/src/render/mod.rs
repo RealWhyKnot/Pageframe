@@ -12,6 +12,7 @@ mod date_field;
 mod effect_body;
 mod element;
 mod form_controls;
+pub(crate) use form_controls::dark_canvas;
 mod highlight;
 mod inline_groups;
 mod inline_layout;

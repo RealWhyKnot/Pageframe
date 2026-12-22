@@ -6,7 +6,7 @@ use crate::convert_events::{
 };
 use crate::event::{PageframeShellEvent, PageframeShellProxy, create_waker};
 use pageframe_dom::Document;
-use pageframe_paint::paint_scene;
+use pageframe_paint::{paint_canvas, paint_scene};
 use pageframe_render::WindowRenderer;
 #[cfg(feature = "vello")]
 use pageframe_render::{FrameStatus, VelloWindowRenderer};
@@ -493,6 +493,7 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
             let renderer_any: &mut dyn Any = renderer;
             if let Some(vello) = renderer_any.downcast_mut::<VelloWindowRenderer>() {
                 return match vello.render_frame(|scene| {
+                    paint_canvas(scene, doc, width, height);
                     paint_scene(scene, doc, scale, width, height, insets.left, insets.top);
                 }) {
                     FrameStatus::Presented => FrameOutcome::Presented,
@@ -504,6 +505,7 @@ impl<Rend: WindowRenderer + 'static> View<Rend> {
         }
         let mut outcome = FrameOutcome::Retry(FRAME_RETRY);
         renderer.render(|scene| {
+            paint_canvas(scene, doc, width, height);
             paint_scene(scene, doc, scale, width, height, insets.left, insets.top);
             outcome = FrameOutcome::Presented;
         });

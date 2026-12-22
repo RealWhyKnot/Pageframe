@@ -18,8 +18,10 @@ use pageframe_traits::deep_stack::with_deep_stack;
 
 use std::collections::HashMap;
 
+use kurbo::{Affine, Rect};
 use pageframe_dom::{BaseDocument, NodeId, util::Color};
 use pageframe_render::{PaintScene, Scene};
+use peniko::Fill;
 use render::PageframeDomPainter;
 
 const FONT_EMBOLDEN_ENABLED: bool = cfg!(any(
@@ -33,6 +35,13 @@ const SELECTION_COLOR: Color = Color::from_rgb8(180, 213, 255);
 
 /// Pre-computed `Scene`s for each `CustomWidget`, keyed by `(document id, node id)`
 type CustomWidgetSceneMap = HashMap<(usize, NodeId), Scene>;
+
+pub fn paint_canvas(scene: &mut impl PaintScene, doc: &BaseDocument, width: u32, height: u32) {
+    if let Some(canvas) = render::dark_canvas(doc) {
+        let window = Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
+        scene.fill(Fill::NonZero, Affine::IDENTITY, canvas, None, &window);
+    }
+}
 
 pub fn paint_scene(
     scene: &mut impl PaintScene,
