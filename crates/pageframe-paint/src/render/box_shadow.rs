@@ -118,14 +118,14 @@ impl ElementCx<'_, '_> {
 
         let padding_box = self.frame.padding_box_path();
 
-        for shadow in box_shadow.iter().filter(|shadow| shadow.inset) {
+        for shadow in box_shadow.iter().filter(|shadow| shadow.inset).rev() {
             let shadow_color = shadow
                 .base
                 .color
                 .resolve_to_absolute(&current_color)
                 .as_srgb_color();
             if shadow_color == Color::TRANSPARENT {
-                return;
+                continue;
             }
 
             let offset = Vec2 {
