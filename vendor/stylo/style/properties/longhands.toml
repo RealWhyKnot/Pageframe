@@ -2524,17 +2524,17 @@ affects = "paint"
 type = "Color"
 initial = "computed_value::T::currentcolor()"
 struct = "inherited_text"
-engine = "gecko"
 ignored_when_colors_disabled = true
 spec = "https://compat.spec.whatwg.org/#the-webkit-text-stroke-color"
+servo_restyle_damage = "repaint"
 affects = "paint"
 
 [-webkit-text-stroke-width]
 type = "LineWidth"
 initial = "app_units::Au(0)"
 struct = "inherited_text"
-engine = "gecko"
 spec = "https://compat.spec.whatwg.org/#the-webkit-text-stroke-width"
+servo_restyle_damage = "repaint"
 animation_type = "discrete"
 affects = "overflow"
 

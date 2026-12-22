@@ -397,7 +397,39 @@ fn paint_run_ink(
                 glyphs,
             ),
         }
+        if symbol.is_none()
+            && let Some(stroke) = context.stack.last().and_then(|entry| entry.stroke)
+        {
+            let color = state.options.brush_override.unwrap_or(stroke.color);
+            let width = stroke.width * state.options.scale;
+            stroke_glyphs(scene, &face, (transform, color, width), glyphs());
+        }
     }
+}
+
+fn stroke_glyphs(
+    scene: &mut impl PaintScene,
+    face: &RunFace<'_>,
+    (transform, color, width): (Affine, Color, f64),
+    glyphs: impl Iterator<Item = pageframe_render::Glyph> + Clone,
+) {
+    let style = kurbo::Stroke::new(width)
+        .with_caps(kurbo::Cap::Butt)
+        .with_join(kurbo::Join::Miter)
+        .with_miter_limit(4.0);
+    scene.draw_glyphs(
+        face.font,
+        face.font_size,
+        false,
+        face.coords,
+        face.embolden,
+        &style,
+        &pageframe_render::Paint::from(color),
+        1.0,
+        transform,
+        face.glyph_xform,
+        glyphs,
+    );
 }
 
 fn paint_run_shadows<I: Iterator<Item = pageframe_render::Glyph> + Clone>(

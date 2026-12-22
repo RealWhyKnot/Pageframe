@@ -94,8 +94,15 @@ struct DecorationStackEntry {
     decoration: Option<ResolvedDecoration>,
     /// This node's (inherited) `text-shadow` list, in CSS pixels.
     shadows: Vec<ResolvedTextShadow>,
+    stroke: Option<ResolvedTextStroke>,
     shift: Vec2,
     group: Option<NodeId>,
+}
+
+#[derive(Clone, Copy)]
+struct ResolvedTextStroke {
+    color: Color,
+    width: f64,
 }
 
 struct ResolvedTextShadow {
@@ -112,6 +119,7 @@ fn resolve_decoration_entry(doc: &BaseDocument, node_id: NodeId) -> DecorationSt
             fill_color: Color::BLACK,
             decoration: None,
             shadows: Vec::new(),
+            stroke: None,
             shift: Vec2::ZERO,
             group: None,
         };
@@ -177,12 +185,22 @@ fn resolve_decoration_entry(doc: &BaseDocument, node_id: NodeId) -> DecorationSt
         })
         .collect();
 
+    let stroke_width = itext._webkit_text_stroke_width.to_f64_px();
+    let stroke = (stroke_width > 0.0).then(|| ResolvedTextStroke {
+        color: itext
+            ._webkit_text_stroke_color
+            .resolve_to_absolute(&itext.color)
+            .as_srgb_color(),
+        width: stroke_width,
+    });
+
     let is_inline = styles.get_box().display == Display::Inline;
     DecorationStackEntry {
         node_id,
         fill_color,
         decoration,
         shadows,
+        stroke,
         shift: match doc.get_node(node_id) {
             Some(node) if is_inline => relative_shift(node),
             _ => Vec2::ZERO,
