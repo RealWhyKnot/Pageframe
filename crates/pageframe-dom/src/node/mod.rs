@@ -28,6 +28,7 @@ mod text;
 
 pub(crate) use attributes::is_inline_handler_attr;
 pub use attributes::{Attribute, Attributes};
+pub(crate) use classic_scrollbar::page_step;
 pub use classic_scrollbar::{
     ClassicScrollbar, SCROLLBAR_ARROW_STEP, SCROLLBAR_PAGE_RATIO, ScrollbarArrow, ScrollbarPart,
 };

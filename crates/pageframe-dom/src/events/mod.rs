@@ -4,6 +4,7 @@ mod driver;
 mod files;
 mod focus;
 mod ime;
+mod key_scroll;
 mod keyboard;
 mod pointer;
 

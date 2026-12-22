@@ -7,15 +7,15 @@ use crate::util::ACTION_MOD;
 
 pub(super) struct CaretWatch {
     in_single_line: bool,
-    in_textarea: Option<CaretPlace>,
+    place: Option<CaretPlace>,
 }
 
 impl CaretWatch {
     pub(super) fn before(doc: &BaseDocument, data: &DomEventData) -> Self {
         Self {
             in_single_line: may_move_caret(data),
-            in_textarea: may_move_textarea_caret(data)
-                .then(|| doc.caret_of_focused_textarea())
+            place: takes_caret_along(data)
+                .then(|| doc.caret_of_focused_field())
                 .flatten(),
         }
     }
@@ -26,7 +26,7 @@ impl CaretWatch {
         {
             doc.follow_caret_of_single_line(focused);
         }
-        if let Some(before) = self.in_textarea {
+        if let Some(before) = self.place {
             doc.follow_moved_caret(before);
         }
     }
@@ -38,14 +38,12 @@ fn may_move_caret(data: &DomEventData) -> bool {
         | DomEventData::AppleStandardKeybinding(_)
         | DomEventData::Ime(_)
         | DomEventData::Click(_) => true,
-        DomEventData::PointerDown(event) | DomEventData::PointerMove(event) => {
-            !event.buttons.is_empty()
-        }
+        DomEventData::PointerDown(event) => !event.buttons.is_empty(),
         _ => false,
     }
 }
 
-fn may_move_textarea_caret(data: &DomEventData) -> bool {
+fn takes_caret_along(data: &DomEventData) -> bool {
     match data {
         DomEventData::KeyDown(event) => {
             !(event.modifiers.contains(ACTION_MOD)
@@ -53,7 +51,6 @@ fn may_move_textarea_caret(data: &DomEventData) -> bool {
         }
         DomEventData::AppleStandardKeybinding(command) => command.as_str() != "selectAll:",
         DomEventData::Ime(_) => true,
-        DomEventData::PointerMove(event) => !event.buttons.is_empty(),
         _ => false,
     }
 }

@@ -6,7 +6,7 @@ use pageframe_traits::node_id::NodeId;
 
 use crate::layout::damage::ONLY_RELAYOUT;
 use crate::node::{Node, SCROLLBAR_PAGE_RATIO, TextBrush, TextInputData};
-use crate::scrolling::{ScrollLogicalPosition, ScrollTarget};
+use crate::scrolling::{ScrollBehavior, ScrollLogicalPosition, ScrollTarget};
 use crate::{BaseDocument, Point};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +32,10 @@ pub(crate) struct CaretPlace {
 
 const SNAP_SLACK: f64 = 1.0 / 128.0;
 
+fn snap_down(offset: f64, scale: f64) -> f64 {
+    (offset * scale + SNAP_SLACK).floor() / scale
+}
+
 struct Reach {
     start: f64,
     size: f64,
@@ -41,12 +45,10 @@ struct Reach {
 
 impl Reach {
     fn offset(&self, reveal: CaretReveal) -> f64 {
-        let end = self.start + self.size;
-        let is_hidden = end <= self.current || self.start >= self.current + self.viewport;
         let position = match reveal {
-            CaretReveal::MiddleIfHidden if is_hidden => ScrollLogicalPosition::Center,
+            CaretReveal::MiddleIfHidden => ScrollLogicalPosition::CenterIfHidden,
             CaretReveal::Top => ScrollLogicalPosition::Start,
-            CaretReveal::Edge | CaretReveal::MiddleIfHidden => ScrollLogicalPosition::Nearest,
+            CaretReveal::Edge => ScrollLogicalPosition::Nearest,
         };
         BaseDocument::aligned_scroll_offset(
             self.current,
@@ -62,6 +64,10 @@ fn multiline_input(node: &Node) -> Option<&TextInputData> {
     node.element_data()?
         .text_input_data()
         .filter(|input| input.is_multiline)
+}
+
+fn text_input(node: &Node) -> Option<&TextInputData> {
+    node.element_data()?.text_input_data()
 }
 
 fn move_by_page(
@@ -126,9 +132,9 @@ impl BaseDocument {
         }
     }
 
-    pub(crate) fn caret_of_focused_textarea(&self) -> Option<CaretPlace> {
+    pub(crate) fn caret_of_focused_field(&self) -> Option<CaretPlace> {
         let node = self.nodes.get(self.focus_node_id?)?;
-        let editor = &multiline_input(node)?.editor;
+        let editor = &text_input(node)?.editor;
         let focus = editor.raw_selection().focus();
         Some(CaretPlace {
             node: node.id,
@@ -186,7 +192,7 @@ impl BaseDocument {
     }
 
     pub(crate) fn follow_moved_caret(&mut self, before: CaretPlace) {
-        if let Some(after) = self.caret_of_focused_textarea()
+        if let Some(after) = self.caret_of_focused_field()
             && after.node == before.node
             && after != before
         {
@@ -198,7 +204,8 @@ impl BaseDocument {
         if self
             .nodes
             .get(node_id)
-            .is_none_or(|node| multiline_input(node).is_none())
+            .and_then(text_input)
+            .is_none_or(|input| reveal == CaretReveal::MiddleIfHidden && !input.is_multiline)
         {
             return;
         }
@@ -220,6 +227,56 @@ impl BaseDocument {
     }
 
     fn scroll_to_caret(&mut self, node_id: NodeId, reveal: CaretReveal) {
+        self.scroll_field_to_caret(node_id, reveal);
+        self.follow_caret_of_single_line(node_id);
+        if reveal == CaretReveal::MiddleIfHidden {
+            return;
+        }
+        let Some(node) = self.nodes.get(node_id) else {
+            return;
+        };
+        let Some(input) = text_input(node) else {
+            return;
+        };
+        let Some(caret) = input.caret_box() else {
+            return;
+        };
+        let scale = self.viewport.scale_f64();
+        let offset = *node.scroll_offset();
+        let layout = node.final_layout();
+        let place = node.absolute_position(
+            offset.x.to_f32().unwrap_or(0.0),
+            offset.y.to_f32().unwrap_or(0.0),
+        );
+        let start = Point {
+            x: f64::from(place.x + layout.border.left + layout.padding.left),
+            y: f64::from(place.y + layout.border.top + layout.padding.top),
+        };
+        let inner = if input.is_multiline {
+            offset
+        } else {
+            Point {
+                x: f64::from(input.scroll_offset),
+                y: -node.text_input_v_centering_offset(scale),
+            }
+        };
+        self.scroll_area_into_view(
+            node_id,
+            Point {
+                x: snap_down(start.x + caret.x0 - inner.x, scale),
+                y: snap_down(start.y + caret.y0 - inner.y, scale),
+            },
+            Point {
+                x: caret.width(),
+                y: caret.height(),
+            },
+            ScrollBehavior::Auto,
+            ScrollLogicalPosition::Nearest,
+            ScrollLogicalPosition::Nearest,
+        );
+    }
+
+    fn scroll_field_to_caret(&mut self, node_id: NodeId, reveal: CaretReveal) {
         let Some(node) = self.nodes.get(node_id) else {
             return;
         };
@@ -247,7 +304,7 @@ impl BaseDocument {
             viewport: f64::from(node.client_height()),
         };
         let scale = self.viewport.scale_f64();
-        let snap = |offset: f64| (offset * scale + SNAP_SLACK).floor() / scale;
+        let snap = |offset: f64| snap_down(offset, scale);
         let target = ScrollTarget::Node(node_id);
         let (_, min, max) = self.scroll_state(target, true);
         let end = Point {

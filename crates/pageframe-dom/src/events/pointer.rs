@@ -21,9 +21,7 @@ use taffy::AbsoluteAxis;
 
 use crate::{
     BaseDocument,
-    node::{
-        SCROLLBAR_ARROW_STEP, SCROLLBAR_PAGE_RATIO, ScrollbarPart, ScrollbarRef, SpecialElementData,
-    },
+    node::{SCROLLBAR_ARROW_STEP, ScrollbarPart, ScrollbarRef, SpecialElementData, page_step},
     range_input::RangeDragState,
     scrolling::{
         FlingState, ScrollAmount, ScrollAnimationState, ScrollBehavior, ScrollOverflow,
@@ -476,8 +474,7 @@ fn press_scrollbar(doc: &mut BaseDocument, scrollbar: ScrollbarRef) {
     let Some(node) = doc.get_node(scrollbar.node_id) else {
         return;
     };
-    let viewport = node.scrolled_view_length(scrollbar.axis);
-    let page = (viewport * SCROLLBAR_PAGE_RATIO).max(1.0);
+    let page = page_step(node.scrolled_view_length(scrollbar.axis));
     let amount = match scrollbar.part {
         ScrollbarPart::Bar | ScrollbarPart::Thumb => return,
         ScrollbarPart::StartButton | ScrollbarPart::EndBackButton => -SCROLLBAR_ARROW_STEP,

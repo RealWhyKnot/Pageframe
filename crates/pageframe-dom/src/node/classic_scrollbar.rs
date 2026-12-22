@@ -19,6 +19,10 @@ const THIN_ARROW_HALF_WIDTH: f64 = 2.4;
 pub const SCROLLBAR_ARROW_STEP: f64 = 40.0;
 pub const SCROLLBAR_PAGE_RATIO: f64 = 0.875;
 
+pub(crate) fn page_step(view: f64) -> f64 {
+    (view * SCROLLBAR_PAGE_RATIO).trunc().max(1.0)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScrollbarPart {
     Bar,

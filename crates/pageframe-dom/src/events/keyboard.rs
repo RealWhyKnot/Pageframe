@@ -124,9 +124,9 @@ fn handle_control_key(
                     doc.date_edge(id, backwards);
                     doc.scroll_into_view(
                         id,
-                        ScrollBehavior::Instant,
-                        ScrollLogicalPosition::Nearest,
-                        ScrollLogicalPosition::Nearest,
+                        ScrollBehavior::Auto,
+                        ScrollLogicalPosition::CenterIfHidden,
+                        ScrollLogicalPosition::CenterIfHidden,
                     );
                 }
             },
@@ -191,7 +191,7 @@ pub(crate) fn handle_key_or_input_event<F: FnMut(DomEvent)>(
         }
 
         // Handle copy (Ctrl+C/Cmd+C) for text selection when no text input is focused
-        if try_copy_document_selection(doc, event) {
+        if try_copy_document_selection(doc, event) || doc.scroll_by_key(target, event) {
             return;
         }
     }

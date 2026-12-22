@@ -27,6 +27,7 @@ pub enum ScrollLogicalPosition {
     Center,
     End,
     Nearest,
+    CenterIfHidden,
 }
 
 /// What a scroll applies to.
@@ -285,7 +286,7 @@ impl BaseDocument {
 
     /// The scroller which unconsumed scroll is transferred to: the node's parent, or the
     /// viewport once the chain runs out of nodes.
-    fn next_scroller_in_chain(&self, target: ScrollTarget) -> Option<ScrollTarget> {
+    pub(crate) fn next_scroller_in_chain(&self, target: ScrollTarget) -> Option<ScrollTarget> {
         match target {
             ScrollTarget::Viewport => None,
             ScrollTarget::Node(node_id) => Some(
@@ -688,6 +689,21 @@ impl BaseDocument {
             ScrollLogicalPosition::Start => target_start,
             ScrollLogicalPosition::Center => target_start - (viewport_size - target_size) / 2.0,
             ScrollLogicalPosition::End => target_end - viewport_size,
+            ScrollLogicalPosition::CenterIfHidden => {
+                let is_hidden = target_end <= current || target_start >= current + viewport_size;
+                let position = if is_hidden {
+                    ScrollLogicalPosition::Center
+                } else {
+                    ScrollLogicalPosition::Nearest
+                };
+                Self::aligned_scroll_offset(
+                    current,
+                    viewport_size,
+                    target_start,
+                    target_size,
+                    position,
+                )
+            }
             ScrollLogicalPosition::Nearest => {
                 let viewport_end = current + viewport_size;
                 if (target_start >= current && target_end <= viewport_end)
@@ -728,17 +744,34 @@ impl BaseDocument {
             target.y += top;
             target_size.height = height;
         }
-        let Some(root_id) = self.try_root_element().map(|root| root.id) else {
-            return;
-        };
         let size = Point {
             x: f64::from(target_size.width),
             y: f64::from(target_size.height),
         };
-        let mut target = Point {
+        let target = Point {
             x: f64::from(target.x),
             y: f64::from(target.y),
         };
+        self.scroll_area_into_view(node_id, target, size, behavior, vertical, horizontal);
+    }
+
+    pub(crate) fn scroll_area_into_view(
+        &mut self,
+        inside: NodeId,
+        mut target: Point<f64>,
+        size: Point<f64>,
+        behavior: ScrollBehavior,
+        vertical: ScrollLogicalPosition,
+        horizontal: ScrollLogicalPosition,
+    ) {
+        let Some(root_id) = self.try_root_element().map(|root| root.id) else {
+            return;
+        };
+        let Some(node) = self.nodes.get(inside) else {
+            return;
+        };
+        let scale = self.viewport.scale_f64();
+        let snap = |offset: f64| (offset * scale).round() / scale;
         let mut moves = Vec::new();
         let mut ancestor = node.parent;
         while let Some(id) = ancestor.filter(|id| *id != root_id) {
@@ -772,8 +805,8 @@ impl BaseDocument {
             );
             let (_, min, max) = self.scroll_state(ScrollTarget::Node(id), true);
             let end = Point {
-                x: aligned_x.clamp(min.x, max.x),
-                y: aligned_y.clamp(min.y, max.y),
+                x: snap(aligned_x).clamp(min.x, max.x),
+                y: snap(aligned_y).clamp(min.y, max.y),
             };
             target.x -= end.x - current.x;
             target.y -= end.y - current.y;
@@ -782,20 +815,20 @@ impl BaseDocument {
             }
         }
         let (viewport_width, viewport_height) = self.visible_viewport();
-        let target_x = Self::aligned_scroll_offset(
+        let target_x = snap(Self::aligned_scroll_offset(
             self.viewport_scroll().x,
             viewport_width,
             target.x,
             size.x,
             horizontal,
-        );
-        let target_y = Self::aligned_scroll_offset(
+        ));
+        let target_y = snap(Self::aligned_scroll_offset(
             self.viewport_scroll().y,
             viewport_height,
             target.y,
             size.y,
             vertical,
-        );
+        ));
         let (current, min, max) = self.scroll_state(ScrollTarget::Viewport, true);
         let viewport_moves = (target_x.clamp(min.x, max.x) - current.x).abs() >= f64::EPSILON
             || (target_y.clamp(min.y, max.y) - current.y).abs() >= f64::EPSILON;
