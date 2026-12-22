@@ -530,13 +530,13 @@ impl LayoutPassState<'_> {
         if *tag == *"textarea" {
             let form_control = self.form_control_metrics(dom_id);
             let (font_size, line_height) = resolved_font_metrics(&self.nodes[dom_id]);
-            return self.layout_textarea(
+            return keeps_overflow_inside(self.layout_textarea(
                 node_id,
                 inputs,
                 form_control.as_ref(),
                 font_size,
                 line_height,
-            );
+            ));
         }
         if matches!(tag.as_ref(), "progress" | "meter") {
             let mut output = compute_leaf_layout(
@@ -567,9 +567,9 @@ impl LayoutPassState<'_> {
                     .and_then(|el| el.text_input_data())
                     .is_some()
                 {
-                    return self.layout_editor(node_id, inputs, output);
+                    return keeps_overflow_inside(self.layout_editor(node_id, inputs, output));
                 }
-                return output;
+                return keeps_overflow_inside(output);
             }
         }
         if is_replaced_element(&tag) {
@@ -902,6 +902,13 @@ impl LayoutPassState<'_> {
                 taffy::LayoutOutput::HIDDEN
             }
         }
+    }
+}
+
+fn keeps_overflow_inside(output: taffy::LayoutOutput) -> taffy::LayoutOutput {
+    taffy::LayoutOutput {
+        scrollable_overflow_rect: taffy::ScrollableOverflow::ZERO,
+        ..output
     }
 }
 
