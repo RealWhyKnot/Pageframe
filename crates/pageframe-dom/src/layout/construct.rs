@@ -81,6 +81,13 @@ pub(crate) struct LayoutChildren {
     pub(crate) anonymous_blocks: ThinVec<NodeId>,
 }
 
+fn block_is_only_whitespace(doc: &BaseDocument, node_id: NodeId) -> bool {
+    doc.nodes[node_id]
+        .children
+        .iter()
+        .all(|&child_id| doc.nodes[child_id].is_collapsible_whitespace_node())
+}
+
 impl LayoutChildren {
     /// Append a single layout child.
     fn push(&mut self, child_id: NodeId, doc: &mut BaseDocument) {
@@ -96,18 +103,12 @@ impl LayoutChildren {
         self.children.extend_from_slice(slice);
     }
 
+    fn has_open_line(&self, doc: &BaseDocument) -> bool {
+        self.anonymous_block_id
+            .is_some_and(|block_id| !block_is_only_whitespace(doc, block_id))
+    }
+
     fn maybe_push_anon_block(&mut self, doc: &mut BaseDocument) {
-        fn block_is_only_whitespace(doc: &BaseDocument, node_id: NodeId) -> bool {
-            for child_id in doc.nodes[node_id].children.iter().copied() {
-                let child = &doc.nodes[child_id];
-                if !child.is_collapsible_whitespace_node() {
-                    return false;
-                }
-            }
-
-            true
-        }
-
         // If anonymous block node only contains whitespace then delete it
         if let Some(anon_id) = self.anonymous_block_id
             && block_is_only_whitespace(doc, anon_id)
@@ -247,6 +248,16 @@ struct WrapContext {
     /// The container whose style anonymous blocks inherit from.
     container_node_id: NodeId,
     needs_wrap: fn(NodeKind, DisplayOutside) -> bool,
+    keeps_floats_in_line: bool,
+}
+
+fn stays_in_line(node: &Node, keeps_floats: bool) -> bool {
+    node.primary_styles().is_some_and(|style| {
+        style.clone_display().is_none()
+            || (keeps_floats
+                && (style.clone_position().is_absolutely_positioned()
+                    || style.clone_float().is_floating()))
+    })
 }
 
 fn block_item_needs_wrap(child_node_kind: NodeKind, display_outside: DisplayOutside) -> bool {
@@ -281,7 +292,10 @@ fn push_hoisted_child(
         } else {
             child_display.outside()
         };
-        if (wrap_ctx.needs_wrap)(child_node_kind, display_outside) {
+        let needs_wrap = (wrap_ctx.needs_wrap)(child_node_kind, display_outside)
+            || (out.has_open_line(doc)
+                && stays_in_line(&doc.nodes[child_id], wrap_ctx.keeps_floats_in_line));
+        if needs_wrap {
             out.push_wrapped(wrap_ctx.container_node_id, child_id, doc);
             return;
         }
@@ -602,6 +616,7 @@ fn collect_flow_layout_children(
         let wrap = Some(WrapContext {
             container_node_id,
             needs_wrap: text_item_needs_wrap,
+            keeps_floats_in_line: false,
         });
         push_hoisted_children_and_pseudos(doc, container_node_id, out, wrap);
         return;
@@ -1027,6 +1042,7 @@ fn collect_complex_layout_children(
     hide_whitespace: bool,
     needs_wrap: fn(NodeKind, DisplayOutside) -> bool,
 ) {
+    let keeps_floats_in_line = !hide_whitespace;
     let leading_summary = leading_details_summary(doc, container_node_id);
     let place = |child_id: NodeId, doc: &mut BaseDocument, out: &mut LayoutChildren| {
         // Get node kind (text, element, comment, etc)
@@ -1059,6 +1075,7 @@ fn collect_complex_layout_children(
             let wrap = Some(WrapContext {
                 container_node_id,
                 needs_wrap,
+                keeps_floats_in_line,
             });
             collect_layout_children_with_wrap(doc, child_id, out, wrap);
         } else if is_table_part(*child_display)
@@ -1069,7 +1086,9 @@ fn collect_complex_layout_children(
         }
         // Push nodes that need wrapping into the current "anonymous block container".
         // If there is not an open one then we create one.
-        else if needs_wrap(child_node_kind, display_outside) {
+        else if needs_wrap(child_node_kind, display_outside)
+            || (out.has_open_line(doc) && stays_in_line(&doc.nodes[child_id], keeps_floats_in_line))
+        {
             out.push_wrapped(container_node_id, child_id, doc);
         }
         // Else push the child directly (and close any open "anonymous block container")

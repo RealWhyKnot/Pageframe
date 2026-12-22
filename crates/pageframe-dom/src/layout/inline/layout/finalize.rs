@@ -5,7 +5,9 @@ use taffy::{
     MaybeMath as _, OofCandidates, OofPositioningArea, Point, RunMode, Size,
 };
 
-use super::{InlineFinalizeInput, InlineHeightMetrics, container, f64_to_f32, placement};
+use super::{
+    InlineFinalizeInput, InlineHeightMetrics, container, f64_to_f32, float_boxes, placement,
+};
 use crate::layout::LayoutPassState;
 use crate::node::{ListItemLayoutPosition, TextLayout};
 
@@ -62,6 +64,7 @@ impl LayoutPassState<'_> {
             trailing_empty_line = Some(line_count - 1);
         }
 
+        let mut lines_height = height;
         #[cfg(feature = "floats")]
         if let Some((line_bottoms, line_count_so_far, is_bfc_root, float_height_contribution)) =
             float_metrics
@@ -78,6 +81,7 @@ impl LayoutPassState<'_> {
             {
                 height = height.max(f64_to_f32(bottom));
             }
+            lines_height = height;
             if is_bfc_root {
                 height = height.max(float_height_contribution * scale);
             }
@@ -89,10 +93,12 @@ impl LayoutPassState<'_> {
             && let Some(last_line) = inline_layout.layout.get(max_lines - 1)
         {
             height = height.min(last_line.metrics().block_max_coord);
+            lines_height = lines_height.min(height);
         }
 
         InlineHeightMetrics {
             height,
+            lines_height,
             line_count,
             trailing_empty_line,
         }
@@ -161,7 +167,7 @@ impl LayoutPassState<'_> {
             .expect("inline root node must be an element")
             .inline_layout_data = Some(inline_layout);
 
-        let span_overflow = self.commit_inline_span_boxes(
+        let outside_lines = self.commit_boxes_outside_lines(
             ctx.node_id,
             ctx.inputs.run_mode,
             &mut oof_candidates,
@@ -179,10 +185,10 @@ impl LayoutPassState<'_> {
             ctx.container_style,
             final_size,
             content_width,
-            measured_size.height,
+            ctx.height_metrics.lines_height / ctx.scale,
             block_offset,
             container_direction.is_rtl(),
-            span_overflow,
+            outside_lines,
         );
 
         LayoutOutput {
@@ -210,7 +216,7 @@ impl LayoutPassState<'_> {
         }
     }
 
-    fn commit_inline_span_boxes(
+    fn commit_boxes_outside_lines(
         &mut self,
         node_id: NodeId,
         run_mode: RunMode,
@@ -236,7 +242,8 @@ impl LayoutPassState<'_> {
             inline_layout.span_cb_flags = placed.fallback_flags;
             inline_layout.set_span_hoisted(placed.hoisted);
         }
-        placed.overflow
+        let floats = self.inline_floats_overflow(node_id, container_style);
+        float_boxes::union_of(placed.overflow, floats)
     }
 }
 
@@ -291,7 +298,7 @@ fn build_inline_scrollable_overflow(
     measured_height: f32,
     block_offset: f32,
     is_rtl: bool,
-    span_overflow: Option<taffy::Rect<f32>>,
+    outside_lines: Option<taffy::Rect<f32>>,
 ) -> taffy::ScrollableOverflow {
     let content_extent = taffy::Size {
         width: content_width,
@@ -311,7 +318,7 @@ fn build_inline_scrollable_overflow(
         rect.left = (client_width - rect.right).min(0.0);
         rect.right = client_width.max(0.0);
     }
-    if let Some(extra) = span_overflow {
+    if let Some(extra) = outside_lines {
         rect.left = rect.left.min(extra.left);
         rect.top = rect.top.min(extra.top);
         rect.right = rect.right.max(extra.right);

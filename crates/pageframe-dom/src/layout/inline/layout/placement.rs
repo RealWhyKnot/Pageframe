@@ -1,4 +1,5 @@
 use super::LayoutPassState;
+use super::float_boxes;
 use super::measure::inline_box_inputs;
 use crate::layout::resolve_calc_value;
 use crate::node::TextLayout;
@@ -286,25 +287,7 @@ impl LayoutPassState<'_> {
 
         let is_relative = item.position == taffy::Position::Relative;
         let inset_offset = if is_relative {
-            taffy::Point {
-                x: if frame.container_direction == Direction::Rtl {
-                    item.inset
-                        .right
-                        .map(|val| -val)
-                        .or(item.inset.left)
-                        .unwrap_or(0.0)
-                } else {
-                    item.inset
-                        .left
-                        .or(item.inset.right.map(|val| -val))
-                        .unwrap_or(0.0)
-                },
-                y: item
-                    .inset
-                    .top
-                    .or(item.inset.bottom.map(|val| -val))
-                    .unwrap_or(0.0),
-            }
+            float_boxes::relative_shift(item.inset, frame.container_direction)
         } else {
             taffy::Point::ZERO
         };

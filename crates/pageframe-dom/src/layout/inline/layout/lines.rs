@@ -11,12 +11,11 @@ use style::values::computed::TextWrapStyle;
 use stylo_taffy::CopyStyleGetters;
 use taffy::{
     BlockContext, BlockItemStyle as _, Clear, ContentSlot, CoreStyle as _, Float, LayoutInput,
-    LayoutOutput, LayoutPartialTree as _, OofCandidates, ResolveOrZero as _, Size,
+    LayoutOutput, LayoutPartialTree as _, OofCandidates, ResolveOrZero as _,
 };
 
 pub(super) struct LineLayoutOptions {
     pub(super) node_id: NodeId,
-    pub(super) parent_size: Size<Option<f32>>,
     pub(super) float_child_inputs: LayoutInput,
     pub(super) container_pb: taffy::Rect<f32>,
     pub(super) max_advance: f32,
@@ -139,12 +138,18 @@ impl LayoutPassState<'_> {
         if options.float_child_inputs.run_mode == taffy::RunMode::ComputeSize {
             return;
         }
+        let shift = self.relative_float_shift(
+            node_id,
+            options.node_id,
+            options.float_child_inputs.parent_size,
+        );
         let location = taffy::Point {
-            x: pos.x + margin.left + options.container_pb.left,
-            y: pos.y + margin.top + options.container_pb.top,
+            x: pos.x + margin.left + options.container_pb.left + shift.x,
+            y: pos.y + margin.top + options.container_pb.top + shift.y,
         };
         let layout = self.nodes[node_id].unrounded_layout_mut();
         layout.size = output.size;
+        layout.scrollable_overflow_rect = output.scrollable_overflow_rect;
         layout.location = location;
         layout.margin = margin;
 
@@ -411,7 +416,7 @@ impl LayoutPassState<'_> {
                 style.clear(),
                 style
                     .margin()
-                    .resolve_or_zero(options.parent_size, resolve_calc_value),
+                    .resolve_or_zero(options.float_child_inputs.parent_size, resolve_calc_value),
             )
         };
 

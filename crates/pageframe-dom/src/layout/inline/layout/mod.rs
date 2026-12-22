@@ -6,6 +6,7 @@ mod clone_edges;
 mod container;
 mod containing_block;
 mod finalize;
+mod float_boxes;
 mod kept;
 #[cfg(feature = "floats")]
 mod lines;
@@ -38,6 +39,7 @@ fn f64_to_f32(value: f64) -> f32 {
 
 struct InlineHeightMetrics {
     height: f32,
+    lines_height: f32,
     line_count: usize,
     trailing_empty_line: Option<usize>,
 }
@@ -309,7 +311,6 @@ impl LayoutPassState<'_> {
                 &mut oof_candidates,
                 &lines::LineLayoutOptions {
                     node_id,
-                    parent_size: inputs.parent_size,
                     float_child_inputs,
                     container_pb: container_style.container_pb,
                     max_advance,
