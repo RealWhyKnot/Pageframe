@@ -1007,6 +1007,42 @@ li {
     text-align: match-parent;
 }
 
+:is(ol, li)[type="1"] {
+    list-style-type: decimal;
+}
+
+:is(ol, li)[type="a" s] {
+    list-style-type: lower-alpha;
+}
+
+:is(ol, li)[type="A" s] {
+    list-style-type: upper-alpha;
+}
+
+:is(ol, li)[type="i" s] {
+    list-style-type: lower-roman;
+}
+
+:is(ol, li)[type="I" s] {
+    list-style-type: upper-roman;
+}
+
+:is(ul, li)[type="none" i] {
+    list-style-type: none;
+}
+
+:is(ul, li)[type="disc" i] {
+    list-style-type: disc;
+}
+
+:is(ul, li)[type="circle" i] {
+    list-style-type: circle;
+}
+
+:is(ul, li)[type="square" i] {
+    list-style-type: square;
+}
+
 /* nested lists have no top/bottom margins */
 :is(ul, ol, dir, menu, dl) ul,
 :is(ul, ol, dir, menu, dl) ol,
