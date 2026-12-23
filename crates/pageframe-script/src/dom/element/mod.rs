@@ -11,6 +11,7 @@ use crate::convert::to_f64;
 
 mod adjacent;
 mod attributes;
+mod focus;
 mod form_api;
 mod form_controls;
 mod geometry;
@@ -210,8 +211,8 @@ fn init_element_methods(proto: &JsObject, context: &mut Context) {
         ),
         ("insertAdjacentText", 2, adjacent::insert_adjacent_text),
         ("getAttributeNames", 0, attributes::get_attribute_names),
-        ("focus", 0, form_controls::focus),
-        ("blur", 0, form_controls::blur),
+        ("focus", 0, focus::focus),
+        ("blur", 0, focus::blur),
         (
             "getBoundingClientRect",
             0,

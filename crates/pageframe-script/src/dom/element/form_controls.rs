@@ -4,8 +4,8 @@ use super::attributes::{attr_getter, attr_setter, clear_attr, read_attr, store_a
 use crate::convert::saturate;
 use crate::dom::{dom_ctx, this_node_id};
 use crate::dom::{js_str, to_rust_string};
-use boa_engine::{Context, JsResult, JsValue, js_string};
-use pageframe_dom::{NodeId, ScrollBehavior, ScrollLogicalPosition};
+use boa_engine::{Context, JsResult, JsValue};
+use pageframe_dom::NodeId;
 
 pub(super) fn get_placeholder(
     this: &JsValue,
@@ -453,37 +453,5 @@ pub(super) fn select(this: &JsValue, _: &[JsValue], context: &mut Context) -> Js
     let mut doc = ctx.doc.borrow_mut();
     doc.resolve(0.0);
     set_selection_utf16_range(&mut doc, node_id, 0, usize::MAX);
-    Ok(JsValue::undefined())
-}
-
-// === Focus ===
-
-pub(super) fn focus(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let prevents_scroll = match args.first().and_then(JsValue::as_object) {
-        Some(options) => options
-            .get(js_string!("preventScroll"), context)?
-            .to_boolean(),
-        None => false,
-    };
-    let ctx = dom_ctx(context)?;
-    let node_id = this_node_id(this)?;
-    let mut doc = ctx.doc.borrow_mut();
-    doc.set_focus_to(node_id);
-    if !prevents_scroll && doc.get_focussed_node_id() == Some(node_id) {
-        doc.resolve(0.0);
-        doc.scroll_into_view(
-            node_id,
-            ScrollBehavior::Auto,
-            ScrollLogicalPosition::CenterIfHidden,
-            ScrollLogicalPosition::CenterIfHidden,
-        );
-    }
-    Ok(JsValue::undefined())
-}
-
-pub(super) fn blur(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let ctx = dom_ctx(context)?;
-    let _ = this_node_id(this)?;
-    ctx.doc.borrow_mut().clear_focus();
     Ok(JsValue::undefined())
 }

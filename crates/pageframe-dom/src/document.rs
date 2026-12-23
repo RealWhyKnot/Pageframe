@@ -967,6 +967,11 @@ impl BaseDocument {
         self.nodes.get_mut(node_id)
     }
 
+    #[must_use]
+    pub fn focused_node_id(&self) -> Option<NodeId> {
+        self.focus_node_id
+    }
+
     pub fn get_focussed_node_id(&self) -> Option<NodeId> {
         self.focus_node_id
             .or(self.try_root_element().map(|el| el.id))

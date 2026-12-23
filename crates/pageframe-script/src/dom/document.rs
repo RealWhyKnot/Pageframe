@@ -204,7 +204,12 @@ fn head(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValu
 fn active_element(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let _ = this_node_id(this)?;
-    let focus_id = ctx.doc.borrow().get_focussed_node_id();
+    let focus_id = {
+        let doc = ctx.doc.borrow();
+        doc.focused_node_id()
+            .or_else(|| doc.find_body_node().map(|node| node.id))
+            .or_else(|| doc.get_focussed_node_id())
+    };
     Ok(node_or_null(&ctx, focus_id, context))
 }
 

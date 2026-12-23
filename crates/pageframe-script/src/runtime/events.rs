@@ -130,6 +130,91 @@ pub(crate) fn fragment_link(doc: &BaseDocument, chain: &[NodeId]) -> Option<Stri
     href.contains('#').then_some(href)
 }
 
+pub(crate) fn dispatch_along(
+    ctx: &DomCtx,
+    context: &mut Context,
+    chain: &[NodeId],
+    name: &str,
+    bubbles: bool,
+    make_event: impl FnOnce(&DomCtx, &JsValue, &mut Context) -> JsObject,
+    event_state: &mut EventState,
+) -> bool {
+    let on_name = JsString::from(format!("on{name}"));
+
+    let may_have_listeners = {
+        let state = ctx.state.borrow();
+        let registry_hit = chain.iter().any(|node_id| {
+            state
+                .node_listeners
+                .get(node_id)
+                .and_then(|map| map.get(name))
+                .is_some_and(|listeners| !listeners.is_empty())
+        }) || state
+            .window_listeners
+            .get(name)
+            .is_some_and(|listeners| !listeners.is_empty());
+        let wrapper_hit = chain
+            .iter()
+            .any(|node_id| state.node_wrappers.contains_key(node_id));
+        registry_hit || wrapper_hit
+    };
+    let inline_attr_hit = !may_have_listeners && {
+        let doc = ctx.doc.borrow();
+        chain
+            .iter()
+            .any(|node_id| crate::dom::listeners::has_inline_attr(&doc, *node_id, name))
+    };
+    let window_handler = !may_have_listeners
+        && !inline_attr_hit
+        && context
+            .global_object()
+            .get(on_name, context)
+            .is_ok_and(|handler| handler.is_callable());
+    if !may_have_listeners && !inline_attr_hit && !window_handler {
+        return false;
+    }
+
+    let target: JsValue = node_wrapper(ctx, chain[0], context).into();
+    let event_obj = make_event(ctx, &target, context);
+
+    let window = context.global_object();
+    let previous_event = window
+        .get(JsString::from("event"), context)
+        .unwrap_or(JsValue::undefined());
+    crate::dom::define_value(&window, "event", event_obj.clone().into(), context);
+    let event_ref = |event_obj: &JsObject, read_fn: &dyn Fn(&EventRef) -> bool| -> bool {
+        event_obj
+            .downcast_ref::<EventRef>()
+            .is_some_and(|event| read_fn(&event))
+    };
+
+    let mut any_called = dispatch_to_chain(ctx, context, chain, name, bubbles, &event_obj);
+    if bubbles && !event_ref(&event_obj, &|event| event.stopped.get()) {
+        set_phase(&event_obj, BUBBLING_PHASE, context);
+        any_called |= dispatch_on_window(ctx, context, name, &event_obj);
+    }
+
+    let restore_event = |context: &mut Context| {
+        let window = context.global_object();
+        crate::dom::define_value(&window, "event", previous_event.clone(), context);
+    };
+
+    set_current_target(&event_obj, &JsValue::null(), context);
+    restore_event(context);
+
+    if event_ref(&event_obj, &|event| event.prevented.get()) {
+        event_state.prevent_default();
+    }
+    if event_ref(&event_obj, &|event| event.stopped.get()) {
+        event_state.stop_propagation();
+    }
+    if any_called {
+        event_state.request_redraw();
+    }
+
+    any_called
+}
+
 impl ScriptRuntime {
     /// Install the `<body onload="...">` attribute (if any) as the window's
     /// `load` event handler, per the HTML spec (event handler attributes on
@@ -197,7 +282,9 @@ impl ScriptRuntime {
             }
             None => chain,
         };
-        let mut any_called = self.dispatch_event_inner(
+        let mut any_called = dispatch_along(
+            &self.ctx,
+            &mut self.context,
             chain,
             name,
             bubbles,
@@ -223,7 +310,9 @@ impl ScriptRuntime {
             && self.target_is_checkbox_or_radio(event.target)
         {
             let mut change_state = EventState::default();
-            any_called |= self.dispatch_event_inner(
+            any_called |= dispatch_along(
+                &self.ctx,
+                &mut self.context,
                 chain,
                 "change",
                 true,
@@ -283,106 +372,13 @@ impl ScriptRuntime {
         is_page.then(|| doc.root_node().id)
     }
 
-    /// Dispatch an event named `name` along `chain`, using `make_event` to lazily
-    /// construct the JS event object. Returns `true` if any listener was invoked.
-    fn dispatch_event_inner(
-        &mut self,
-        chain: &[NodeId],
-        name: &str,
-        bubbles: bool,
-        make_event: impl FnOnce(&DomCtx, &JsValue, &mut Context) -> JsObject,
-        event_state: &mut EventState,
-    ) -> bool {
-        let ctx = self.ctx.clone();
-        let context = &mut self.context;
-        let on_name = JsString::from(format!("on{name}"));
-
-        // Fast path: bail if no listener of this type could possibly be registered
-        let may_have_listeners = {
-            let state = ctx.state.borrow();
-            let registry_hit = chain.iter().any(|node_id| {
-                state
-                    .node_listeners
-                    .get(node_id)
-                    .and_then(|map| map.get(name))
-                    .is_some_and(|listeners| !listeners.is_empty())
-            }) || state
-                .window_listeners
-                .get(name)
-                .is_some_and(|listeners| !listeners.is_empty());
-            // `on<event>` handlers can only exist on nodes that script has touched
-            // (i.e. nodes with a cached wrapper)
-            let wrapper_hit = chain
-                .iter()
-                .any(|node_id| state.node_wrappers.contains_key(node_id));
-            registry_hit || wrapper_hit
-        };
-        let inline_attr_hit = !may_have_listeners && {
-            let doc = ctx.doc.borrow();
-            chain
-                .iter()
-                .any(|node_id| crate::dom::listeners::has_inline_attr(&doc, *node_id, name))
-        };
-        let window_handler = !may_have_listeners
-            && !inline_attr_hit
-            && context
-                .global_object()
-                .get(on_name, context)
-                .is_ok_and(|handler| handler.is_callable());
-        if !may_have_listeners && !inline_attr_hit && !window_handler {
-            return false;
-        }
-
-        let target: JsValue = node_wrapper(&ctx, chain[0], context).into();
-        let event_obj = make_event(&ctx, &target, context);
-
-        // `window.event`: the event being dispatched is readable from the global
-        // object for the duration of the dispatch, for listeners written against
-        // the old IE-style API (`window.event.keyCode`) rather than the argument.
-        let window = context.global_object();
-        let previous_event = window
-            .get(JsString::from("event"), context)
-            .unwrap_or(JsValue::undefined());
-        crate::dom::define_value(&window, "event", event_obj.clone().into(), context);
-        let event_ref = |event_obj: &JsObject, read_fn: &dyn Fn(&EventRef) -> bool| -> bool {
-            event_obj
-                .downcast_ref::<EventRef>()
-                .is_some_and(|event| read_fn(&event))
-        };
-
-        let mut any_called = dispatch_to_chain(&ctx, context, chain, name, bubbles, &event_obj);
-        if bubbles && !event_ref(&event_obj, &|event| event.stopped.get()) {
-            set_phase(&event_obj, BUBBLING_PHASE, context);
-            any_called |= dispatch_on_window(&ctx, context, name, &event_obj);
-        }
-
-        let restore_event = |context: &mut Context| {
-            let window = context.global_object();
-            crate::dom::define_value(&window, "event", previous_event.clone(), context);
-        };
-
-        set_current_target(&event_obj, &JsValue::null(), context);
-        restore_event(context);
-
-        // Feed `preventDefault` / `stopPropagation` back into Pageframe
-        if event_ref(&event_obj, &|event| event.prevented.get()) {
-            event_state.prevent_default();
-        }
-        if event_ref(&event_obj, &|event| event.stopped.get()) {
-            event_state.stop_propagation();
-        }
-        if any_called {
-            event_state.request_redraw();
-        }
-
-        any_called
-    }
-
     /// Dispatch a simple event (e.g. `DOMContentLoaded`) targeting the document node
     pub(crate) fn dispatch_document_event(&mut self, name: &str) -> bool {
         let root_id = self.ctx.doc.borrow().root_node().id;
         let mut event_state = EventState::default();
-        let ran = self.dispatch_event_inner(
+        let ran = dispatch_along(
+            &self.ctx,
+            &mut self.context,
             &[root_id],
             name,
             true,

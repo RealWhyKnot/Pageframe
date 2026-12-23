@@ -726,8 +726,10 @@ pub struct PageframeInputEvent {
     pub value: String,
 }
 
-#[derive(Clone, Debug)]
-pub struct PageframeFocusEvent;
+#[derive(Clone, Debug, Default)]
+pub struct PageframeFocusEvent {
+    pub related_target: Option<NodeId>,
+}
 
 /// Copy of Winit IME event to avoid lower-level Pageframe crates depending on winit
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

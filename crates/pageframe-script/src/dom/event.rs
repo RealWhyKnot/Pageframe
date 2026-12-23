@@ -8,10 +8,11 @@ use boa_engine::{Context, Finalize, JsData, JsResult, JsString, Trace};
 use boa_gc::GcRefCell;
 use keyboard_types::{Location, Modifiers};
 use pageframe_traits::events::{
-    DomEventData, MouseEventButton, PageframeKeyEvent, PageframePointerEvent, PageframeWheelDelta,
+    DomEventData, MouseEventButton, PageframeFocusEvent, PageframeKeyEvent, PageframePointerEvent,
+    PageframeWheelDelta,
 };
 
-use super::{define_accessor, define_method, define_value, js_str, to_rust_string};
+use super::{define_accessor, define_method, define_value, js_str, node_wrapper, to_rust_string};
 use crate::convert::to_f64;
 use crate::state::DomCtx;
 
@@ -465,6 +466,16 @@ pub(crate) fn create_event_for_dom_event(
             add_key_fields(&event, key, context);
         }
 
+        DomEventData::Focus(focus)
+        | DomEventData::Blur(focus)
+        | DomEventData::FocusIn(focus)
+        | DomEventData::FocusOut(focus) => {
+            if let Some(related) = related_target(ctx, focus, context) {
+                define_value(&event, "relatedTarget", related, context);
+            }
+            super::event_fields::set_composed(&event, true);
+        }
+
         DomEventData::Wheel(wheel) => {
             let (delta_x, delta_y, delta_mode) = match wheel.delta {
                 PageframeWheelDelta::Lines(dx, dy) => (dx, dy, 1),
@@ -557,6 +568,16 @@ fn interface_name(data: &DomEventData) -> &'static str {
         | DomEventData::Close
         | DomEventData::AppleStandardKeybinding(_) => "Event",
     }
+}
+
+fn related_target(
+    ctx: &DomCtx,
+    focus: &PageframeFocusEvent,
+    context: &mut Context,
+) -> Option<JsValue> {
+    let id = focus.related_target?;
+    ctx.doc.borrow().get_node(id)?;
+    Some(node_wrapper(ctx, id, context).into())
 }
 
 fn pointer_event_data(data: &DomEventData) -> Option<&PageframePointerEvent> {
