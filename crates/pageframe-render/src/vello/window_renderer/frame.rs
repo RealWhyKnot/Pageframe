@@ -77,6 +77,12 @@ pub(super) fn prepare_active_frame(
         if let Some((width, height)) = state.pending_size.take() {
             render_surface.resize(width, height);
             state.target = frame_target(render_surface);
+            state.target_blit_bind_group = match &state.blitter {
+                SurfaceBlitter::Convert(convert) => {
+                    Some(convert.create_bind_group(render_surface.device(), &state.target))
+                }
+                SurfaceBlitter::Copy(_) => None,
+            };
         } else {
             render_surface.set_present_mode(render_surface.config.present_mode);
         }
@@ -160,7 +166,11 @@ pub(super) fn present_frame_target(
     });
     match &state.blitter {
         SurfaceBlitter::Convert(blitter) => {
-            blitter.copy(device, &mut encoder, &state.target, &view);
+            if let Some(bind_group) = &state.target_blit_bind_group {
+                blitter.copy_with_bind_group(&mut encoder, bind_group, &view);
+            } else {
+                blitter.copy(device, &mut encoder, &state.target, &view);
+            }
         }
         SurfaceBlitter::Copy(blitter) => {
             blitter.copy(device, &mut encoder, &state.target, &view);

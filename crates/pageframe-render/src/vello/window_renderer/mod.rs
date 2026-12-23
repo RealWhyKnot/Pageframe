@@ -19,7 +19,7 @@ use futures_channel::oneshot;
 use peniko::ImageData;
 use rustc_hash::{FxHashMap, FxHashSet};
 use web_time::Instant;
-use wgpu::{Texture, TextureView, util::TextureBlitter};
+use wgpu::{BindGroup, Texture, TextureView, util::TextureBlitter};
 
 use super::VelloScenePainter;
 use super::dynamic_textures::DynamicTexturePool;
@@ -46,6 +46,7 @@ struct ActiveRenderState {
     device: PooledHandle,
     target: TextureView,
     blitter: SurfaceBlitter,
+    target_blit_bind_group: Option<BindGroup>,
     pending_size: Option<(u32, u32)>,
     recovery: Option<SurfaceRecovery>,
     in_flight: Arc<AtomicUsize>,

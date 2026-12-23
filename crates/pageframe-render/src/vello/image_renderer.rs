@@ -7,9 +7,10 @@ use std::sync::{Arc, Mutex};
 use ::vello::{Renderer as VelloRenderer, RendererOptions, Scene as VelloScene};
 use peniko::ImageData;
 use rustc_hash::{FxHashMap, FxHashSet};
-use wgpu::{Backend, PipelineCache, PowerPreference, TextureUsages};
+use wgpu::{Backend, Features, PipelineCache, PowerPreference, TextureUsages};
 
 use super::backends::{BackendChoice, create_instance};
+use super::dynamic_textures::DynamicTexturePool;
 use super::shared::{PooledHandle, lock};
 use super::{DEFAULT_THREADS, VelloScenePainter};
 use crate::wgpu_context::{BufferRenderer, BufferRendererConfig, DeviceHandle};
@@ -34,7 +35,7 @@ impl HeadlessContext {
         let primary = pollster::block_on(DeviceHandle::new_from_compatible_surface(
             create_instance(choice.primary),
             None,
-            None,
+            Some(Features::PIPELINE_CACHE),
             None,
         ));
         match (primary, choice.fallback) {
@@ -43,7 +44,7 @@ impl HeadlessContext {
                 pollster::block_on(DeviceHandle::new_from_compatible_surface(
                     create_instance(fallback),
                     None,
-                    None,
+                    Some(Features::PIPELINE_CACHE),
                     None,
                 ))
                 .expect("compatible GPU device exists on fallback backend")
@@ -59,16 +60,30 @@ impl HeadlessContext {
         } else {
             DEFAULT_THREADS
         };
+        let persistent_cache = if pipeline_cache.is_none() {
+            super::pipeline_cache::PersistentPipelineCache::load(
+                &handle.device,
+                &handle.adapter,
+                ::vello::AaConfig::Area,
+            )
+        } else {
+            None
+        };
+        let cache =
+            pipeline_cache.or_else(|| persistent_cache.as_ref().map(|item| item.cache().clone()));
         let renderer = VelloRenderer::new(
             &handle.device,
             RendererOptions {
                 use_cpu: false,
                 num_init_threads,
                 antialiasing_support: ::vello::AaSupport::area_only(),
-                pipeline_cache,
+                pipeline_cache: cache,
             },
         )
         .expect("Vello headless renderer initializes on compatible GPU device");
+        if let Some(persistent) = persistent_cache {
+            persistent.save();
+        }
 
         Self {
             renderer: Mutex::new(renderer),
@@ -99,6 +114,7 @@ pub struct VelloImageRenderer {
     scene: VelloScene,
     texture_handles: FxHashMap<ResourceId, ImageData>,
     dirty_override_images: FxHashSet<ResourceId>,
+    dynamic_textures: DynamicTexturePool,
 }
 
 impl VelloImageRenderer {
@@ -134,6 +150,7 @@ impl VelloImageRenderer {
             scene: VelloScene::new(),
             texture_handles: FxHashMap::default(),
             dirty_override_images: FxHashSet::default(),
+            dynamic_textures: DynamicTexturePool::default(),
         }
     }
 
@@ -147,11 +164,10 @@ impl VelloImageRenderer {
 impl Drop for VelloImageRenderer {
     fn drop(&mut self) {
         self.dirty_override_images.clear();
-        if !self.texture_handles.is_empty() {
-            let mut renderer = lock(&self.context.renderer);
-            for (_, handle) in self.texture_handles.drain() {
-                renderer.unregister_texture(handle);
-            }
+        let mut renderer = lock(&self.context.renderer);
+        self.dynamic_textures.clear(&mut renderer);
+        for (_, handle) in self.texture_handles.drain() {
+            renderer.unregister_texture(handle);
         }
     }
 }
@@ -194,13 +210,14 @@ impl ImageRenderer for VelloImageRenderer {
         draw_fn: DrawFn,
         cpu_buffer: &mut [u8],
     ) {
+        self.dynamic_textures.begin_frame();
         draw_fn(&mut VelloScenePainter {
             inner: &mut self.scene,
             renderer: Some(&self.context.renderer),
             device_handle: Some(&self.buffer_renderer.device_handle),
             texture_handles: Some(&mut self.texture_handles),
             dirty_override_images: Some(&mut self.dirty_override_images),
-            dynamic_textures: None,
+            dynamic_textures: Some(&mut self.dynamic_textures),
         });
 
         let mut vello_renderer = lock(&self.context.renderer);
@@ -209,6 +226,9 @@ impl ImageRenderer for VelloImageRenderer {
                 vello_renderer.mark_override_image_dirty(handle);
             }
         }
+        self.dynamic_textures.mark_dirty(&mut vello_renderer);
+        self.dynamic_textures
+            .flush(&self.buffer_renderer.device_handle);
 
         let size = self.buffer_renderer.size();
         vello_renderer
@@ -225,6 +245,7 @@ impl ImageRenderer for VelloImageRenderer {
                 },
             )
             .expect("Vello headless render to texture succeeds on valid target");
+        self.dynamic_textures.evict_stale(&mut vello_renderer);
         drop(vello_renderer);
 
         self.buffer_renderer.copy_texture_to_buffer(cpu_buffer);

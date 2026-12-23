@@ -21,7 +21,7 @@ pub use serde_json::Value;
 pub use session::HostSession;
 pub use url::Url;
 #[cfg(any(feature = "gpu", feature = "software"))]
-pub use window::PageframeHost;
+pub use window::{PageframeHost, prewarm_gpu};
 pub use winit_input::WinitInput;
 
 pub type WakeCallback = Arc<dyn Fn() + Send + Sync>;

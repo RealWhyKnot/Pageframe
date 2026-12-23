@@ -283,6 +283,12 @@ pub(super) async fn initialize_surface_state(params: ResumeParams) -> Result<Ini
     } else {
         SurfaceBlitter::Copy(TextureBlitter::new(render_surface.device(), format))
     };
+    let target_blit_bind_group = match &blitter {
+        SurfaceBlitter::Convert(convert) => {
+            Some(convert.create_bind_group(render_surface.device(), &target))
+        }
+        SurfaceBlitter::Copy(_) => None,
+    };
 
     Ok(InitOutput {
         active: ActiveRenderState {
@@ -291,6 +297,7 @@ pub(super) async fn initialize_surface_state(params: ResumeParams) -> Result<Ini
             device,
             target,
             blitter,
+            target_blit_bind_group,
             pending_size: None,
             recovery: None,
             in_flight: Arc::new(AtomicUsize::new(0)),

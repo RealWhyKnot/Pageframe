@@ -39,7 +39,7 @@ impl Drop for ClearPrewarmOnDrop {
     }
 }
 
-fn prewarm_gpu() {
+pub fn prewarm_gpu() {
     #[cfg(feature = "gpu")]
     Renderer::prewarm_default();
 }

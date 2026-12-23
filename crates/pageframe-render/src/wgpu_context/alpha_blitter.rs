@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use wgpu::{
-    BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
+    BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
     BindGroupLayoutEntry, BindingResource, BindingType, ColorTargetState, ColorWrites,
     CommandEncoder, Device, FragmentState, LoadOp, MultisampleState, Operations,
     PipelineLayoutDescriptor, PrimitiveState, RenderPassColorAttachment, RenderPassDescriptor,
@@ -120,22 +120,24 @@ impl AlphaConvertBlitter {
         }
     }
 
-    pub fn copy(
-        &self,
-        device: &Device,
-        encoder: &mut CommandEncoder,
-        source: &TextureView,
-        target: &TextureView,
-    ) {
-        let bind_group = device.create_bind_group(&BindGroupDescriptor {
+    #[must_use]
+    pub fn create_bind_group(&self, device: &Device, source: &TextureView) -> BindGroup {
+        device.create_bind_group(&BindGroupDescriptor {
             label: Some("alpha convert blit bind group"),
             layout: &self.bind_group_layout,
             entries: &[BindGroupEntry {
                 binding: 0,
                 resource: BindingResource::TextureView(source),
             }],
-        });
+        })
+    }
 
+    pub fn copy_with_bind_group(
+        &self,
+        encoder: &mut CommandEncoder,
+        bind_group: &BindGroup,
+        target: &TextureView,
+    ) {
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("alpha convert blit pass"),
             color_attachments: &[Some(RenderPassColorAttachment {
@@ -154,7 +156,18 @@ impl AlphaConvertBlitter {
         });
 
         pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &bind_group, &[]);
+        pass.set_bind_group(0, bind_group, &[]);
         pass.draw(0..3, 0..1);
+    }
+
+    pub fn copy(
+        &self,
+        device: &Device,
+        encoder: &mut CommandEncoder,
+        source: &TextureView,
+        target: &TextureView,
+    ) {
+        let bind_group = self.create_bind_group(device, source);
+        self.copy_with_bind_group(encoder, &bind_group, target);
     }
 }
