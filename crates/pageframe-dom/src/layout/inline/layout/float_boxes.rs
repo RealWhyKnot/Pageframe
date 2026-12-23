@@ -1,8 +1,12 @@
 use pageframe_traits::node_id::NodeId;
-use taffy::{CoreStyle as _, Direction, MaybeResolve as _, Overflow, Point, Rect, Size};
+#[cfg(feature = "floats")]
+use taffy::{CoreStyle as _, MaybeResolve as _, Size};
+use taffy::{Direction, Overflow, Point, Rect};
 
 use super::container::ContainerStyle;
-use crate::layout::{LayoutPassState, resolve_calc_value};
+use crate::layout::LayoutPassState;
+#[cfg(feature = "floats")]
+use crate::layout::resolve_calc_value;
 
 pub(super) fn union_of(one: Option<Rect<f32>>, other: Option<Rect<f32>>) -> Option<Rect<f32>> {
     let (Some(one), Some(other)) = (one, other) else {
