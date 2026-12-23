@@ -775,17 +775,19 @@ fn handle_checkbox_click(
 fn handle_radio_click(
     doc: &mut BaseDocument,
     node_id: NodeId,
-    has_checkbox_data: bool,
+    checked: Option<bool>,
     dispatch_event: &mut dyn FnMut(DomEvent),
 ) {
-    if has_checkbox_data {
-        doc.toggle_radio(node_id);
+    if checked != Some(true) {
+        if checked.is_some() {
+            doc.toggle_radio(node_id);
+        }
+        let value = String::from("true");
+        dispatch_event(DomEvent::new(
+            node_id,
+            DomEventData::Input(PageframeInputEvent { value }),
+        ));
     }
-    let value = String::from("true");
-    dispatch_event(DomEvent::new(
-        node_id,
-        DomEventData::Input(PageframeInputEvent { value }),
-    ));
     generate_focus_events(
         doc,
         &mut |doc| {
@@ -895,8 +897,8 @@ fn handle_element_click(
             return true;
         }
         local_name!("input") if el.input_type().as_deref() == Some("radio") => {
-            let has_checkbox_data = el.checkbox_input_checked().is_some();
-            handle_radio_click(doc, node_id, has_checkbox_data, dispatch_event);
+            let checked = el.checkbox_input_checked();
+            handle_radio_click(doc, node_id, checked, dispatch_event);
             return true;
         }
         local_name!("summary") => {

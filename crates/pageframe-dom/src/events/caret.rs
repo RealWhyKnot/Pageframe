@@ -14,7 +14,7 @@ impl CaretWatch {
     pub(super) fn before(doc: &BaseDocument, data: &DomEventData) -> Self {
         Self {
             in_single_line: may_move_caret(data),
-            place: takes_caret_along(data)
+            place: (takes_caret_along(data) && !steps_number(doc, data))
                 .then(|| doc.caret_of_focused_field())
                 .flatten(),
         }
@@ -39,6 +39,15 @@ fn may_move_caret(data: &DomEventData) -> bool {
         | DomEventData::Ime(_)
         | DomEventData::Click(_) => true,
         DomEventData::PointerDown(event) => !event.buttons.is_empty(),
+        _ => false,
+    }
+}
+
+fn steps_number(doc: &BaseDocument, data: &DomEventData) -> bool {
+    match data {
+        DomEventData::KeyDown(event) => doc
+            .focus_node_id
+            .is_some_and(|focused| doc.steps_number(focused, event)),
         _ => false,
     }
 }

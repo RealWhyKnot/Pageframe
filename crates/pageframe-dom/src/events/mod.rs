@@ -13,7 +13,7 @@ use crate::util::Point;
 pub(crate) use autoscroll::HeldPointer;
 use caret::CaretWatch;
 pub use driver::{EventDriver, EventHandler, NoopEventHandler};
-use focus::generate_focus_events;
+pub(crate) use focus::generate_focus_events;
 pub(crate) use ime::handle_ime_event;
 use keyboard::{KeyboardOrTextInputEvent, handle_key_or_input_event};
 use keyboard_types::{Key, NamedKey};

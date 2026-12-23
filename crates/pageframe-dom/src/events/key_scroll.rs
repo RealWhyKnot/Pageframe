@@ -98,7 +98,7 @@ fn end_along(current: f64, min: f64, max: f64, view: f64, scroll: KeyScroll) -> 
 }
 
 impl BaseDocument {
-    pub(super) fn scroll_by_key(&mut self, target: NodeId, event: &PageframeKeyEvent) -> bool {
+    pub(crate) fn scroll_by_key(&mut self, target: NodeId, event: &PageframeKeyEvent) -> bool {
         if !event.state.is_pressed() || event.is_composing {
             return false;
         }

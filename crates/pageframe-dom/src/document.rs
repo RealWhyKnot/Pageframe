@@ -9,6 +9,7 @@ use crate::net::{
     StylesheetLoader, may_read_local_files,
 };
 use crate::node::{ImageData, NodeFlags, RasterImageData, SpecialElementData, Status, TextBrush};
+use crate::radio_keys::TabStops;
 use crate::scrolling::ScrollAnimationState;
 use crate::selection::TextSelection;
 use crate::stylo_device::{DeviceChanges, initial_font, make_device};
@@ -2143,8 +2144,9 @@ impl BaseDocument {
 
     pub fn focus_next_node(&mut self) -> Option<NodeId> {
         let focussed_node_id = self.get_focussed_node_id()?;
+        let mut stops = TabStops::new(false);
         let id = self.next_node(&self.nodes[focussed_node_id], |node| {
-            self.is_sequentially_focusable(node)
+            self.is_tab_stop(node, &mut stops)
         })?;
         self.set_focus_to(id);
         Some(id)
@@ -2153,8 +2155,9 @@ impl BaseDocument {
     /// Move focus to the previous focussable node in the document
     pub fn focus_prev_node(&mut self) -> Option<NodeId> {
         let focussed_node_id = self.get_focussed_node_id()?;
+        let mut stops = TabStops::new(true);
         let id = self.prev_node(&self.nodes[focussed_node_id], |node| {
-            self.is_sequentially_focusable(node)
+            self.is_tab_stop(node, &mut stops)
         })?;
         self.set_focus_to(id);
         Some(id)

@@ -98,7 +98,7 @@ fn effective_input_type(element: &ElementData) -> Cow<'_, str> {
         .unwrap_or(Cow::Borrowed("text"))
 }
 
-fn is_radio_input(element: &ElementData) -> bool {
+pub(crate) fn is_radio_input(element: &ElementData) -> bool {
     element.name.ns == ns!(html)
         && element.name.local == local_name!("input")
         && effective_input_type(element) == "radio"
@@ -151,7 +151,7 @@ fn element_will_validate(element: &ElementData) -> bool {
     }
 }
 
-fn parse_float(text: &str) -> Option<f64> {
+pub(crate) fn parse_float(text: &str) -> Option<f64> {
     let unsigned = text.strip_prefix('-').unwrap_or(text);
     let (mantissa, exponent) = unsigned
         .split_once(['e', 'E'])
@@ -209,19 +209,26 @@ fn email_mismatch(element: &ElementData, value: &str) -> bool {
     }
 }
 
+pub(crate) fn allowed_step(element: &ElementData) -> Option<f64> {
+    match element.attr(local_name!("step")) {
+        Some(step) if step.eq_ignore_ascii_case("any") => None,
+        Some(step) => Some(parse_float(step).filter(|step| *step > 0.0).unwrap_or(1.0)),
+        None => Some(1.0),
+    }
+}
+
+pub(crate) fn step_base(element: &ElementData, min: Option<f64>) -> f64 {
+    min.or_else(|| element.attr(local_name!("value")).and_then(parse_float))
+        .unwrap_or(0.0)
+}
+
+pub(crate) fn is_near_whole(steps: f64) -> bool {
+    (steps - steps.round()).abs() <= 1e-9 * steps.abs().max(1.0)
+}
+
 fn step_mismatch(element: &ElementData, number: f64, min: Option<f64>) -> bool {
-    let step = match element.attr(local_name!("step")) {
-        Some(step) if step.trim_ascii().eq_ignore_ascii_case("any") => return false,
-        Some(step) => parse_float(step.trim_ascii())
-            .filter(|step| *step > 0.0)
-            .unwrap_or(1.0),
-        None => 1.0,
-    };
-    let base = min
-        .or_else(|| element.attr(local_name!("value")).and_then(parse_float))
-        .unwrap_or(0.0);
-    let steps = (number - base) / step;
-    (steps - steps.round()).abs() > 1e-7 * steps.abs().max(1.0)
+    allowed_step(element)
+        .is_some_and(|step| !is_near_whole((number - step_base(element, min)) / step))
 }
 
 fn number_validity(element: &ElementData, value: &str) -> ValidityFlags {

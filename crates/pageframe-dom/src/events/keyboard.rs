@@ -182,6 +182,11 @@ pub(crate) fn handle_key_or_input_event<F: FnMut(DomEvent)>(
         if event.state.is_pressed() && doc.date_key(target, event, &mut dispatch_event) {
             return;
         }
+        if doc.number_key(target, event, &mut dispatch_event)
+            || doc.radio_key(target, event, &mut dispatch_event)
+        {
+            return;
+        }
         if handle_control_key(doc, target, event, &mut dispatch_event) {
             return;
         }
