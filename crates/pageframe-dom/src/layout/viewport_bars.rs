@@ -1,5 +1,6 @@
 use markup5ever::local_name;
 use pageframe_traits::node_id::NodeId;
+use style::computed_values::direction::T as Direction;
 use style::properties::generated::longhands::position::computed_value::T as Position;
 use style::values::computed::{Overflow, ScrollbarColor, Size};
 use stylo_taffy::CopyStyleGetters as _;
@@ -18,6 +19,7 @@ pub(crate) struct ViewportBars {
     pub(crate) root: Option<NodeId>,
     pub(crate) custom_source: Option<NodeId>,
     pub(crate) shown: ShownScrollbars,
+    pub(crate) is_on_left: bool,
     pub(crate) insets: taffy::Rect<f32>,
     pub(crate) content: taffy::Size<f32>,
 }
@@ -25,10 +27,10 @@ pub(crate) struct ViewportBars {
 impl ViewportBars {
     pub(crate) fn thickness(&self) -> taffy::Size<f32> {
         taffy::Size {
-            width: if self.shown.block {
-                self.insets.right
-            } else {
-                0.0
+            width: match (self.shown.block, self.is_on_left) {
+                (true, true) => self.insets.left,
+                (true, false) => self.insets.right,
+                (false, _) => 0.0,
             },
             height: if self.shown.inline {
                 self.insets.bottom
@@ -46,6 +48,7 @@ impl ViewportBars {
             inline: false,
             custom: None,
         },
+        is_on_left: false,
         insets: taffy::Rect::ZERO,
         content: taffy::Size::ZERO,
     };
@@ -130,6 +133,7 @@ impl BaseDocument {
             root: self.try_root_element().map(|root| root.id),
             custom_source,
             shown,
+            is_on_left: self.viewport_bar_is_on_left(),
             insets,
             content: self.viewport_content_size(),
         };
@@ -206,7 +210,7 @@ impl BaseDocument {
         };
         (
             policy(overflow_x, room.bottom),
-            policy(overflow_y, room.right),
+            policy(overflow_y, room.left.max(room.right)),
         )
     }
 
@@ -227,13 +231,33 @@ impl BaseDocument {
             .find_map(|node| Some((node.id, node.custom_scrollbar()?.sizes)))
     }
 
+    fn viewport_bar_is_on_left(&self) -> bool {
+        self.subdocument_depth > 0
+            && self
+                .find_body_node()
+                .or_else(|| self.try_root_element())
+                .and_then(crate::Node::primary_styles)
+                .is_some_and(|style| {
+                    style.clone_direction() == Direction::Rtl && !style.writing_mode.is_vertical()
+                })
+    }
+
     pub(crate) fn viewport_insets(&self, shown: ShownScrollbars) -> taffy::Rect<f32> {
         let scale = self.viewport.scale();
-        self.try_root_element()
+        let insets = self
+            .try_root_element()
             .and_then(crate::Node::primary_styles)
             .map_or(taffy::Rect::ZERO, |style| {
                 stylo_taffy::gutter::viewport(&style, shown)
                     .map(|px| stylo_taffy::layout_unit_px(px, scale))
-            })
+            });
+        if self.viewport_bar_is_on_left() {
+            return taffy::Rect {
+                left: insets.right,
+                right: insets.left,
+                ..insets
+            };
+        }
+        insets
     }
 }

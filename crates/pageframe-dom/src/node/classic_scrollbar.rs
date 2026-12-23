@@ -286,7 +286,7 @@ impl Node {
         let room = |content: f32, visible: f32| f64::from(content - visible).max(0.0);
         BarHost {
             port: Rect::new(0.0, 0.0, f64::from(full.width), f64::from(full.height)),
-            is_on_left: false,
+            is_on_left: bars.is_on_left,
             min: crate::Point::ZERO,
             max: crate::Point {
                 x: room(bars.content.width, visible.width),
