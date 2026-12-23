@@ -13,6 +13,7 @@ mod inline_hit;
     reason = "node::node holds Node and NodeData re-exported at node::*"
 )]
 mod node;
+mod nv12;
 mod paint_groups;
 mod range_boxes;
 pub(crate) mod resizer;
@@ -44,6 +45,7 @@ pub use element::{
 };
 pub(crate) use element::{parse_classes, parse_html_float};
 pub use node::*;
+pub use nv12::{Nv12Color, nv12_to_rgba};
 pub use paint_groups::PaintGroups;
 pub use resizer::{OverflowControl, RESIZER_SIZE, resizer_size};
 pub use scrollbar::{ScrollbarColor, ScrollbarRef, ScrollbarWidth};

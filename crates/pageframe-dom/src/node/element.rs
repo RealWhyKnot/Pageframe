@@ -1384,6 +1384,7 @@ pub enum PixelFormat {
     #[default]
     Rgba8,
     Bgra8,
+    Nv12(super::Nv12Color),
 }
 
 #[derive(Debug, Clone, PartialEq)]

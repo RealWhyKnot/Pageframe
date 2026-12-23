@@ -10,8 +10,8 @@ use crate::text::TextPaintOptions;
 use kurbo::{Affine, Rect, Stroke, Vec2};
 use num_traits::ToPrimitive as _;
 use pageframe_dom::CopyStyleGetters;
-use pageframe_dom::node::{PixelFormat, RasterImageData, SpecialElementData};
-use pageframe_render::PaintScene;
+use pageframe_dom::node::{Nv12Color, PixelFormat, RasterImageData, SpecialElementData};
+use pageframe_render::{Nv12ColorSpace, Nv12Image, PaintRef, PaintScene};
 use peniko::{BlendMode, Fill, ImageData, ImageSampler};
 use style::values::computed::CSSPixelLength;
 use style::values::specified::image::ImageRendering;
@@ -43,17 +43,76 @@ pub(super) fn svg_viewport_affine(
     )
 }
 
+fn paint_raster_image(
+    scene: &mut impl PaintScene,
+    image: &RasterImageData,
+    quality: peniko::ImageQuality,
+    transform: Affine,
+) {
+    match image.format {
+        PixelFormat::Nv12(color) => {
+            let nv12 = Nv12Image {
+                data: image.data.clone(),
+                width: image.width,
+                height: image.height,
+                color_space: to_nv12_color_space(color),
+                sampler: ImageSampler {
+                    x_extend: peniko::Extend::Pad,
+                    y_extend: peniko::Extend::Pad,
+                    quality,
+                    alpha: 1.0,
+                },
+            };
+            let rect = Rect::new(0.0, 0.0, f64::from(image.width), f64::from(image.height));
+            scene.fill(
+                Fill::NonZero,
+                transform,
+                PaintRef::Custom(&nv12),
+                None,
+                &rect,
+            );
+        }
+        PixelFormat::Rgba8 | PixelFormat::Bgra8 => {
+            let mut brush = to_peniko_image(image, quality);
+            brush.sampler.x_extend = peniko::Extend::Pad;
+            brush.sampler.y_extend = peniko::Extend::Pad;
+            scene.draw_image(brush.as_ref(), transform);
+        }
+    }
+}
+
+fn to_nv12_color_space(color: Nv12Color) -> Nv12ColorSpace {
+    match color {
+        Nv12Color::Bt709Limited => Nv12ColorSpace::Bt709Limited,
+        Nv12Color::Bt709Full => Nv12ColorSpace::Bt709Full,
+        Nv12Color::Bt601Limited => Nv12ColorSpace::Bt601Limited,
+        Nv12Color::Bt601Full => Nv12ColorSpace::Bt601Full,
+    }
+}
+
 pub(super) fn to_peniko_image(
     image: &RasterImageData,
     quality: peniko::ImageQuality,
 ) -> peniko::ImageBrush {
-    let format = match image.format {
-        PixelFormat::Rgba8 => peniko::ImageFormat::Rgba8,
-        PixelFormat::Bgra8 => peniko::ImageFormat::Bgra8,
+    let (data, format) = match image.format {
+        PixelFormat::Rgba8 => (image.data.clone(), peniko::ImageFormat::Rgba8),
+        PixelFormat::Bgra8 => (image.data.clone(), peniko::ImageFormat::Bgra8),
+        PixelFormat::Nv12(color) => {
+            let rgba = pageframe_render::nv12_to_rgba(
+                image.data.data(),
+                image.width,
+                image.height,
+                to_nv12_color_space(color),
+            );
+            (
+                peniko::Blob::new(std::sync::Arc::new(rgba)),
+                peniko::ImageFormat::Rgba8,
+            )
+        }
     };
     peniko::ImageBrush {
         image: ImageData {
-            data: image.data.clone(),
+            data,
             format,
             width: image.width,
             height: image.height,
@@ -267,12 +326,7 @@ impl ElementCx<'_, '_> {
                 paint_size,
                 x_offset.px(),
                 y_offset.px(),
-                |scene| {
-                    let mut brush = to_peniko_image(image, quality);
-                    brush.sampler.x_extend = peniko::Extend::Pad;
-                    brush.sampler.y_extend = peniko::Extend::Pad;
-                    scene.draw_image(brush.as_ref(), transform);
-                },
+                |scene| paint_raster_image(scene, image, quality, transform),
             );
         }
     }

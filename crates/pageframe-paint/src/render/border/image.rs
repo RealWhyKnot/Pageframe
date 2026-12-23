@@ -808,12 +808,14 @@ fn crop(
         raster.format,
         raster.opaque,
     );
+    let format = match raster.format {
+        PixelFormat::Rgba8 => peniko::ImageFormat::Rgba8,
+        PixelFormat::Bgra8 => peniko::ImageFormat::Bgra8,
+        PixelFormat::Nv12(_) => return None,
+    };
     let image = peniko::ImageData {
         data: cropped.data.clone(),
-        format: match raster.format {
-            PixelFormat::Rgba8 => peniko::ImageFormat::Rgba8,
-            PixelFormat::Bgra8 => peniko::ImageFormat::Bgra8,
-        },
+        format,
         alpha_type: peniko::ImageAlphaType::Alpha,
         width: cropped.width,
         height: cropped.height,

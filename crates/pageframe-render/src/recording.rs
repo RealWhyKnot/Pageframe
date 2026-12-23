@@ -131,7 +131,11 @@ impl Scene {
             Paint::Gradient(gradient) => Paint::Gradient((*gradient).clone()),
             Paint::Image(image) => Paint::Image(image.to_owned()),
             Paint::Resource(id) => Paint::Resource(*id),
-            Paint::Custom(_) => Paint::Solid(Color::TRANSPARENT),
+            Paint::Custom(custom) => custom
+                .downcast_ref::<crate::Nv12Image>()
+                .map_or(Paint::Solid(Color::TRANSPARENT), |nv12| {
+                    Paint::Custom(Arc::new(nv12.clone()))
+                }),
         }
     }
 }

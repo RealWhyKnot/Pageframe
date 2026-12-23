@@ -237,7 +237,36 @@ impl PaintScene for VelloScenePainter<'_, '_> {
                     BrushRef::Solid(Color::TRANSPARENT)
                 }
             }
-            Paint::Custom(_) => BrushRef::Solid(Color::TRANSPARENT),
+            Paint::Custom(custom) => {
+                if let Some(nv12) = custom.downcast_ref::<crate::Nv12Image>() {
+                    if let (Some(renderer), Some(device_handle), Some(dynamic_textures)) = (
+                        self.renderer,
+                        self.device_handle,
+                        self.dynamic_textures.as_deref_mut(),
+                    ) && DynamicTexturePool::is_nv12_eligible(
+                        nv12,
+                        device_handle.device.limits().max_texture_dimension_2d,
+                    ) {
+                        let handle =
+                            dynamic_textures.resolve_or_upload_nv12(renderer, device_handle, nv12);
+                        peniko::Brush::Image(ImageBrush {
+                            image: handle,
+                            sampler: nv12.sampler,
+                        })
+                    } else {
+                        let converted = nv12.to_rgba_image_data();
+                        let brush = ImageBrush {
+                            image: converted,
+                            sampler: nv12.sampler,
+                        };
+                        self.inner
+                            .fill(style, transform, &brush, brush_transform, shape);
+                        return;
+                    }
+                } else {
+                    BrushRef::Solid(Color::TRANSPARENT)
+                }
+            }
         };
 
         self.inner

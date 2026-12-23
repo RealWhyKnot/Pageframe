@@ -7,175 +7,34 @@ use ::vello::Renderer as VelloRenderer;
 use peniko::{ImageAlphaType, ImageData, ImageFormat};
 use rustc_hash::FxHashMap;
 use wgpu::{
-    BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
-    BindGroupLayoutEntry, BindingResource, BindingType, ColorTargetState, ColorWrites,
-    CommandEncoder, CommandEncoderDescriptor, Device, Extent3d, FragmentState, LoadOp,
-    MultisampleState, Operations, Origin3d, PipelineLayoutDescriptor, PrimitiveState,
-    RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor,
-    ShaderModuleDescriptor, ShaderSource, ShaderStages, StoreOp, TexelCopyBufferLayout,
-    TexelCopyTextureInfo, Texture, TextureAspect, TextureDescriptor, TextureDimension,
-    TextureFormat, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
-    TextureViewDimension, VertexState,
+    CommandEncoderDescriptor, Extent3d, Origin3d, TexelCopyBufferLayout, TexelCopyTextureInfo,
+    Texture, TextureAspect, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
+    TextureView, TextureViewDescriptor,
 };
 
+use super::bgra_blit::{BgraBlitter, BgraStaging, create_bgra_staging};
+use super::nv12_blit::{Nv12Blitter, Nv12Staging, write_nv12_planes};
 use super::shared::lock;
 use crate::wgpu_context::DeviceHandle;
+use crate::{Nv12ColorSpace, Nv12Image, nv12_expected_len};
 
 pub(super) const MIN_DYNAMIC_DIM: u32 = 128;
 const EVICT_AFTER_FRAMES: u64 = 3;
-const STAGING_EVICT_AFTER_FRAMES: u64 = 1;
-
-const BGRA_BLIT_SHADER: &str = r"
-struct VertexOutput {
-    @builtin(position) position: vec4<f32>,
-};
-
-@vertex
-fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
-    var out: VertexOutput;
-    let x = f32((vertex_index << 1u) & 2u);
-    let y = f32(vertex_index & 2u);
-    out.position = vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
-    return out;
-}
-
-@group(0) @binding(0) var src: texture_2d<f32>;
-
-@fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let c = textureLoad(src, vec2<i32>(in.position.xy), 0);
-    return vec4<f32>(c.rgb, 1.0);
-}
-";
-
-struct BgraBlitter {
-    pipeline: RenderPipeline,
-    bind_group_layout: BindGroupLayout,
-}
-
-impl BgraBlitter {
-    fn new(device: &Device) -> Self {
-        let shader = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("pageframe-render bgra blit shader"),
-            source: ShaderSource::Wgsl(BGRA_BLIT_SHADER.into()),
-        });
-        let bind_group_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("pageframe-render bgra blit bind group layout"),
-            entries: &[BindGroupLayoutEntry {
-                binding: 0,
-                visibility: ShaderStages::FRAGMENT,
-                ty: BindingType::Texture {
-                    sample_type: TextureSampleType::Float { filterable: false },
-                    view_dimension: TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            }],
-        });
-        let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-            label: Some("pageframe-render bgra blit pipeline layout"),
-            bind_group_layouts: &[Some(&bind_group_layout)],
-            immediate_size: 0,
-        });
-        let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("pageframe-render bgra blit pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[],
-            },
-            fragment: Some(FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(ColorTargetState {
-                    format: TextureFormat::Rgba8Unorm,
-                    blend: None,
-                    write_mask: ColorWrites::ALL,
-                })],
-            }),
-            primitive: PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        Self {
-            pipeline,
-            bind_group_layout,
-        }
-    }
-
-    fn blit(&self, encoder: &mut CommandEncoder, bind_group: &BindGroup, target: &TextureView) {
-        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-            label: Some("pageframe-render bgra blit pass"),
-            color_attachments: &[Some(RenderPassColorAttachment {
-                view: target,
-                depth_slice: None,
-                resolve_target: None,
-                ops: Operations {
-                    load: LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, bind_group, &[]);
-        pass.draw(0..3, 0..1);
-    }
-}
-
-struct BgraStaging {
-    texture: Texture,
-    bind_group: BindGroup,
-}
-
-fn create_bgra_staging(
-    device: &Device,
-    layout: &BindGroupLayout,
-    width: u32,
-    height: u32,
-) -> BgraStaging {
-    let texture = device.create_texture(&TextureDescriptor {
-        label: Some("pageframe-render bgra staging texture"),
-        size: Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: TextureDimension::D2,
-        format: TextureFormat::Bgra8Unorm,
-        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
-    let view = texture.create_view(&TextureViewDescriptor::default());
-    let bind_group = device.create_bind_group(&BindGroupDescriptor {
-        label: Some("pageframe-render bgra staging bind group"),
-        layout,
-        entries: &[BindGroupEntry {
-            binding: 0,
-            resource: BindingResource::TextureView(&view),
-        }],
-    });
-    BgraStaging {
-        texture,
-        bind_group,
-    }
-}
+const STAGING_EVICT_AFTER_FRAMES: u64 = 8;
 
 struct PendingBlit {
     width: u32,
     height: u32,
     index: usize,
     staging: BgraStaging,
+}
+
+struct PendingNv12Blit {
+    width: u32,
+    height: u32,
+    index: usize,
+    color_space: Nv12ColorSpace,
+    staging: Nv12Staging,
 }
 
 struct PooledStaging<Resource> {
@@ -377,9 +236,26 @@ pub(super) struct DynamicTexturePool {
     blitter: Option<BgraBlitter>,
     staging_pool: StagingPool<BgraStaging>,
     pending_blits: Vec<PendingBlit>,
+    nv12_blitter: Option<Nv12Blitter>,
+    nv12_staging_pool: StagingPool<Nv12Staging>,
+    pending_nv12_blits: Vec<PendingNv12Blit>,
 }
 
 impl DynamicTexturePool {
+    pub(super) fn is_nv12_eligible(image: &Nv12Image, max_dim: u32) -> bool {
+        if image.width < MIN_DYNAMIC_DIM
+            || image.height < MIN_DYNAMIC_DIM
+            || image.width > max_dim
+            || image.height > max_dim
+        {
+            return false;
+        }
+        let Some(expected) = nv12_expected_len(image.width, image.height) else {
+            return false;
+        };
+        image.data.data().len() == expected
+    }
+
     pub(super) fn is_eligible(image: &ImageData, max_dim: u32) -> bool {
         if !matches!(image.format, ImageFormat::Rgba8 | ImageFormat::Bgra8)
             || image.alpha_type != ImageAlphaType::Alpha
@@ -402,23 +278,21 @@ impl DynamicTexturePool {
 
     pub(super) fn begin_frame(&mut self) {
         self.pending_blits.clear();
+        self.pending_nv12_blits.clear();
         self.inner.begin_frame();
     }
 
-    pub(super) fn resolve_or_upload(
+    fn resolve_target_slot(
         &mut self,
         renderer: &Mutex<VelloRenderer>,
         device_handle: &DeviceHandle,
-        image: &ImageData,
-    ) -> &ImageData {
-        let width = image.width;
-        let height = image.height;
-        let blob_id = image.data.id();
-        let bytes = image.data.data();
-
-        let index = match self.inner.classify(width, height, blob_id) {
-            ResolveResult::Hit(index) => return &self.inner.slot(width, height, index).handle,
-            ResolveResult::Reuse(index) => index,
+        width: u32,
+        height: u32,
+        blob_id: u64,
+    ) -> (usize, bool) {
+        match self.inner.classify(width, height, blob_id) {
+            ResolveResult::Hit(index) => (index, true),
+            ResolveResult::Reuse(index) => (index, false),
             ResolveResult::Create => {
                 let texture = device_handle.device.create_texture(&TextureDescriptor {
                     label: Some("pageframe-render dynamic texture"),
@@ -437,7 +311,7 @@ impl DynamicTexturePool {
                     view_formats: &[],
                 });
                 let handle = lock(renderer).register_texture(texture.clone());
-                self.inner.insert_new(
+                let index = self.inner.insert_new(
                     width,
                     height,
                     blob_id,
@@ -446,9 +320,63 @@ impl DynamicTexturePool {
                         target_view: None,
                         handle,
                     },
-                )
+                );
+                (index, false)
             }
-        };
+        }
+    }
+
+    pub(super) fn resolve_or_upload_nv12(
+        &mut self,
+        renderer: &Mutex<VelloRenderer>,
+        device_handle: &DeviceHandle,
+        image: &Nv12Image,
+    ) -> &ImageData {
+        let width = image.width;
+        let height = image.height;
+        let blob_id = image.data.id();
+        let (index, hit) =
+            self.resolve_target_slot(renderer, device_handle, width, height, blob_id);
+        if hit {
+            return &self.inner.slot(width, height, index).handle;
+        }
+        let blitter = self
+            .nv12_blitter
+            .get_or_insert_with(|| Nv12Blitter::new(&device_handle.device));
+        let staging = self
+            .nv12_staging_pool
+            .take(width, height)
+            .unwrap_or_else(|| blitter.create_staging(&device_handle.device, width, height));
+        let slot = self.inner.slot_mut(width, height, index);
+        slot.target_view
+            .get_or_insert_with(|| slot.texture.create_view(&TextureViewDescriptor::default()));
+        write_nv12_planes(device_handle, &staging, width, height, image.data.data());
+        self.pending_nv12_blits.push(PendingNv12Blit {
+            width,
+            height,
+            index,
+            color_space: image.color_space,
+            staging,
+        });
+        &slot.handle
+    }
+
+    pub(super) fn resolve_or_upload(
+        &mut self,
+        renderer: &Mutex<VelloRenderer>,
+        device_handle: &DeviceHandle,
+        image: &ImageData,
+    ) -> &ImageData {
+        let width = image.width;
+        let height = image.height;
+        let blob_id = image.data.id();
+        let bytes = image.data.data();
+
+        let (index, hit) =
+            self.resolve_target_slot(renderer, device_handle, width, height, blob_id);
+        if hit {
+            return &self.inner.slot(width, height, index).handle;
+        }
 
         match image.format {
             ImageFormat::Rgba8 => {
@@ -486,28 +414,54 @@ impl DynamicTexturePool {
     }
 
     pub(super) fn flush(&mut self, device_handle: &DeviceHandle) {
-        if self.pending_blits.is_empty() {
+        if self.pending_blits.is_empty() && self.pending_nv12_blits.is_empty() {
             return;
         }
-        let Some(blitter) = &self.blitter else {
-            self.pending_blits.clear();
-            return;
-        };
         let current_frame = self.inner.frame_counter();
         let mut encoder = device_handle
             .device
             .create_command_encoder(&CommandEncoderDescriptor {
-                label: Some("pageframe-render bgra blit"),
+                label: Some("pageframe-render dynamic texture blit"),
             });
-        for blit in self.pending_blits.drain(..) {
-            let slot = self.inner.slot(blit.width, blit.height, blit.index);
-            if let Some(target_view) = &slot.target_view {
-                blitter.blit(&mut encoder, &blit.staging.bind_group, target_view);
+        let mut has_work = false;
+        if let Some(blitter) = &self.blitter {
+            for blit in self.pending_blits.drain(..) {
+                let slot = self.inner.slot(blit.width, blit.height, blit.index);
+                if let Some(target_view) = &slot.target_view {
+                    blitter.blit(&mut encoder, &blit.staging.bind_group, target_view);
+                    has_work = true;
+                }
+                self.staging_pool
+                    .release(blit.width, blit.height, blit.staging, current_frame);
             }
-            self.staging_pool
-                .release(blit.width, blit.height, blit.staging, current_frame);
+        } else {
+            self.pending_blits.clear();
         }
-        device_handle.queue.submit([encoder.finish()]);
+        if let Some(nv12_blitter) = &self.nv12_blitter {
+            for blit in self.pending_nv12_blits.drain(..) {
+                let slot = self.inner.slot(blit.width, blit.height, blit.index);
+                if let Some(target_view) = &slot.target_view {
+                    nv12_blitter.blit(
+                        &mut encoder,
+                        &blit.staging.bind_group,
+                        target_view,
+                        blit.color_space,
+                    );
+                    has_work = true;
+                }
+                self.nv12_staging_pool.release(
+                    blit.width,
+                    blit.height,
+                    blit.staging,
+                    current_frame,
+                );
+            }
+        } else {
+            self.pending_nv12_blits.clear();
+        }
+        if has_work {
+            device_handle.queue.submit([encoder.finish()]);
+        }
     }
 
     pub(super) fn mark_dirty(&mut self, renderer: &mut VelloRenderer) {
@@ -519,12 +473,17 @@ impl DynamicTexturePool {
         self.inner
             .evict_stale(|entry| renderer.unregister_texture(entry.handle));
         self.staging_pool.evict_stale(self.inner.frame_counter());
+        self.nv12_staging_pool
+            .evict_stale(self.inner.frame_counter());
     }
 
     pub(super) fn clear(&mut self, renderer: &mut VelloRenderer) {
         self.pending_blits.clear();
+        self.pending_nv12_blits.clear();
         self.staging_pool.clear();
+        self.nv12_staging_pool.clear();
         self.blitter = None;
+        self.nv12_blitter = None;
         self.inner
             .clear(|entry| renderer.unregister_texture(entry.handle));
     }
@@ -858,8 +817,92 @@ mod tests {
         assert!(pool.staging_pool.is_empty());
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn staging_pool_reuses_concurrent_borrows_and_evicts_after_one_idle_frame() {
+    #[ignore = "needs a GPU adapter"]
+    fn nv12_upload_blits_to_rgba_override_texture() {
+        use ::vello::RendererOptions;
+        use peniko::ImageSampler;
+        use std::num::NonZeroUsize;
+
+        let device_handle = test_gpu_device();
+        let renderer = Mutex::new(
+            VelloRenderer::new(
+                &device_handle.device,
+                RendererOptions {
+                    use_cpu: false,
+                    num_init_threads: NonZeroUsize::new(1),
+                    antialiasing_support: ::vello::AaSupport::area_only(),
+                    pipeline_cache: None,
+                },
+            )
+            .expect("vello renderer"),
+        );
+
+        let mut pool = DynamicTexturePool::default();
+        let cases = [
+            (Nv12ColorSpace::Bt709Limited, 16_u8, 128_u8, 128_u8),
+            (Nv12ColorSpace::Bt709Limited, 235_u8, 128_u8, 128_u8),
+            (Nv12ColorSpace::Bt709Limited, 63_u8, 102_u8, 240_u8),
+            (Nv12ColorSpace::Bt709Full, 180_u8, 90_u8, 210_u8),
+            (Nv12ColorSpace::Bt601Limited, 145_u8, 54_u8, 34_u8),
+            (Nv12ColorSpace::Bt601Full, 128_u8, 128_u8, 128_u8),
+        ];
+
+        let mut first_id = None;
+        for (color_space, luma, chroma_u, chroma_v) in cases {
+            let mut nv12 = vec![luma; 128 * 128];
+            for _ in 0..(128 * 128 / 4) {
+                nv12.push(chroma_u);
+                nv12.push(chroma_v);
+            }
+            let expected = crate::nv12_to_rgba(&nv12, 128, 128, color_space);
+            let image = Nv12Image {
+                data: Blob::new(Arc::new(nv12)),
+                width: 128,
+                height: 128,
+                color_space,
+                sampler: ImageSampler::default(),
+            };
+            pool.begin_frame();
+            let handle = pool
+                .resolve_or_upload_nv12(&renderer, &device_handle, &image)
+                .clone();
+            if let Some(prev_id) = first_id {
+                assert_eq!(prev_id, handle.data.id());
+            } else {
+                first_id = Some(handle.data.id());
+            }
+            pool.mark_dirty(&mut lock(&renderer));
+            pool.flush(&device_handle);
+
+            let actual =
+                readback_128_texture(&device_handle, &pool.inner.slot(128, 128, 0).texture);
+            for (idx, (got, want)) in actual
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(expected.as_chunks::<4>().0.iter())
+                .enumerate()
+            {
+                assert!(
+                    got[0].abs_diff(want[0]) <= 2
+                        && got[1].abs_diff(want[1]) <= 2
+                        && got[2].abs_diff(want[2]) <= 2
+                        && got[3] == 255,
+                    "color_space={color_space:?} pixel={idx} got={got:?} want={want:?}"
+                );
+            }
+        }
+
+        pool.clear(&mut lock(&renderer));
+        assert!(pool.nv12_blitter.is_none());
+        assert!(pool.pending_nv12_blits.is_empty());
+        assert!(pool.nv12_staging_pool.is_empty());
+    }
+
+    #[test]
+    fn staging_pool_reuses_concurrent_borrows_and_evicts_after_idle_frames() {
         let mut pool: StagingPool<u32> = StagingPool::default();
         assert_eq!(pool.take(1920, 1080), None);
 
@@ -870,18 +913,18 @@ mod tests {
         let borrowed = pool.take(1920, 1080).expect("reuse pooled staging");
         assert_eq!(borrowed, 2);
         pool.release(1920, 1080, borrowed, 2);
-        pool.evict_stale(2);
+        pool.evict_stale(2 + STAGING_EVICT_AFTER_FRAMES - 1);
         assert_eq!(pool.len(), 2);
 
-        pool.evict_stale(3);
+        pool.evict_stale(2 + STAGING_EVICT_AFTER_FRAMES);
         assert_eq!(pool.len(), 1);
         assert_eq!(pool.take(1920, 1080), Some(2));
         assert!(pool.is_empty());
 
         pool.release(1920, 1080, 2, 3);
-        pool.evict_stale(4);
+        pool.evict_stale(3 + STAGING_EVICT_AFTER_FRAMES);
         assert_eq!(pool.len(), 1);
-        pool.evict_stale(5);
+        pool.evict_stale(4 + STAGING_EVICT_AFTER_FRAMES);
         assert!(pool.is_empty());
 
         pool.release(640, 480, 9, 5);

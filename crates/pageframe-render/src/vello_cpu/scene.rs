@@ -80,8 +80,19 @@ impl VelloCpuScenePainter {
                     .get_or_register(&mut self.resources, image.image),
                 sampler: image.sampler,
             }),
-            Paint::Resource(_) | Paint::Custom(_) => {
-                PaintType::Solid(peniko::color::palette::css::TRANSPARENT)
+            Paint::Resource(_) => PaintType::Solid(peniko::color::palette::css::TRANSPARENT),
+            Paint::Custom(custom) => {
+                if let Some(nv12) = custom.downcast_ref::<crate::Nv12Image>() {
+                    let converted = nv12.to_rgba_image_data();
+                    PaintType::Image(ImageBrush {
+                        image: self
+                            .image_cache
+                            .get_or_register(&mut self.resources, &converted),
+                        sampler: nv12.sampler,
+                    })
+                } else {
+                    PaintType::Solid(peniko::color::palette::css::TRANSPARENT)
+                }
             }
         }
     }

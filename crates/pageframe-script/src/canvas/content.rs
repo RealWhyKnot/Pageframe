@@ -12,7 +12,7 @@ use pageframe_dom::canvas::{
 };
 use pageframe_dom::canvas::{MAX_AREA, Rect};
 use pageframe_dom::local_name;
-use pageframe_dom::node::{PixelFormat, RasterImageData};
+use pageframe_dom::node::{PixelFormat, RasterImageData, nv12_to_rgba};
 
 use super::ops::{apply, arg, finite, index_size, nums, required};
 use super::{GradientData, bytes_value, canvas_of, gradient_object};
@@ -390,6 +390,7 @@ pub(super) fn draw_image(
             let pixels = raster.data.as_ref();
             let opaque = known_opaque
                 || raster.opaque
+                || matches!(raster.format, PixelFormat::Nv12(_))
                 || (raster.format == PixelFormat::Rgba8
                     && pixels.as_chunks::<4>().0.iter().all(|px| px[3] == 255));
             if raster.format == PixelFormat::Bgra8 && opaque {
@@ -406,6 +407,9 @@ pub(super) fn draw_image(
                     PixelFormat::Rgba8 if opaque => Cow::Borrowed(pixels),
                     PixelFormat::Rgba8 => Cow::Owned(ImageSource::premultiply(pixels)),
                     PixelFormat::Bgra8 => Cow::Owned(ImageSource::from_bgra(pixels, false)),
+                    PixelFormat::Nv12(color) => {
+                        Cow::Owned(nv12_to_rgba(pixels, raster.width, raster.height, color))
+                    }
                 };
                 let image = ImageSource {
                     width: raster.width,

@@ -10,12 +10,13 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use pageframe_dom::node::PixelFormat;
 use url::Url;
 use windows::Win32::Media::MediaFoundation::{
     IMFSample, IMFSourceReader, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
     MF_MT_SUBTYPE, MF_SOURCE_READER_FIRST_AUDIO_STREAM, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
     MF_VERSION, MFAudioFormat_Float, MFMediaType_Audio, MFMediaType_Video, MFSTARTUP_LITE,
-    MFShutdown, MFStartup, MFVideoFormat_RGB32,
+    MFShutdown, MFStartup, MFVideoFormat_NV12, MFVideoFormat_RGB32,
 };
 use windows::Win32::Media::{TIMERR_NOERROR, timeBeginPeriod, timeEndPeriod};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
@@ -125,6 +126,12 @@ struct VideoSample {
     format: VideoFormat,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VideoOutput {
+    Nv12,
+    Rgb32,
+}
+
 impl VideoSample {
     fn into_frame(self, buffers: &mut FrameBuffers) -> windows_core::Result<Frame> {
         let pixels = buffers.convert(&self.sample, &self.format)?;
@@ -132,7 +139,7 @@ impl VideoSample {
             width: self.format.crop.2,
             height: self.format.crop.3,
             pixels,
-            format: pageframe_dom::node::PixelFormat::Bgra8,
+            format: self.format.pixel_format,
             opaque: true,
             media_time: self.time,
         })
@@ -149,7 +156,7 @@ struct Video {
 }
 
 impl Video {
-    fn open(reader: &IMFSourceReader, edit_offset: Option<f64>) -> Result<Self, Failure> {
+    fn select_rgb32(reader: &IMFSourceReader) -> Result<VideoFormat, Failure> {
         select(
             reader,
             MF_SOURCE_READER_FIRST_VIDEO_STREAM.0,
@@ -162,7 +169,30 @@ impl Video {
                 format!("configure RGB32 video output: {error}"),
             )
         })?;
-        let format = VideoFormat::read(reader).map_err(|error| decode_error(&error))?;
+        VideoFormat::read(reader).map_err(|error| decode_error(&error))
+    }
+
+    fn open(
+        reader: &IMFSourceReader,
+        edit_offset: Option<f64>,
+        output: VideoOutput,
+    ) -> Result<Self, Failure> {
+        let format = if output == VideoOutput::Nv12
+            && select(
+                reader,
+                MF_SOURCE_READER_FIRST_VIDEO_STREAM.0,
+                &MFMediaType_Video,
+                &MFVideoFormat_NV12,
+            )
+            .is_ok()
+        {
+            match VideoFormat::read(reader) {
+                Ok(format) if format.supports_nv12() => format,
+                _ => Self::select_rgb32(reader)?,
+            }
+        } else {
+            Self::select_rgb32(reader)?
+        };
         Ok(Self {
             format,
             edit_offset,
@@ -184,7 +214,11 @@ impl Video {
             let sample = reader.read_sample(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0, shared)?;
             self.eos = sample.end;
             if sample.changed {
-                self.format = VideoFormat::read(reader.get()?)?;
+                let format = VideoFormat::read(reader.get()?)?;
+                if matches!(format.pixel_format, PixelFormat::Nv12(_)) && !format.supports_nv12() {
+                    return Err(windows::Win32::Foundation::E_UNEXPECTED.into());
+                }
+                self.format = format;
             }
             if let Some((sample, time)) = sample.data {
                 if let Some(offset) = self.edit_offset.take()
@@ -348,6 +382,7 @@ struct Session<'a> {
     url: &'a Url,
     http: &'a HttpClient,
     hardware: bool,
+    video_output: VideoOutput,
     reader: Reader,
     buffers: FrameBuffers,
     video: Option<Video>,
@@ -366,19 +401,19 @@ impl<'a> Session<'a> {
         shared: &'a Arc<Shared>,
     ) -> Result<Self, Failure> {
         let session = if kind == ElementKind::Video {
-            match Self::open_with_decoder(url, kind, http, shared, true) {
+            match Self::open_with_decoder(url, kind, http, shared, true, VideoOutput::Nv12) {
                 Err(failure)
                     if failure.code == MEDIA_ERR_DECODE
                         && !shared.is_stopped()
                         && !shared.has_network_error() =>
                 {
                     tracing::debug!(reason = %failure.message, "Using software video decoding");
-                    Self::open_with_decoder(url, kind, http, shared, false)?
+                    Self::open_with_decoder(url, kind, http, shared, false, VideoOutput::Nv12)?
                 }
                 result => result?,
             }
         } else {
-            Self::open_with_decoder(url, kind, http, shared, false)?
+            Self::open_with_decoder(url, kind, http, shared, false, VideoOutput::Rgb32)?
         };
         let (width, height) = session
             .video
@@ -403,6 +438,7 @@ impl<'a> Session<'a> {
         http: &'a HttpClient,
         shared: &'a Arc<Shared>,
         mut hardware: bool,
+        video_output: VideoOutput,
     ) -> Result<Self, Failure> {
         let (reader, edit_offset) =
             open_reader(url, http, shared, &mut hardware, kind == ElementKind::Video)?;
@@ -412,10 +448,17 @@ impl<'a> Session<'a> {
         let video = if kind == ElementKind::Video
             && has_stream(&reader, MF_SOURCE_READER_FIRST_VIDEO_STREAM.0)
         {
-            Some(Video::open(&reader, edit_offset)?)
+            Some(Video::open(&reader, edit_offset, video_output)?)
         } else {
             None
         };
+        let video_output = video.as_ref().map_or(video_output, |stream| {
+            if matches!(stream.format.pixel_format, PixelFormat::Nv12(_)) {
+                VideoOutput::Nv12
+            } else {
+                VideoOutput::Rgb32
+            }
+        });
         let audio = if has_stream(&reader, MF_SOURCE_READER_FIRST_AUDIO_STREAM.0) {
             match Audio::open(&reader, shared) {
                 Ok(audio) => Some(audio),
@@ -444,6 +487,7 @@ impl<'a> Session<'a> {
             url,
             http,
             hardware,
+            video_output,
             reader: Reader::new(reader),
             buffers: FrameBuffers::default(),
             video,
@@ -477,7 +521,7 @@ impl<'a> Session<'a> {
             } else {
                 edit_offset
             };
-            let mut restored = Video::open(&reader, offset)?;
+            let mut restored = Video::open(&reader, offset, self.video_output)?;
             restored.time_offset = video.time_offset;
             *video = restored;
         }
@@ -512,11 +556,26 @@ impl<'a> Session<'a> {
 
     fn recover(
         &mut self,
-        result: Result<(), Failure>,
+        mut result: Result<(), Failure>,
         to: f64,
         serial: Option<u64>,
         kind: Prime,
     ) -> Result<(), Failure> {
+        if let Err(failure) = &result
+            && self.video_output == VideoOutput::Nv12
+            && failure.code == MEDIA_ERR_DECODE
+            && self.shared.timeline().seek_serial == serial
+            && !self.shared.is_stopped()
+            && !self.shared.has_network_error()
+        {
+            tracing::debug!(reason = %failure.message, "Retrying with RGB32 video output");
+            self.video_output = VideoOutput::Rgb32;
+            if let Some(video) = self.video.as_mut() {
+                video.pending = None;
+            }
+            self.reader.retire();
+            result = self.read_prime(to, serial, kind);
+        }
         if let Err(failure) = &result
             && self.hardware
             && failure.code == MEDIA_ERR_DECODE

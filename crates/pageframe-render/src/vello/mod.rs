@@ -3,9 +3,11 @@
 
 mod backends;
 mod bgra;
+mod bgra_blit;
 mod dynamic_textures;
 #[cfg(not(target_arch = "wasm32"))]
 mod image_renderer;
+mod nv12_blit;
 #[cfg(not(target_arch = "wasm32"))]
 mod pipeline_cache;
 mod scene;
