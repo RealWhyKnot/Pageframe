@@ -19,6 +19,10 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **dom:** Scroll while holding and selecting (bbf96c1)
 - **dom:** Scroll with the keyboard (0b2b038)
 - Report every scroll like Chrome (9b61354)
+- **script:** Report focus moved by scripts (70eb8bd)
+- **dom:** Step numbers and radios with arrows (1262d22)
+- **dom:** Report changes of text fields (e2a6452)
+- **dom:** Move by word like Chrome (ade1f4d)
 
 ### Changed
 
@@ -27,6 +31,8 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - Speed up video blits and blurs (bee153a)
 - **paint:** Skip work for unseen content (7922de5)
 - **dom:** Skip far rows in long lists (109b343)
+- **render:** Cache blit binds and pipelines (1a9006c)
+- **media:** Decode video directly via nv12 (9f13d16)
 
 ### Fixed
 
@@ -46,6 +52,8 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **dom:** Shorten bars beside resize handles (bcbcacb)
 - **dom:** Leave Alt and Win keys to the system (fdf813e)
 - **dom:** Clear floats at line breaks (3b401ee)
+- **dom:** Put rtl frame bars on the left (e9977b9)
+- **dom:** Build without floats cleanly (6fa7432)
 
 ---
 
