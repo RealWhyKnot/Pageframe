@@ -54,6 +54,7 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **dom:** Clear floats at line breaks (3b401ee)
 - **dom:** Put rtl frame bars on the left (e9977b9)
 - **dom:** Build without floats cleanly (6fa7432)
+- Override domutils to patched 4.1.x (5cd2b26)
 
 ---
 
