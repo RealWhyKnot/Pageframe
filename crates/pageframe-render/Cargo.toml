@@ -68,7 +68,7 @@ vello = { version = "0.11", path = "../../vendor/vello", features = ["wgpu"], op
 vello_common = { git = "https://github.com/DioxusLabs/vello", rev = "be500db2b3a9cb3613de0e2c43f9358635c1f309", optional = true }
 vello_cpu = { git = "https://github.com/DioxusLabs/vello", rev = "be500db2b3a9cb3613de0e2c43f9358635c1f309", default-features = false, features = ["std", "text", "u8_pipeline"], optional = true }
 web-time = { workspace = true, optional = true }
-wgpu = { version = "30", optional = true }
+wgpu = { version = "31", optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 pollster = { workspace = true, optional = true }
