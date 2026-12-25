@@ -143,6 +143,7 @@ pub(super) fn create_bgra_staging(
         format: TextureFormat::Bgra8Unorm,
         usage: TextureUsages::COPY_DST | TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = texture.create_view(&TextureViewDescriptor::default());
     let bind_group = device.create_bind_group(&BindGroupDescriptor {

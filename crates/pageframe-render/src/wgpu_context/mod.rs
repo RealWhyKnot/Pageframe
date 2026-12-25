@@ -58,6 +58,7 @@ impl DeviceHandle {
             memory_hints: MemoryHints::MemoryUsage,
             trace: wgpu::Trace::default(),
             experimental_features: wgpu::ExperimentalFeatures::default(),
+            default_queue: wgpu::QueueDescriptor::default(),
         };
         let (device, queue) = adapter.request_device(&descriptor).await?;
 

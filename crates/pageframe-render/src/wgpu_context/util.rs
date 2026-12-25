@@ -51,6 +51,7 @@ pub(super) fn create_texture(
         usage,
         format,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
 
     texture.create_view(&wgpu::TextureViewDescriptor::default())

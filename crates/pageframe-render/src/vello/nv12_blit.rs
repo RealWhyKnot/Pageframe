@@ -197,6 +197,7 @@ impl Nv12Blitter {
             format: TextureFormat::R8Unorm,
             usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let uv_texture = device.create_texture(&TextureDescriptor {
             label: Some("pageframe-render nv12 uv staging"),
@@ -211,6 +212,7 @@ impl Nv12Blitter {
             format: TextureFormat::Rg8Unorm,
             usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let y_view = y_texture.create_view(&TextureViewDescriptor::default());
         let uv_view = uv_texture.create_view(&TextureViewDescriptor::default());

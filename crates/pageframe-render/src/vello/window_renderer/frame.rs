@@ -210,6 +210,7 @@ pub(super) fn frame_target(surface: &SurfaceRenderer<'_>) -> TextureView {
             format: TextureFormat::Rgba8Unorm,
             usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
         .create_view(&wgpu::TextureViewDescriptor::default())
 }

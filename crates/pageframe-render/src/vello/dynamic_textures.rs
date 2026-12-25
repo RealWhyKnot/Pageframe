@@ -309,6 +309,7 @@ impl DynamicTexturePool {
                         | TextureUsages::COPY_DST
                         | TextureUsages::RENDER_ATTACHMENT,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 });
                 let handle = lock(renderer).register_texture(texture.clone());
                 let index = self.inner.insert_new(

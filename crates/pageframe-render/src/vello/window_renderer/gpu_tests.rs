@@ -213,6 +213,7 @@ fn read_back(renderer: &VelloWindowRenderer, scene: &VelloScene) -> Vec<u8> {
         format: TextureFormat::Rgba8Unorm,
         usage: TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     lock(&active.renderer.vello)
