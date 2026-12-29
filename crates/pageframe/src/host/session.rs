@@ -19,6 +19,7 @@ use crate::error::Error;
 type IpcHandler = Box<dyn FnMut(&IpcRequest) -> IpcReply>;
 type PostHandler = Box<dyn FnMut(&str)>;
 type NavigationPolicy = Box<dyn FnMut(&Url) -> bool>;
+type IpcPolicy = Box<dyn FnMut(Option<&Url>) -> bool>;
 
 const MAX_IPC_ROUNDS: usize = 64;
 const MAX_EVENTS: usize = 256;
@@ -26,6 +27,7 @@ const MAX_EVENTS: usize = 256;
 pub struct HostSession {
     doc: ScriptDocument,
     url: Option<Url>,
+    trusted_origin: Option<Url>,
     loader: Loader,
     shared: Arc<Shared>,
     waker: Waker,
@@ -38,6 +40,7 @@ pub struct HostSession {
     ipc: Option<IpcHandler>,
     post: Option<PostHandler>,
     policy: Option<NavigationPolicy>,
+    ipc_policy: Option<IpcPolicy>,
     events: Vec<HostEvent>,
     dirty: bool,
     fresh: bool,
@@ -94,6 +97,7 @@ impl HostSession {
         let initial = loader.load(&source, viewport, false)?;
         Ok(Self {
             doc: initial.doc,
+            trusted_origin: initial.url.clone(),
             url: initial.url,
             loader,
             waker: waker(&shared),
@@ -107,6 +111,7 @@ impl HostSession {
             ipc: None,
             post: None,
             policy: None,
+            ipc_policy: None,
             events: Vec::new(),
             dirty: true,
             fresh: true,
@@ -157,7 +162,14 @@ impl HostSession {
         self.policy = Some(Box::new(policy));
     }
 
+    pub fn on_ipc_policy(&mut self, policy: impl FnMut(Option<&Url>) -> bool + 'static) {
+        self.ipc_policy = Some(Box::new(policy));
+    }
+
     pub fn emit(&mut self, channel: &str, payload: &Value) {
+        if !self.ipc_allowed() {
+            return;
+        }
         self.doc.emit_ipc(channel, &json(payload));
         self.drain_ipc();
     }
@@ -501,12 +513,26 @@ impl HostSession {
         self.shared.wake();
     }
 
+    fn ipc_allowed(&mut self) -> bool {
+        if let Some(policy) = &mut self.ipc_policy {
+            return policy(self.url.as_ref());
+        }
+        match (&self.trusted_origin, &self.url) {
+            (Some(trusted), Some(current)) => same_ipc_origin(trusted, current),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
     fn dispatch_ipc(&mut self, message: IpcMessage) {
         match message {
             IpcMessage::Invoke { id, channel, .. } if channel == URL_CHANNEL => {
                 self.doc.settle_ipc(id, Err("reserved IPC channel"));
             }
             IpcMessage::Post(text) => {
+                if !self.ipc_allowed() {
+                    return;
+                }
                 if let Some(post) = &mut self.post {
                     post(&text);
                 }
@@ -516,6 +542,11 @@ impl HostSession {
                 channel,
                 payload,
             } => {
+                if !self.ipc_allowed() {
+                    self.doc
+                        .settle_ipc(id, Err("IPC blocked for untrusted origin"));
+                    return;
+                }
                 let request = IpcRequest {
                     id,
                     channel,
@@ -532,6 +563,16 @@ impl HostSession {
                 }
             }
         }
+    }
+}
+
+fn same_ipc_origin(trusted: &Url, current: &Url) -> bool {
+    if trusted.origin().is_tuple() {
+        trusted.origin() == current.origin()
+    } else if trusted.as_str() == "about:blank" {
+        current.as_str() == "about:blank"
+    } else {
+        current.as_str() != "about:blank" && same_authority(trusted, current)
     }
 }
 

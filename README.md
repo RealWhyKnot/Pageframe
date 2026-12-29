@@ -91,10 +91,11 @@ Inside handlers, `ui.select(selector)` returns a `Selection` with readers (`text
 `HostSession` loads a URL or HTML string, runs its JavaScript, and accepts input from your window loop; `PageframeHost` wraps it in a window.
 
 - `on_ipc` handles `ipc.invoke(channel, payload)` from JS; `emit` pushes events to `ipc.on(channel, listener)`.
+- `on_ipc_policy` controls which origins can call IPC (defaults to the initial page origin only).
 - `on_navigation` controls link navigation (defaults to same-origin only).
 - `take_events` yields title, cursor, clipboard, and navigation events for your window.
 
-Because page scripts can call IPC handlers, check `session.url()` before acting on requests if a session can visit remote sites.
+IPC and `emit` stay restricted to the initial origin even if `on_navigation` permits remote pages, unless `on_ipc_policy` explicitly allows another origin.
 
 ## Features and DevTools
 
