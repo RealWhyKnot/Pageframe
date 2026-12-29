@@ -20,6 +20,7 @@ pub(crate) struct ViewportBars {
     pub(crate) custom_source: Option<NodeId>,
     pub(crate) shown: ShownScrollbars,
     pub(crate) is_on_left: bool,
+    pub(crate) is_right_to_left: bool,
     pub(crate) insets: taffy::Rect<f32>,
     pub(crate) content: taffy::Size<f32>,
 }
@@ -49,6 +50,7 @@ impl ViewportBars {
             custom: None,
         },
         is_on_left: false,
+        is_right_to_left: false,
         insets: taffy::Rect::ZERO,
         content: taffy::Size::ZERO,
     };
@@ -134,6 +136,7 @@ impl BaseDocument {
             custom_source,
             shown,
             is_on_left: self.viewport_bar_is_on_left(),
+            is_right_to_left: self.page_is_right_to_left(),
             insets,
             content: self.viewport_content_size(),
         };
@@ -231,15 +234,17 @@ impl BaseDocument {
             .find_map(|node| Some((node.id, node.custom_scrollbar()?.sizes)))
     }
 
+    pub(crate) fn page_is_right_to_left(&self) -> bool {
+        self.find_body_node()
+            .or_else(|| self.try_root_element())
+            .and_then(crate::Node::primary_styles)
+            .is_some_and(|style| {
+                style.clone_direction() == Direction::Rtl && !style.writing_mode.is_vertical()
+            })
+    }
+
     fn viewport_bar_is_on_left(&self) -> bool {
-        self.subdocument_depth > 0
-            && self
-                .find_body_node()
-                .or_else(|| self.try_root_element())
-                .and_then(crate::Node::primary_styles)
-                .is_some_and(|style| {
-                    style.clone_direction() == Direction::Rtl && !style.writing_mode.is_vertical()
-                })
+        self.subdocument_depth > 0 && self.page_is_right_to_left()
     }
 
     pub(crate) fn viewport_insets(&self, shown: ShownScrollbars) -> taffy::Rect<f32> {

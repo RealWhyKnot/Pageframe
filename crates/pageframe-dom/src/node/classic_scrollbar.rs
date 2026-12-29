@@ -284,12 +284,18 @@ impl Node {
         let full = tree.viewport_size();
         let visible = tree.visible_viewport_size();
         let room = |content: f32, visible: f32| f64::from(content - visible).max(0.0);
+        let room_x = room(bars.content.width, visible.width);
+        let (min_x, max_x) = if bars.is_right_to_left {
+            (-room_x, 0.0)
+        } else {
+            (0.0, room_x)
+        };
         BarHost {
             port: Rect::new(0.0, 0.0, f64::from(full.width), f64::from(full.height)),
             is_on_left: bars.is_on_left,
-            min: crate::Point::ZERO,
+            min: crate::Point { x: min_x, y: 0.0 },
             max: crate::Point {
-                x: room(bars.content.width, visible.width),
+                x: max_x,
                 y: room(bars.content.height, visible.height),
             },
             offset: tree.viewport_scroll(),

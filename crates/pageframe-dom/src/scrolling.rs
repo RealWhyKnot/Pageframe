@@ -149,7 +149,7 @@ fn ease_in_out_cubic(progress: f64) -> f64 {
     }
 }
 
-fn page_reach(node: &crate::Node) -> Option<taffy::Size<f32>> {
+fn page_reach(node: &crate::Node, right_edge: Option<f32>) -> Option<taffy::Size<f32>> {
     let style = node.primary_styles()?;
     if style.clone_position() != Position::Absolute || node.flags.is_in_top_layer() {
         return None;
@@ -159,7 +159,10 @@ fn page_reach(node: &crate::Node) -> Option<taffy::Size<f32>> {
     let end =
         |start: f32, reach: f64| start + num_traits::ToPrimitive::to_f32(&reach).unwrap_or(0.0);
     Some(taffy::Size {
-        width: end(layout.location.x, reach.x1),
+        width: match right_edge {
+            Some(right) => right - end(layout.location.x, reach.x0),
+            None => end(layout.location.x, reach.x1),
+        },
         height: end(layout.location.y, reach.y1),
     })
 }
@@ -431,16 +434,21 @@ impl BaseDocument {
                 let (window_width, window_height) = self.visible_viewport();
                 let current = self.viewport_scroll();
                 let (overflow_x, overflow_y) = self.viewport_overflow();
-                let range = |content: f64, window: f64, overflow: Overflow, current: f64| {
-                    let max = (content - window).max(0.0);
+                let room_x = (content_width - window_width).max(0.0);
+                let room_y = (content_height - window_height).max(0.0);
+                let range = |min: f64, max: f64, overflow: Overflow, current: f64| {
                     if include_hidden || !matches!(overflow, Overflow::Hidden | Overflow::Clip) {
-                        (0.0, max)
+                        (min, max)
                     } else {
-                        (current.clamp(0.0, max), current.clamp(0.0, max))
+                        (current.clamp(min, max), current.clamp(min, max))
                     }
                 };
-                let (min_x, max_x) = range(content_width, window_width, overflow_x, current.x);
-                let (min_y, max_y) = range(content_height, window_height, overflow_y, current.y);
+                let (min_x, max_x) = if self.page_is_right_to_left() {
+                    range(-room_x, 0.0, overflow_x, current.x)
+                } else {
+                    range(0.0, room_x, overflow_x, current.x)
+                };
+                let (min_y, max_y) = range(0.0, room_y, overflow_y, current.y);
                 let min = Point { x: min_x, y: min_y };
                 let max = Point { x: max_x, y: max_y };
                 (current, min, max)
@@ -510,10 +518,13 @@ impl BaseDocument {
                 width: size.width.max(root.scroll_width()),
                 height: size.height.max(root.scroll_height()),
             };
+            let right_edge = self
+                .page_is_right_to_left()
+                .then(|| self.nodes.layout_viewport_size().width);
             root.hoisted_children()
                 .iter()
                 .filter_map(|&id| self.nodes.get(id))
-                .filter_map(page_reach)
+                .filter_map(|node| page_reach(node, right_edge))
                 .fold(in_flow, |content, reach| taffy::Size {
                     width: content.width.max(reach.width),
                     height: content.height.max(reach.height),
