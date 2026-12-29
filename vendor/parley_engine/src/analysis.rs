@@ -848,15 +848,6 @@ pub(crate) fn analyze_text(
         {
             is_word = true;
         }
-        if !is_word
-            && is_grapheme_start
-            && prev_char.is_some_and(|before: char| {
-                (separates_words(ch) && !before.is_numeric())
-                    || (separates_words(before) && !ch.is_numeric())
-            })
-        {
-            is_word = true;
-        }
 
         let is_icu_line = if let Some(&l) = lb_iter.peek()
             && *l == byte_pos
@@ -1045,6 +1036,8 @@ pub(crate) fn analyze_text(
         ));
     }
 
+    split_words_at_separators(text, &mut analysis.info);
+
     for (from, to) in moved_opportunities {
         analysis.info[from].flags &= !CharInfo::SOFT_WRAP_OPPORTUNITY_MASK;
         analysis.info[to].flags |= CharInfo::SOFT_WRAP_OPPORTUNITY_MASK;
@@ -1141,11 +1134,39 @@ pub(crate) fn contributes_to_shaping(general_category: GeneralCategory, script: 
     !(general_category == GeneralCategory::Format && script != Script::Inherited)
 }
 
-/// Whether this is a full stop or colon. Browsers end words at one between letters (`example.com`
-/// is three segments), while UAX #29 rules WB6 and WB7 keep them together.
-#[inline(always)]
-fn separates_words(ch: char) -> bool {
-    matches!(ch, '.' | ':' | '\u{fe55}' | '\u{ff0e}' | '\u{ff1a}')
+/// Adds word boundaries around full stops and colons between letters. Browsers end words there
+/// (`example.com` is three segments), while UAX #29 rules WB6 and WB7 keep them together.
+///
+/// This is its own pass because the main loop is hot and few texts have such a separator.
+fn split_words_at_separators(text: &str, info: &mut [CharInfo]) {
+    let is_separator = |ch: char| matches!(ch, '.' | ':' | '\u{fe55}' | '\u{ff0e}' | '\u{ff1a}');
+    let (mut counted_bytes, mut char_idx) = (0, 0);
+    for (byte_pos, _) in text
+        .bytes()
+        .enumerate()
+        .filter(|(_, byte)| matches!(byte, b'.' | b':' | 0xef))
+    {
+        let mut rest = text[byte_pos..].chars();
+        let (Some(separator), Some(after)) = (rest.next(), rest.next()) else {
+            continue;
+        };
+        if !is_separator(separator) || after == ' ' {
+            continue;
+        }
+        let before = &text[counted_bytes..byte_pos];
+        char_idx += before.chars().count();
+        counted_bytes = byte_pos;
+        let follows_number = text[..byte_pos]
+            .chars()
+            .next_back()
+            .is_none_or(char::is_numeric);
+        if !follows_number && info[char_idx].is_grapheme_start() {
+            info[char_idx].flags |= CharInfo::WORD_BOUNDARY_MASK;
+        }
+        if !after.is_numeric() && info[char_idx + 1].is_grapheme_start() {
+            info[char_idx + 1].flags |= CharInfo::WORD_BOUNDARY_MASK;
+        }
+    }
 }
 
 /// Whether ICU4X has a word-segmentation dictionary for this script.
