@@ -382,6 +382,7 @@ pub const INLINE_EDGE_END: &str = "\u{2060}";
 pub const INLINE_MARGIN_START: &str = "\u{2064}";
 pub const INLINE_MARGIN_END: &str = "\u{feff}";
 pub const INLINE_BREAK: &str = "\u{200b}";
+pub(crate) const INLINE_BREAK_CHAR: char = '\u{200b}';
 
 #[must_use]
 pub fn is_bidi_control(ch: char) -> bool {
@@ -391,15 +392,10 @@ pub fn is_bidi_control(ch: char) -> bool {
 #[must_use]
 pub fn is_inline_spacer(ch: char) -> bool {
     is_bidi_control(ch)
-        || [
-            INLINE_EDGE_START,
-            INLINE_EDGE_END,
-            INLINE_MARGIN_START,
-            INLINE_MARGIN_END,
-            INLINE_BREAK,
-        ]
-        .iter()
-        .any(|spacer| spacer.contains(ch))
+        || matches!(
+            ch,
+            INLINE_BREAK_CHAR | '\u{2060}' | '\u{2063}' | '\u{2064}' | '\u{feff}'
+        )
 }
 
 const LINE_BREAK_OVERRIDE_FN: fn(parley::LineBreakContext) -> Option<bool> = line_break_override;
@@ -411,8 +407,8 @@ fn is_hebrew_letter(ch: char) -> bool {
 }
 
 fn line_break_override(context: parley::LineBreakContext) -> Option<bool> {
-    if INLINE_BREAK.contains(context.before) {
-        return Some(context.after != ' ' && !INLINE_BREAK.contains(context.after));
+    if context.before == INLINE_BREAK_CHAR {
+        return Some(context.after != ' ' && context.after != INLINE_BREAK_CHAR);
     }
     if is_inline_spacer(context.before) || is_inline_spacer(context.after) {
         return None;
