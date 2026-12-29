@@ -23,6 +23,7 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **dom:** Step numbers and radios with arrows (1262d22)
 - **dom:** Report changes of text fields (e2a6452)
 - **dom:** Move by word like Chrome (ade1f4d)
+- **host:** Lock ipc to initial origin (a685e70)
 
 ### Changed
 
@@ -33,6 +34,8 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **dom:** Skip far rows in long lists (109b343)
 - **render:** Cache blit binds and pipelines (1a9006c)
 - **media:** Decode video directly via nv12 (9f13d16)
+- **dom:** Match inline spacers directly (7660eaa)
+- **dom:** Split word dots in own pass (93c49ba)
 
 ### Fixed
 
@@ -55,6 +58,7 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **dom:** Put rtl frame bars on the left (e9977b9)
 - **dom:** Build without floats cleanly (6fa7432)
 - Override domutils to patched 4.1.x (5cd2b26)
+- **dom:** Scroll rtl pages to the left (16c3d44)
 
 ---
 
