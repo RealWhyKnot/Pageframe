@@ -23,6 +23,9 @@ updates:
     open-pull-requests-limit: 5
     cooldown:
       default-days: 7
+    ignore:
+      - dependency-name: smallvec
+        update-types: ["version-update:semver-major"]
     groups:
       cargo:
         update-types: [minor, patch]
