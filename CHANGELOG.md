@@ -36,6 +36,7 @@ Changes to Pageframe, newest first, in the [Keep a Changelog](https://keepachang
 - **media:** Decode video directly via nv12 (9f13d16)
 - **dom:** Match inline spacers directly (7660eaa)
 - **dom:** Split word dots in own pass (93c49ba)
+- **deps:** Bump mimalloc from 0.1.52 to 3.7.3 (4461c33)
 
 ### Fixed
 
