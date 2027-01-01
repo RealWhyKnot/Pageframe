@@ -13,7 +13,7 @@ gpu = ["pageframe-render/vello"]
 cpu = ["pageframe-render/vello-cpu"]
 
 [dependencies]
-mimalloc = "0.1.48"
+mimalloc = "3.7.3"
 pageframe-dom = { workspace = true, features = ["svg", "floats", "system-fonts", "woff", "complex-scripts", "text-transform-icu", "writing-mode"] }
 pageframe-html = {workspace = true }
 pageframe-script = { workspace = true }
