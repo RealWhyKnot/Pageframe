@@ -1065,7 +1065,7 @@ dependencies = [
  "itoa",
  "phf",
  "serde",
- "smallvec",
+ "smallvec 1.16.8",
 ]
 
 [[package]]
@@ -1609,7 +1609,7 @@ dependencies = [
  "parlance",
  "read-fonts 0.41.0",
  "roxmltree",
- "smallvec",
+ "smallvec 1.16.8",
  "windows 0.62.2",
  "windows-core 0.62.2",
  "yeslogic-fontconfig-sys",
@@ -1659,7 +1659,7 @@ dependencies = [
  "futures-core",
  "futures-lite",
  "pin-project",
- "smallvec",
+ "smallvec 1.16.8",
 ]
 
 [[package]]
@@ -1812,7 +1812,7 @@ dependencies = [
  "log",
  "peniko",
  "skrifa 0.44.0",
- "smallvec",
+ "smallvec 1.16.8",
  "vello_common",
 ]
 
@@ -1888,7 +1888,7 @@ dependencies = [
  "bitflags",
  "bytemuck",
  "read-fonts 0.41.0",
- "smallvec",
+ "smallvec 1.16.8",
 ]
 
 [[package]]
@@ -1900,7 +1900,7 @@ dependencies = [
  "bitflags",
  "bytemuck",
  "read-fonts 0.47.0",
- "smallvec",
+ "smallvec 1.16.8",
  "yoke",
 ]
 
@@ -2073,7 +2073,7 @@ dependencies = [
  "icu_normalizer_data",
  "icu_properties",
  "icu_provider",
- "smallvec",
+ "smallvec 1.16.8",
  "utf16_iter",
  "write16",
  "zerovec",
@@ -2135,7 +2135,7 @@ dependencies = [
  "icu_provider",
  "icu_segmenter_data",
  "potential_utf",
- "smallvec",
+ "smallvec 1.16.8",
  "utf8_iter",
  "zerovec",
 ]
@@ -2159,7 +2159,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b0875f23caa03898994f6ddc501886a45c7d3d62d04d2d90788d47be1b1e4de"
 dependencies = [
  "idna_adapter",
- "smallvec",
+ "smallvec 1.16.8",
  "utf8_iter",
 ]
 
@@ -2413,7 +2413,7 @@ dependencies = [
  "arrayvec",
  "euclid",
  "polycool",
- "smallvec",
+ "smallvec 1.16.8",
 ]
 
 [[package]]
@@ -3344,7 +3344,7 @@ dependencies = [
  "selectors",
  "skrifa 0.50.0",
  "slotmap",
- "smallvec",
+ "smallvec 2.0.0",
  "stylo",
  "stylo_dom",
  "stylo_static_prefs",
@@ -3388,7 +3388,7 @@ dependencies = [
  "parley",
  "peniko",
  "skrifa 0.50.0",
- "smallvec",
+ "smallvec 2.0.0",
  "stylo",
  "taffy",
  "tracing",
@@ -3414,7 +3414,7 @@ dependencies = [
  "pollster",
  "raw-window-handle",
  "rustc-hash 2.1.5",
- "smallvec",
+ "smallvec 2.0.0",
  "softbuffer",
  "tracing",
  "usvg",
@@ -3443,7 +3443,7 @@ dependencies = [
  "pageframe-dom",
  "pageframe-html",
  "pageframe-traits",
- "smallvec",
+ "smallvec 2.0.0",
  "stylo",
  "tracing",
  "url",
@@ -3532,7 +3532,7 @@ dependencies = [
  "cfg-if",
  "libc",
  "redox_syscall 0.5.18",
- "smallvec",
+ "smallvec 1.16.8",
  "windows-link 0.2.1",
 ]
 
@@ -3554,7 +3554,7 @@ dependencies = [
  "linebender_resource_handle",
  "parlance",
  "parley_engine",
- "smallvec",
+ "smallvec 1.16.8",
 ]
 
 [[package]]
@@ -3607,7 +3607,7 @@ dependencies = [
  "color",
  "kurbo",
  "linebender_resource_handle",
- "smallvec",
+ "smallvec 1.16.8",
 ]
 
 [[package]]
@@ -3977,7 +3977,7 @@ dependencies = [
  "foldhash",
  "font-types",
  "once_cell",
- "smallvec",
+ "smallvec 1.16.8",
  "yoke",
 ]
 
@@ -4193,7 +4193,7 @@ dependencies = [
  "precomputed-hash",
  "rustc-hash 2.1.5",
  "servo_arc",
- "smallvec",
+ "smallvec 1.16.8",
  "to_shmem",
  "to_shmem_derive",
 ]
@@ -4357,7 +4357,7 @@ dependencies = [
  "bytemuck",
  "once_cell",
  "read-fonts 0.47.0",
- "smallvec",
+ "smallvec 1.16.8",
  "yoke",
 ]
 
@@ -4393,9 +4393,15 @@ checksum = "9b0e903ee191d8f7a8fbf0d712c3a1699d19e04ceba5ad1eb673053c7d938a09"
 
 [[package]]
 name = "smallvec"
-version = "1.16.7"
+version = "1.16.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
+checksum = "b6aa7f1a21ff270100763253ce249fb77ec7838eb9cf1607f9ce5c900478484e"
+
+[[package]]
+name = "smallvec"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "67e30a71d94fb456138fe66a47afec4a944113e0ae911e6f58237c089ed39915"
 
 [[package]]
 name = "smithay-client-toolkit"
@@ -4599,7 +4605,7 @@ dependencies = [
  "serde",
  "servo_arc",
  "smallbitvec",
- "smallvec",
+ "smallvec 1.16.8",
  "static_assertions",
  "string_cache",
  "strum",
@@ -4659,7 +4665,7 @@ dependencies = [
  "selectors",
  "servo_arc",
  "smallbitvec",
- "smallvec",
+ "smallvec 1.16.8",
  "string_cache",
  "thin-vec",
  "void",
@@ -4775,7 +4781,7 @@ source = "git+https://github.com/DioxusLabs/taffy?rev=4aca4f4933aa9cb7a3266050c7
 dependencies = [
  "serde",
  "slotmap",
- "smallvec",
+ "smallvec 1.16.8",
 ]
 
 [[package]]
@@ -4980,7 +4986,7 @@ dependencies = [
  "hashbrown 0.17.2",
  "servo_arc",
  "smallbitvec",
- "smallvec",
+ "smallvec 1.16.8",
  "string_cache",
  "thin-vec",
 ]
@@ -5307,7 +5313,7 @@ dependencies = [
  "log",
  "peniko",
  "png",
- "smallvec",
+ "smallvec 1.16.8",
  "thiserror 2.0.24",
 ]
 
@@ -5334,7 +5340,7 @@ dependencies = [
  "guillotiere",
  "peniko",
  "skrifa 0.44.0",
- "smallvec",
+ "smallvec 1.16.8",
 ]
 
 [[package]]
@@ -5440,7 +5446,7 @@ dependencies = [
  "downcast-rs",
  "rustix 1.1.7",
  "scoped-tls",
- "smallvec",
+ "smallvec 1.16.8",
  "wayland-sys",
 ]
 
@@ -5638,7 +5644,7 @@ dependencies = [
  "naga 31.0.1",
  "profiling",
  "raw-window-handle",
- "smallvec",
+ "smallvec 1.16.8",
  "static_assertions",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -5672,7 +5678,7 @@ dependencies = [
  "raw-window-handle",
  "rustc-hash 1.1.0",
  "scopeguard",
- "smallvec",
+ "smallvec 1.16.8",
  "thiserror 2.0.24",
  "wgpu-core-deps-apple",
  "wgpu-core-deps-emscripten",
@@ -5760,7 +5766,7 @@ dependencies = [
  "raw-window-metal",
  "renderdoc-sys",
  "scopeguard",
- "smallvec",
+ "smallvec 1.16.8",
  "static_assertions",
  "thiserror 2.0.24",
  "wasm-bindgen",
